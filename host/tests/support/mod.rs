@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
+
+mod compositor;
+pub use compositor::*;
 pub const SERIAL: &str = "FAKE-TABLET-0001";
 pub const LAB_PHONE: &str = "FAKE-LAB-PHONE-0042";
 /// The port the app listens on inside the tablet; the contract fixes it.
@@ -287,6 +290,24 @@ impl Rig {
 
     pub fn start(&self) -> Host {
         self.spawn(self.command())
+    }
+
+    /// The runtime directory the Host is given, where a fake compositor puts its socket.
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.dir.path().to_path_buf()
+    }
+
+    /// A fake Wayland compositor in the rig's runtime directory.
+    pub fn compositor(&self) -> Compositor {
+        Compositor::start(self.runtime_dir())
+    }
+
+    /// The Host with the rig's fake compositor as its Wayland display.
+    pub fn start_on_wayland(&self) -> Host {
+        let mut cmd = self.command();
+        cmd.env("XDG_RUNTIME_DIR", self.runtime_dir())
+            .env("WAYLAND_DISPLAY", WAYLAND_DISPLAY);
+        self.spawn(cmd)
     }
 
     /// The Host with `bus` as its D-Bus session bus.

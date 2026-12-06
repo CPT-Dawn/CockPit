@@ -6,6 +6,7 @@ mod config;
 mod feed;
 mod gpu;
 mod measure;
+mod presence;
 mod track;
 
 use std::io::Write;
@@ -31,6 +32,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 struct Snapshot<'a> {
     version: u32,
     generated_at: String,
+    presence: Presence,
     system: System,
     #[serde(skip_serializing_if = "Option::is_none")]
     bar_feed: Option<BarFeed<'a>>,
@@ -39,6 +41,14 @@ struct Snapshot<'a> {
     /// The PC's local time zone at `generated_at`, so the clock reads as the PC's.
     #[serde(skip_serializing_if = "Option::is_none")]
     utc_offset_seconds: Option<libc::c_long>,
+}
+
+/// Whether someone is at the PC, as the Snapshot names it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Presence {
+    Active,
+    Idle,
 }
 
 /// The factory's last good bar feed, relayed as it wrote it.
@@ -58,6 +68,8 @@ enum Event {
         result: Result<Box<RawValue>, String>,
     },
     Track(Option<Track>),
+    /// Whether the seat has gone without input for the configured time.
+    Idle(bool),
 }
 
 fn main() -> ExitCode {
@@ -95,6 +107,10 @@ fn run() -> Result<(), String> {
     });
     let tracks = events.clone();
     track::watch(move |track| tracks.send(Event::Track(track)).is_ok());
+    let idle = events.clone();
+    presence::watch_idle(config.idle_after(), move |now| {
+        idle.send(Event::Idle(now)).is_ok()
+    });
     let mut host = Host {
         events,
         track: None,
@@ -107,6 +123,7 @@ fn run() -> Result<(), String> {
         clients: Vec::new(),
         live: None,
         arrivals: 0,
+        idle: false,
     };
     loop {
         let event = match &host.live {
@@ -154,6 +171,7 @@ struct Host {
     live: Option<Live>,
     /// Counts arrivals, so a tick can tell that the tablet left and came back meanwhile.
     arrivals: u64,
+    idle: bool,
 }
 
 impl Host {
@@ -190,6 +208,7 @@ impl Host {
                 }
             }
             Event::Track(track) => self.track = track,
+            Event::Idle(idle) => self.idle = idle,
             Event::Tablet(false) => {
                 if self.live.take().is_some() {
                     eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
@@ -231,6 +250,11 @@ impl Host {
                 let snapshot = Snapshot {
                     version: 1,
                     generated_at: rfc3339(now),
+                    presence: if self.idle {
+                        Presence::Idle
+                    } else {
+                        Presence::Active
+                    },
                     utc_offset_seconds: utc_offset_seconds(now),
                     system: meter.read(),
                     bar_feed: self.feed.last.as_deref().map(|feed| BarFeed {
