@@ -7,6 +7,7 @@ serial = "YOUR-TABLET-SERIAL"
 # The Host's localhost port. adb reverse carries the app's port 47800 on the tablet to it.
 port = 47800
 
-# NVIDIA's management library, loaded at run time for the GPU readings. Leave it out to use the
-# system's libnvidia-ml.so; without an NVIDIA GPU the Host sends no GPU readings.
-# nvml_library = "/usr/lib/libnvidia-ml.so.1"
+# NVIDIA's management library, loaded at run time for the GPU readings: a file name the system's
+# library search finds, or a full path. Leave it out to use the system's libnvidia-ml.so; without
+# an NVIDIA GPU the Host sends no GPU readings.
+# nvml_library = "libnvidia-ml.so.1"

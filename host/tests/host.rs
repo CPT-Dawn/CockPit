@@ -409,6 +409,149 @@ fn runs_no_helper_program_to_measure() {
 }
 
 #[test]
+fn keeps_every_disk_when_a_mount_point_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let rig = Rig::new();
+    let odd = b"mnt/caf\xff";
+    std::fs::create_dir_all(rig.root().join(std::ffi::OsStr::from_bytes(odd))).unwrap();
+    let mut mounts = MOUNTS.as_bytes().to_vec();
+    mounts.extend_from_slice(b"/dev/sdb1 /mnt/caf\xff ext4 rw,relatime 0 0\n");
+    rig.write_proc_bytes("mounts", &mounts);
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    let snapshot = app.next_snapshot();
+
+    let mounts: Vec<&str> = snapshot["system"]["disks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no disks: {snapshot}"))
+        .iter()
+        .map(|d| d["mount_point"].as_str().unwrap())
+        .collect();
+    assert_eq!(mounts, ["/", "/boot", "/mnt/My Disk", "/mnt/caf\u{fffd}"]);
+    assert!(
+        snapshot["system"]["disks"][3]["total_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+}
+
+#[test]
+fn counts_a_device_mounted_under_two_names_once() {
+    let rig = Rig::new();
+    let dev = rig.root().join("dev");
+    std::fs::create_dir_all(dev.join("mapper")).unwrap();
+    std::fs::create_dir_all(dev.join("disk/by-uuid")).unwrap();
+    std::fs::write(dev.join("dm-0"), "").unwrap();
+    std::os::unix::fs::symlink("../dm-0", dev.join("mapper/home")).unwrap();
+    std::os::unix::fs::symlink("../../dm-0", dev.join("disk/by-uuid/0f1e")).unwrap();
+    for dir in ["a", "b", "c"] {
+        std::fs::create_dir_all(rig.root().join(dir)).unwrap();
+    }
+    rig.write_proc(
+        "mounts",
+        "/dev/mapper/home /a ext4 rw 0 0\n/dev/dm-0 /b ext4 rw 0 0\n/dev/disk/by-uuid/0f1e /c ext4 rw 0 0\n",
+    );
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    let snapshot = app.next_snapshot();
+
+    let disks = snapshot["system"]["disks"].as_array().unwrap();
+    assert_eq!(disks.len(), 1, "{snapshot}");
+    assert_eq!(disks[0]["mount_point"], "/a");
+}
+
+#[test]
+fn gives_no_rate_rather_than_a_wrong_one_when_counters_reset() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+    app.next_snapshot();
+
+    // enp1s0 and nvme0n1p2 start again from zero; wlan0 and sda1 move on as usual.
+    let net_reset = NET_DEV_B.replace(
+        "enp1s0: 4000000    3000    0    0    0     0          0         0   600000",
+        "enp1s0:    1000       3    0    0    0     0          0         0      600",
+    );
+    let disks_reset = DISKSTATS_B.replace(
+        "nvme0n1p2 1090 0 103000 59 2400 0 208000",
+        "nvme0n1p2 9 0 30 1 20 0 80",
+    );
+    rig.advance(&[("net/dev", &net_reset), ("diskstats", &disks_reset)]);
+
+    for _ in 0..3 {
+        let snapshot = app.next_snapshot();
+        let network = &snapshot["system"]["network"];
+        assert!(
+            network.get("receive_bytes_per_second").is_none()
+                && network.get("transmit_bytes_per_second").is_none(),
+            "a reset link must not give a partial or zero rate: {network}"
+        );
+        let root = &snapshot["system"]["disks"][0];
+        assert!(
+            root.get("read_bytes_per_second").is_none(),
+            "a reset device must not show a zero rate: {root}"
+        );
+    }
+}
+
+#[test]
+fn gives_no_rate_while_a_link_comes_or_goes() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+    app.next_snapshot();
+
+    let with_new_link = format!(
+        "{NET_DEV_B}  eth1: 5000000000   9    0    0    0     0          0         0 5000000000    9    0    0    0     0       0          0\n"
+    );
+    rig.advance(&[("net/dev", &with_new_link)]);
+
+    for _ in 0..3 {
+        let network = app.next_snapshot()["system"]["network"].clone();
+        assert!(
+            network.get("receive_bytes_per_second").is_none(),
+            "a sum over some of the links is not the rate: {network}"
+        );
+    }
+}
+
+#[test]
+fn finds_the_cpu_sensor_once_it_appears_or_moves() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+    assert!(
+        app.next_snapshot()["system"]["cpu"]
+            .get("temperature_celsius")
+            .is_none()
+    );
+
+    rig.write_hwmon("hwmon3", "name", "coretemp\n");
+    rig.write_hwmon("hwmon3", "temp1_input", "66000\n");
+    let seen: Vec<Value> = (0..3)
+        .map(|_| app.next_snapshot()["system"]["cpu"]["temperature_celsius"].clone())
+        .collect();
+    assert!(seen.contains(&66.0.into()), "expected 66 among {seen:?}");
+
+    // The driver reloads and comes back under another number.
+    std::fs::remove_dir_all(rig.root().join("sys/class/hwmon/hwmon3")).unwrap();
+    rig.write_hwmon("hwmon7", "name", "coretemp\n");
+    rig.write_hwmon("hwmon7", "temp1_input", "77000\n");
+    let seen: Vec<Value> = (0..3)
+        .map(|_| app.next_snapshot()["system"]["cpu"]["temperature_celsius"].clone())
+        .collect();
+    assert!(seen.contains(&77.0.into()), "expected 77 among {seen:?}");
+}
+
+#[test]
 fn leaves_out_a_reading_it_cannot_read_and_keeps_sending() {
     let rig = Rig::new();
     std::fs::remove_file(rig.root().join("proc/meminfo")).unwrap();

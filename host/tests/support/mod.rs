@@ -167,6 +167,10 @@ impl Rig {
     }
 
     pub fn write_proc(&self, name: &str, text: &str) {
+        self.write_proc_bytes(name, text.as_bytes());
+    }
+
+    pub fn write_proc_bytes(&self, name: &str, text: &[u8]) {
         let path = self.root().join("proc").join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let tmp = path.with_extension("tmp");

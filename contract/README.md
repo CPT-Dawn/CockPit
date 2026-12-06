@@ -17,7 +17,7 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 ## Readings
 
 - `system` holds the PC's readings; the schema describes each. Every reading is optional: the Host leaves out what it cannot read, and a PC without an NVIDIA GPU sends no `gpu`.
-- Loads and rates (`load_percent`, `core_load_percent`, the disk and network `*_bytes_per_second`) compare two samples, so the first Snapshot after the Host starts measuring may lack them.
+- The CPU's loads (`cpu.load_percent`, `cpu.core_load_percent`) and the disk and network rates (`*_bytes_per_second`) compare two of the Host's samples, so the first Snapshot after the Host starts measuring may lack them, and so does a Snapshot whose counters were reset or whose links changed since the last. The GPU's `load_percent` comes from the GPU itself.
 
 ## Examples
 

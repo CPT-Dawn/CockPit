@@ -1,6 +1,7 @@
 //! GPU readings: NVIDIA's management library (NVML), loaded at run time, or a fake reader.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use nvml_wrapper::Nvml;
 use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
@@ -28,43 +29,85 @@ pub enum GpuSource {
     Fake(PathBuf),
 }
 
-pub enum GpuReader {
+/// How long a PC without NVML waits before the Host tries to load it again: the driver may
+/// arrive after measuring started, and a failed load is cheap but not free.
+const RETRY: Duration = Duration::from_secs(30);
+
+pub struct GpuReader {
+    source: GpuSource,
+    state: State,
+    /// Whether the missing GPU has been noted, so it is noted once and not every retry.
+    noted: bool,
+}
+
+enum State {
     /// Boxed: the library's function table is large.
     Nvml(Box<Nvml>),
     Fake(PathBuf),
-    /// No NVIDIA GPU, or no library to reach it: GPU readings stay out.
-    None,
+    /// No NVIDIA GPU, or no library to reach it: GPU readings stay out until the next try.
+    Missing {
+        next_try: Instant,
+    },
 }
 
 impl GpuReader {
     /// Loads NVML, which is dropped again with the reader. Without it the readings are absent,
-    /// which is noted once, since a PC without an NVIDIA GPU is not broken.
+    /// noted once, since a PC without an NVIDIA GPU is not broken.
     pub fn open(source: &GpuSource) -> GpuReader {
-        match source {
-            GpuSource::Fake(path) => GpuReader::Fake(path.clone()),
+        let mut reader = GpuReader {
+            source: source.clone(),
+            state: State::Missing {
+                next_try: Instant::now(),
+            },
+            noted: false,
+        };
+        reader.load();
+        reader
+    }
+
+    fn load(&mut self) {
+        self.state = match &self.source {
+            GpuSource::Fake(path) => State::Fake(path.clone()),
             GpuSource::Nvml(library) => {
                 let opened = match library {
                     Some(path) => Nvml::builder().lib_path(path.as_os_str()).init(),
                     None => Nvml::init(),
                 };
                 match opened {
-                    Ok(nvml) => GpuReader::Nvml(Box::new(nvml)),
+                    Ok(nvml) => {
+                        if self.noted {
+                            eprintln!("cockpit-host: NVIDIA GPU found; sending GPU readings");
+                            self.noted = false;
+                        }
+                        State::Nvml(Box::new(nvml))
+                    }
                     Err(e) => {
-                        eprintln!(
-                            "cockpit-host: no NVIDIA GPU to read ({e}); leaving GPU readings out"
-                        );
-                        GpuReader::None
+                        if !self.noted {
+                            eprintln!(
+                                "cockpit-host: no NVIDIA GPU to read ({e}); leaving GPU readings out"
+                            );
+                            self.noted = true;
+                        }
+                        State::Missing {
+                            next_try: Instant::now() + RETRY,
+                        }
                     }
                 }
             }
-        }
+        };
     }
 
-    pub fn read(&self) -> Option<Gpu> {
-        match self {
-            GpuReader::None => None,
-            GpuReader::Fake(path) => read_fake(path),
-            GpuReader::Nvml(nvml) => {
+    pub fn read(&mut self) -> Option<Gpu> {
+        if let State::Missing { next_try } = self.state {
+            if Instant::now() < next_try {
+                return None;
+            }
+            self.load();
+        }
+        match &self.state {
+            State::Missing { .. } => None,
+            State::Fake(path) => read_fake(path),
+            State::Nvml(nvml) => {
                 let device = nvml.device_by_index(0).ok()?;
                 let memory = device.memory_info().ok();
                 Some(Gpu {

@@ -1,6 +1,7 @@
 package dev.cptdawn.cockpit
 
 import java.util.Locale
+import kotlin.math.floor
 
 private const val GIB = 1_073_741_824.0
 
@@ -12,26 +13,33 @@ private const val GIB = 1_073_741_824.0
 fun lines(readings: Screen.Readings): List<String> = buildList {
     add("CPU " + (percent(readings.cpuLoadPercent)) + (readings.cpuTemperatureCelsius?.let { " · " + celsius(it) } ?: ""))
     add("Cores " + (readings.coreLoadPercent?.joinToString(" ") { "%.0f".format(Locale.ROOT, it) } ?: "--"))
-    add(readings.ram?.let { "RAM %s used · %s available".format(Locale.ROOT, gib(it.usedBytes), gib(it.availableBytes)) } ?: "RAM --")
+    add(
+        readings.ram?.let {
+            "RAM %.1f of %s used · %s available".format(Locale.ROOT, it.usedBytes / GIB, gib(it.totalBytes), gib(it.availableBytes))
+        } ?: "RAM --",
+    )
     readings.gpu?.let { gpu ->
         val parts = listOfNotNull(
             percent(gpu.loadPercent),
             gpu.temperatureCelsius?.let(::celsius),
-            if (gpu.vramUsedBytes != null && gpu.vramTotalBytes != null) {
-                "VRAM %.1f of %s".format(Locale.ROOT, gpu.vramUsedBytes / GIB, gib(gpu.vramTotalBytes))
-            } else {
-                null
+            when {
+                gpu.vramUsedBytes != null && gpu.vramTotalBytes != null ->
+                    "VRAM %.1f of %s".format(Locale.ROOT, gpu.vramUsedBytes / GIB, gib(gpu.vramTotalBytes))
+                gpu.vramUsedBytes != null -> "VRAM ${gib(gpu.vramUsedBytes)} used"
+                gpu.vramTotalBytes != null -> "VRAM ${gib(gpu.vramTotalBytes)} total"
+                else -> null
             },
         )
         add("GPU " + parts.joinToString(" · "))
     }
     readings.disks?.forEach { disk ->
         add(
-            "Disk %s %.1f of %s · read %s · write %s".format(
+            "Disk %s %.1f of %s used · %s free · read %s · write %s".format(
                 Locale.ROOT,
                 disk.mountPoint,
                 disk.usedBytes / GIB,
                 gib(disk.totalBytes),
+                gib(disk.availableBytes),
                 rate(disk.readBytesPerSecond),
                 rate(disk.writeBytesPerSecond),
             ),
@@ -39,6 +47,27 @@ fun lines(readings: Screen.Readings): List<String> = buildList {
     }
     add(readings.network?.let { "Net down %s · up %s".format(Locale.ROOT, rate(it.receiveBytesPerSecond), rate(it.transmitBytesPerSecond)) } ?: "Net --")
     add("Up " + (readings.uptimeSeconds?.let(::uptime) ?: "--"))
+}
+
+/** How tall one line's text is, as a multiple of its size. */
+const val LINE_HEIGHT = 1.25f
+
+/** The clock's size as a multiple of a line's. */
+const val CLOCK_LINES = 2
+
+/** The gap between rows, as a multiple of a line's size. */
+const val ROW_GAP = 0.3f
+
+private const val MAX_LINE_DP = 28f
+
+/**
+ * The text size, in dp, that fits the clock and `count` lines into `heightDp`: the largest
+ * up to 28 dp, so a PC with many disks gets smaller text rather than readings cut off.
+ */
+fun lineSizeDp(heightDp: Float, count: Int): Float {
+    val fits = heightDp / ((count + CLOCK_LINES) * LINE_HEIGHT + ROW_GAP * count)
+    // Rounded down to a tenth, so float error never tips the rows over the edge.
+    return minOf(MAX_LINE_DP, floor(fits * 10) / 10).coerceAtLeast(0f)
 }
 
 private fun percent(value: Double?): String = value?.let { "%.0f %%".format(Locale.ROOT, it) } ?: "--"

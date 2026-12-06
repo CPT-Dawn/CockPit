@@ -130,7 +130,7 @@ impl Meter {
             proc_dir: root.join("proc"),
             sys_dir: root.join("sys"),
             last_cpu: None,
-            cpu_sensor: find_cpu_sensor(&root.join("sys/class/hwmon")),
+            cpu_sensor: None,
             gpu: GpuReader::open(gpu),
             baseline: None,
             failing: HashSet::new(),
@@ -192,16 +192,21 @@ impl Meter {
             Some(seconds) if seconds > 0.0 => self.baseline.take().map(|b| (b, seconds)),
             _ => None,
         };
-        let rate = |pick: fn(&Baseline) -> &Option<Counters>, only: Option<&str>| {
-            let (before, seconds) = before.as_ref()?;
-            rates(pick(before).as_ref()?, pick(&now).as_ref()?, *seconds, only)
-        };
-        let net_rates = rate(|b| &b.net, None);
+        let net_rates = before.as_ref().and_then(|(before, seconds)| {
+            total_rate(before.net.as_ref()?, now.net.as_ref()?, *seconds)
+        });
         let disks = self.disks().map(|disks| {
             disks
                 .into_iter()
                 .map(|(device, mut disk)| {
-                    let io = rate(|b| &b.disks, Some(&device));
+                    let io = before.as_ref().and_then(|(before, seconds)| {
+                        one_rate(
+                            before.disks.as_ref()?,
+                            now.disks.as_ref()?,
+                            &device,
+                            *seconds,
+                        )
+                    });
                     disk.read_bytes_per_second = io.map(|r| r.0);
                     disk.write_bytes_per_second = io.map(|r| r.1);
                     disk
@@ -219,33 +224,40 @@ impl Meter {
     }
 
     /// Each filesystem on a block device in `/proc/mounts`, with the name its device has in
-    /// `/proc/diskstats`. A device mounted twice (a bind mount, a btrfs subvolume) counts once,
-    /// at the first mount point listed; loop devices (snaps, images) are not disks.
+    /// `/proc/diskstats`. A device mounted twice (a bind mount, a btrfs subvolume, or under two
+    /// names such as `/dev/mapper/home` and `/dev/dm-0`) counts once, at the first mount point
+    /// listed; loop devices (snaps, images) are not disks. Mount points are bytes, not text.
     fn disks(&mut self) -> Option<Vec<(String, Disk)>> {
-        let text = self.read_proc("mounts")?;
+        use std::os::unix::ffi::OsStrExt;
+        let text = self.read_proc_bytes("mounts")?;
         let mut seen = HashSet::new();
         let mut disks = Vec::new();
-        for line in text.lines() {
-            let mut fields = line.split_whitespace();
+        for line in text.split(|b| *b == b'\n') {
+            let mut fields = line
+                .split(|b| b.is_ascii_whitespace())
+                .filter(|f| !f.is_empty());
             let (Some(source), Some(mount_point)) = (fields.next(), fields.next()) else {
                 continue;
             };
+            let source = String::from_utf8_lossy(source);
             if !source.starts_with("/dev/") || source.starts_with("/dev/loop") {
                 continue;
             }
-            if !seen.insert(source.to_string()) {
+            let device = self.device_name(&source);
+            if !seen.insert(device.clone()) {
                 continue;
             }
             let mount_point = unescape_mount(mount_point);
+            let relative = mount_point.strip_prefix(b"/").unwrap_or(&mount_point);
             let Some((total, used, available)) =
-                space(&self.root.join(mount_point.trim_start_matches('/')))
+                space(&self.root.join(std::ffi::OsStr::from_bytes(relative)))
             else {
                 continue;
             };
             disks.push((
-                self.device_name(source),
+                device,
                 Disk {
-                    mount_point,
+                    mount_point: String::from_utf8_lossy(&mount_point).into_owned(),
                     total_bytes: total,
                     used_bytes: used,
                     available_bytes: available,
@@ -343,26 +355,15 @@ impl Meter {
         ram
     }
 
+    /// The CPU's temperature. The sensor is looked for again whenever it gives no reading: it
+    /// may not have been there when measuring started, or its driver came back under another
+    /// hwmon number.
     fn cpu_temperature(&mut self) -> Option<f64> {
-        let path = self.cpu_sensor.clone()?;
-        let reading = std::fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| {
-                text.trim()
-                    .parse::<i64>()
-                    .map_err(|_| format!("not a temperature: {:?}", text.trim()))
-            });
-        let label = path.display().to_string();
-        match reading {
-            Ok(millidegrees) => {
-                self.note_file(&label, Ok(()));
-                Some(millidegrees as f64 / 1000.0)
-            }
-            Err(why) => {
-                self.note_file(&label, Err(why));
-                None
-            }
+        if let Some(celsius) = self.cpu_sensor.as_deref().and_then(read_celsius) {
+            return Some(celsius);
         }
+        self.cpu_sensor = find_cpu_sensor(&self.sys_dir.join("class/hwmon"));
+        self.cpu_sensor.as_deref().and_then(read_celsius)
     }
 
     /// Seconds since boot from `/proc/uptime`.
@@ -377,10 +378,17 @@ impl Meter {
         seconds
     }
 
+    /// A `/proc` file as text; bytes that are not UTF-8 (a mount point can hold any) become U+FFFD
+    /// rather than failing the whole file.
     fn read_proc(&mut self, name: &str) -> Option<String> {
-        let result = std::fs::read_to_string(self.proc_dir.join(name));
+        let bytes = self.read_proc_bytes(name)?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn read_proc_bytes(&mut self, name: &str) -> Option<Vec<u8>> {
+        let result = std::fs::read(self.proc_dir.join(name));
         match result {
-            Ok(text) => Some(text),
+            Ok(bytes) => Some(bytes),
             Err(e) => {
                 self.note(name, Err(e.to_string()));
                 None
@@ -452,6 +460,13 @@ fn find_cpu_sensor(hwmon: &Path) -> Option<PathBuf> {
     })
 }
 
+/// A hwmon temperature input, in millidegrees, as degrees.
+fn read_celsius(path: &Path) -> Option<f64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let millidegrees: i64 = text.trim().parse().ok()?;
+    Some(millidegrees as f64 / 1000.0)
+}
+
 fn trailing_number(path: &Path) -> u64 {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
@@ -466,8 +481,7 @@ struct Rates {
 
 /// A mount point as `/proc/mounts` writes it, with space, tab, newline and backslash escaped
 /// as three octal digits.
-fn unescape_mount(text: &str) -> String {
-    let bytes = text.as_bytes();
+fn unescape_mount(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -485,7 +499,7 @@ fn unescape_mount(text: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 /// (total, used, available to unprivileged users) of the filesystem holding `path`, in bytes.
@@ -507,32 +521,30 @@ fn space(path: &Path) -> Option<(u64, u64, u64)> {
     ))
 }
 
-/// The summed rates, in and out, over the names both samples list. A name whose counter went
-/// backwards (the link or device was reset) is left out of the sum.
-fn rates(
-    before: &Counters,
-    now: &Counters,
-    seconds: f64,
-    only: Option<&str>,
-) -> Option<(f64, f64)> {
-    if let Some(name) = only {
-        now.get(name)?;
-        before.get(name)?;
+/// The summed rates, in and out, over every name. None unless both samples list the same names
+/// and every counter moved forward: a link that came, went or was reset would make the sum
+/// wrong, and a wrong rate is worse than none.
+fn total_rate(before: &Counters, now: &Counters, seconds: f64) -> Option<(f64, f64)> {
+    if before.len() != now.len() {
+        return None;
     }
     let (mut inward, mut outward) = (0u64, 0u64);
-    for (name, (a_in, a_out)) in before {
-        if only.is_some_and(|only| only != name) {
-            continue;
-        }
-        let Some((b_in, b_out)) = now.get(name) else {
-            continue;
-        };
-        if let (Some(i), Some(o)) = (b_in.checked_sub(*a_in), b_out.checked_sub(*a_out)) {
-            inward += i;
-            outward += o;
-        }
+    for (name, counters) in now {
+        let (i, o) = delta(*before.get(name)?, *counters)?;
+        inward += i;
+        outward += o;
     }
     Some((inward as f64 / seconds, outward as f64 / seconds))
+}
+
+/// The rates, in and out, of one name; None when a sample lacks it or its counters went back.
+fn one_rate(before: &Counters, now: &Counters, name: &str, seconds: f64) -> Option<(f64, f64)> {
+    let (i, o) = delta(*before.get(name)?, *now.get(name)?)?;
+    Some((i as f64 / seconds, o as f64 / seconds))
+}
+
+fn delta(before: (u64, u64), now: (u64, u64)) -> Option<(u64, u64)> {
+    Some((now.0.checked_sub(before.0)?, now.1.checked_sub(before.1)?))
 }
 
 fn parse_stat(text: &str) -> Option<CpuSample> {
