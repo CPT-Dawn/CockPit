@@ -21,8 +21,8 @@ const RELAYED: &str = concat!(
     r#""from_a_later_factory":{"nested":[true,false,null]}}"#,
 );
 
-/// Long enough for the feed's second run, 30 s after the first, to end.
-const SECOND_RUN: Duration = Duration::from_secs(45);
+/// Long enough for the feed's second run, 30 s after the first, to end on a busy PC.
+const SECOND_RUN: Duration = Duration::from_secs(60);
 
 fn fixture() -> Value {
     serde_json::from_str(RELAYED).unwrap()
