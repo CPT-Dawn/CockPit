@@ -62,8 +62,8 @@ class FullViewTest {
             "2.0 MB/s", "300 kB/s", "1.0 MB/s", "0 B/s",
             // The track.
             "NOW PLAYING", "Song A", "Artist One, Artist Two  ·  Album A",
-            // No alerts yet: all clear.
-            "ALL CLEAR",
+            // The alerts: the feed's two critical items.
+            "agy 99%", "CI runners 9/10 busy", "2 ACTIVE",
             // The bar feed: every section and row.
             "CLAUDE", "5h", "3%", "weekly", "32%", "FACTORY", "lead-a", "waiting: ci OWNER/REPO#1198", "lead-b", "working", "queue", "empty", "CI", "runners", "9/10 busy",
         )
@@ -151,5 +151,33 @@ class FullViewTest {
         assertEquals(emptyList<String>(), texts.filter { it.startsWith("+") })
         // The PC's zone is +05:30.
         assertTrue("a stale section says since when: ${texts.filter { "stale" in it }}", "stale since 22:35" in texts)
+    }
+
+    @Test
+    fun aTabletAlertShowsBesideTheHostsAndNoneIsAllClear() {
+        val base = readings("v1/full.json")
+        val texts = shown(base.withTablet(listOf(Alert(Tone.WARN, "Tablet battery 47.0 °C", "tablet:battery-heat"))) as Screen.Readings)
+        assertEquals(emptyList<String>(), listOf("agy 99%", "CI runners 9/10 busy", "Tablet battery 47.0 °C", "3 ACTIVE").filterNot { it in texts })
+        assertTrue("ALL CLEAR" !in texts)
+    }
+
+    @Test
+    fun withoutAlertsTheFullViewIsAllClear() {
+        val texts = shown(readings("v1/full.json").copy(alerts = emptyList()))
+        assertTrue("ALL CLEAR" in texts)
+    }
+    @Test
+    fun alertsPastThePanelsTwoLinesAreCountedAndTheRestShowWhole() {
+        val alerts = listOf(
+            Alert(Tone.CRITICAL, "GPU 91 °C", "gpu"), Alert(Tone.CRITICAL, "agy weekly 99%", "a"), Alert(Tone.WARN, "CPU 92 °C", "cpu"),
+            Alert(Tone.WARN, "RAM 1.3 GB free", "ram"), Alert(Tone.WARN, "Disk /home 93 % full", "d1"), Alert(Tone.WARN, "Disk /mnt/archive 97 % full", "d2"),
+            Alert(Tone.WARN, "Tablet battery 47.0 °C", "t"), Alert(Tone.WARN, "Disk /boot 91 % full", "d3"),
+        )
+        val texts = shown(readings("v1/full.json").copy(alerts = alerts))
+        val more = texts.single { it.startsWith("+") && it.endsWith(" more") }
+        val hidden = more.removePrefix("+").removeSuffix(" more").toInt()
+        assertEquals(alerts.size - hidden, alerts.count { it.text in texts })
+        // Critical first: both critical alerts are among those shown.
+        assertTrue("GPU 91 °C" in texts && "agy weekly 99%" in texts)
     }
 }

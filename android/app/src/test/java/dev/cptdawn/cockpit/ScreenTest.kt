@@ -151,4 +151,41 @@ class ScreenTest {
 
         assertTrue("led to $screen", screen is Screen.Readings)
     }
+
+    @Test
+    fun theHostsAlertsShowCriticalFirstInTheirTone() {
+        val line = example("v1/full.json").replace(
+            "\"alerts\": [",
+            """"alerts": [{"source": "cpu", "tone": "warn", "text": "CPU 91 °C"}, {"source": "x", "tone": "from-a-later-host", "text": "Odd"}, {"source": "y", "tone": "critical"},""",
+        )
+        val screen = Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings
+
+        assertEquals(
+            listOf(
+                Alert(Tone.CRITICAL, "agy 99%", "feed:glance:agy"),
+                Alert(Tone.CRITICAL, "CI runners 9/10 busy", "feed:ci:runners"),
+                // A tone the app does not know still calls out, as a warning; an alert with no text is skipped.
+                Alert(Tone.WARN, "CPU 91 °C", "cpu"),
+                Alert(Tone.WARN, "Odd", "x"),
+            ),
+            screen.called,
+        )
+    }
+
+    @Test
+    fun aSnapshotWithoutAlertsIsAllClear() {
+        val screen = Screen.LinkLost.after(LinkEvent.Line(example("v1/readings-missing.json"))) as Screen.Readings
+        assertEquals(emptyList<Alert>(), screen.called)
+    }
+
+    @Test
+    fun theTabletsOwnAlertsJoinTheHostsAndOutliveEachSnapshot() {
+        val hot = listOf(Alert(Tone.WARN, "Tablet battery 47 °C", "tablet:battery-heat"))
+        val first = (Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings).withTablet(hot)
+        val next = first.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings
+
+        assertEquals(listOf("agy 99%", "CI runners 9/10 busy", "Tablet battery 47 °C"), next.called.map { it.text })
+        assertEquals(listOf("agy 99%", "CI runners 9/10 busy"), (next.withTablet(emptyList()) as Screen.Readings).called.map { it.text })
+        assertEquals(Screen.LinkLost, Screen.LinkLost.withTablet(hot))
+    }
 }
