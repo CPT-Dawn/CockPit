@@ -3,6 +3,7 @@
 
 mod adb;
 mod config;
+mod gpu;
 mod measure;
 
 use std::io::Write;
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use config::Config;
+use gpu::GpuSource;
 use measure::{Meter, System};
 
 const TICK: Duration = Duration::from_secs(1);
@@ -69,6 +71,7 @@ fn run() -> Result<(), String> {
     drop(events);
 
     let mut host = Host {
+        gpu: config.gpu(),
         serial: config.serial,
         root: config.root,
         port,
@@ -100,6 +103,7 @@ struct Live {
 struct Host {
     serial: String,
     root: PathBuf,
+    gpu: GpuSource,
     port: u16,
     clients: Vec<TcpStream>,
     /// Some while the tablet is present.
@@ -152,7 +156,7 @@ impl Host {
             return;
         };
         match live.meter.as_mut() {
-            None => live.meter = Some(Meter::start(&self.root)),
+            None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
             Some(meter) => {
                 let snapshot = Snapshot {
                     version: 1,

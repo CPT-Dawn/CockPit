@@ -13,16 +13,55 @@ class ScreenTest {
 
     @Test
     fun aV1SnapshotShowsItsTimeCpuAndRam() {
-        val screen = Screen.LinkLost.after(LinkEvent.Connected).after(LinkEvent.Line(example("v1/full.json")))
+        val screen = Screen.LinkLost.after(LinkEvent.Connected).after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings
 
+        assertEquals(Instant.parse("2026-12-06T18:00:01.250Z"), screen.time)
+        assertEquals(37.5, screen.cpuLoadPercent)
+        assertEquals(Ram(totalBytes = 33_347_502_080, usedBytes = 20_752_302_080, availableBytes = 12_595_200_000), screen.ram)
+    }
+
+    @Test
+    fun aFullV1SnapshotShowsEverySystemReading() {
+        val screen = Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings
+
+        assertEquals(listOf(62.5, 12.0, 100.0, 0.0), screen.coreLoadPercent)
+        assertEquals(71.5, screen.cpuTemperatureCelsius)
+        assertEquals(Gpu(loadPercent = 23.0, vramUsedBytes = 2_147_483_648, vramTotalBytes = 8_585_740_288, temperatureCelsius = 52.0), screen.gpu)
         assertEquals(
-            Screen.Readings(
-                time = Instant.parse("2026-12-06T18:00:01.250Z"),
-                cpuLoadPercent = 37.5,
-                ram = Ram(totalBytes = 33_347_502_080, usedBytes = 20_752_302_080, availableBytes = 12_595_200_000),
+            listOf(
+                Disk("/", 1_006_632_960_000, 332_188_876_800, 623_242_854_400, readBytesPerSecond = 1_024_000.0, writeBytesPerSecond = 2_048_000.0),
+                Disk("/boot", 1_071_624_192, 150_994_944, 920_629_248, readBytesPerSecond = 0.0, writeBytesPerSecond = 0.0),
             ),
-            screen,
+            screen.disks,
         )
+        assertEquals(Network(receiveBytesPerSecond = 2_000_000.0, transmitBytesPerSecond = 300_000.0), screen.network)
+        assertEquals(31_582L, screen.uptimeSeconds)
+    }
+
+    @Test
+    fun theFirstSampleHasNoRatesYet() {
+        val screen = Screen.LinkLost.after(LinkEvent.Line(example("v1/first-sample.json"))) as Screen.Readings
+
+        assertEquals(null, screen.coreLoadPercent)
+        assertEquals(48.0, screen.cpuTemperatureCelsius)
+        assertEquals(listOf(Disk("/", 1_006_632_960_000, 332_188_876_800, 623_242_854_400, null, null)), screen.disks)
+        assertEquals(Network(null, null), screen.network)
+        assertEquals(null, screen.gpu)
+        assertEquals(12L, screen.uptimeSeconds)
+    }
+
+    @Test
+    fun aDiskWithoutItsSizesIsLeftOutAndTheRestStay() {
+        val line = """{"version": 1, "generated_at": "2026-12-06T18:00:00Z", "system": {"disks": [
+            {"mount_point": "/", "total_bytes": 100, "used_bytes": 40, "available_bytes": 60},
+            {"mount_point": "/broken", "used_bytes": 1},
+            "not a disk"
+        ], "cpu": {"core_load_percent": [10, "x", 30]}}}"""
+
+        val screen = Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings
+
+        assertEquals(listOf(Disk("/", 100, 40, 60, null, null)), screen.disks)
+        assertEquals(null, screen.coreLoadPercent)
     }
 
     @Test
@@ -45,6 +84,7 @@ class ScreenTest {
                 time = Instant.parse("2026-12-06T18:00:03Z"),
                 cpuLoadPercent = 100.0,
                 ram = Ram(totalBytes = 4_294_967_296, usedBytes = 4_294_967_296, availableBytes = 0),
+                gpu = Gpu(loadPercent = 12.0, vramUsedBytes = null, vramTotalBytes = null, temperatureCelsius = null),
             ),
             screen,
         )

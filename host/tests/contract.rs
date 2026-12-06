@@ -71,6 +71,82 @@ fn every_future_example_has_another_version_and_fails_the_v1_schema() {
     }
 }
 
+/// Every property path the schema defines, as "system.cpu.load_percent"; array items add "[]".
+fn schema_paths(node: &Value, prefix: &str, out: &mut Vec<String>) {
+    if let Some(properties) = node.get("properties").and_then(Value::as_object) {
+        for (name, child) in properties {
+            let path = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            out.push(path.clone());
+            schema_paths(child, &path, out);
+        }
+    }
+    if let Some(items) = node.get("items") {
+        schema_paths(items, &format!("{prefix}[]"), out);
+    }
+}
+
+/// Whether `doc` holds `path`; under "[]" any item of the array may hold the rest.
+fn holds(doc: &Value, path: &str) -> bool {
+    let (head, rest) = match path.split_once('.') {
+        Some((head, rest)) => (head, Some(rest)),
+        None => (path, None),
+    };
+    let (name, array) = match head.strip_suffix("[]") {
+        Some(name) => (name, true),
+        None => (head, false),
+    };
+    let Some(value) = doc.get(name) else {
+        return false;
+    };
+    match (array, rest) {
+        (false, None) => true,
+        (false, Some(rest)) => holds(value, rest),
+        (true, None) => value.as_array().is_some_and(|a| !a.is_empty()),
+        (true, Some(rest)) => value
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| holds(item, rest))),
+    }
+}
+
+#[test]
+fn the_full_example_carries_every_reading_the_schema_defines() {
+    let schema: Value = serde_json::from_str(
+        &fs::read_to_string(contract_dir().join("snapshot.v1.schema.json")).unwrap(),
+    )
+    .unwrap();
+    let full: Value = serde_json::from_str(
+        &fs::read_to_string(contract_dir().join("examples/v1/full.json")).unwrap(),
+    )
+    .unwrap();
+    let mut paths = Vec::new();
+    schema_paths(&schema, "", &mut paths);
+    for reading in [
+        "system.cpu.core_load_percent",
+        "system.cpu.temperature_celsius",
+        "system.gpu.load_percent",
+        "system.gpu.vram_used_bytes",
+        "system.gpu.vram_total_bytes",
+        "system.gpu.temperature_celsius",
+        "system.disks[].mount_point",
+        "system.disks[].read_bytes_per_second",
+        "system.disks[].write_bytes_per_second",
+        "system.network.receive_bytes_per_second",
+        "system.network.transmit_bytes_per_second",
+        "system.uptime_seconds",
+    ] {
+        assert!(
+            paths.contains(&reading.to_string()),
+            "the schema has no {reading}"
+        );
+    }
+    let missing: Vec<&String> = paths.iter().filter(|p| !holds(&full, p)).collect();
+    assert!(missing.is_empty(), "full.json leaves out {missing:?}");
+}
+
 #[test]
 fn the_schema_rejects_a_snapshot_without_its_time() {
     let doc: Value = serde_json::json!({ "version": 1, "system": {} });

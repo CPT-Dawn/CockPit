@@ -20,7 +20,7 @@ import java.util.Locale
 
 private val clock = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
 private val big = TextStyle(color = Color.White, fontSize = 64.sp, textAlign = TextAlign.Center)
-private val small = TextStyle(color = Color.White, fontSize = 32.sp, textAlign = TextAlign.Center)
+private val small = TextStyle(color = Color.White, fontSize = 28.sp, textAlign = TextAlign.Center)
 
 /** The tracer bullet's view: plain text, no gauges yet. */
 @Composable
@@ -34,17 +34,11 @@ fun CockPit(screen: Screen) {
             }
             is Screen.Readings -> Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 BasicText(clock.format(screen.time.atZone(ZoneId.systemDefault())), style = big)
-                BasicText("CPU " + (screen.cpuLoadPercent?.let { "%.0f %%".format(Locale.ROOT, it) } ?: "--"), style = small)
-                BasicText(
-                    screen.ram?.let { "RAM %s used · %s available".format(Locale.ROOT, gib(it.usedBytes), gib(it.availableBytes)) } ?: "RAM --",
-                    style = small,
-                )
+                lines(screen).forEach { BasicText(it, style = small) }
             }
         }
     }
 }
-
-private fun gib(bytes: Long): String = "%.1f GiB".format(Locale.ROOT, bytes / 1_073_741_824.0)

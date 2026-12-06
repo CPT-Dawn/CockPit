@@ -1,14 +1,25 @@
 //! Readings from `/proc`, under the configured root.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::Serialize;
 
-/// Cumulative CPU time from the aggregate line of `/proc/stat`, in jiffies.
+use crate::gpu::{Gpu, GpuReader, GpuSource};
+
+/// Cumulative CPU time from one `cpu` line of `/proc/stat`, in jiffies.
 #[derive(Clone, Copy, Debug)]
-pub struct CpuTimes {
+struct CpuTimes {
     idle: u64,
     total: u64,
+}
+
+/// One `/proc/stat` sample: the aggregate line and each core's line, in the file's order.
+#[derive(Clone, Debug)]
+struct CpuSample {
+    all: CpuTimes,
+    cores: Vec<(String, CpuTimes)>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -17,12 +28,78 @@ pub struct System {
     pub cpu: Option<Cpu>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ram: Option<Ram>,
+    /// Absent without an NVIDIA GPU.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<Gpu>,
+    /// Absent when the Host could not read `/proc/mounts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disks: Option<Vec<Disk>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<Network>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uptime_seconds: Option<u64>,
+}
+
+/// One filesystem on a block device: its space, and the device's I/O since the last sample.
+#[derive(Debug, Serialize)]
+pub struct Disk {
+    pub mount_point: String,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    /// What unprivileged users may still write, as `df` shows it.
+    pub available_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_bytes_per_second: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_bytes_per_second: Option<f64>,
+}
+
+/// Bytes a second over the physical network links, summed; absent until two samples exist.
+#[derive(Debug, Serialize)]
+pub struct Network {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receive_bytes_per_second: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transmit_bytes_per_second: Option<f64>,
+}
+
+/// Cumulative byte counters by name (a link or a block device): (in or read, out or written).
+type Counters = HashMap<String, (u64, u64)>;
+
+/// When a sample was taken: seconds since boot from `/proc/uptime` when it could be read, so
+/// rates follow the kernel's own clock, and the Host's monotonic clock as a fallback.
+#[derive(Clone, Copy, Debug)]
+struct Clock {
+    uptime: Option<f64>,
+    instant: Instant,
+}
+
+impl Clock {
+    fn seconds_since(self, before: Clock) -> f64 {
+        match (before.uptime, self.uptime) {
+            (Some(a), Some(b)) => b - a,
+            _ => self.instant.duration_since(before.instant).as_secs_f64(),
+        }
+    }
+}
+
+/// The counters a rate is taken from, as of the last sample that moved the clock on.
+struct Baseline {
+    at: Clock,
+    net: Option<Counters>,
+    disks: Option<Counters>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Cpu {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_percent: Option<f64>,
+    /// Each core's load, in `/proc/stat` order; absent until two samples list the same cores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core_load_percent: Option<Vec<f64>>,
+    /// The CPU package's temperature from hwmon; absent without a known CPU sensor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature_celsius: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -33,43 +110,209 @@ pub struct Ram {
 }
 
 pub struct Meter {
+    root: PathBuf,
     proc_dir: PathBuf,
-    last_cpu: Option<CpuTimes>,
-    failing: [bool; 2],
+    sys_dir: PathBuf,
+    last_cpu: Option<CpuSample>,
+    /// The hwmon file with the CPU's temperature, found once when measuring starts.
+    cpu_sensor: Option<PathBuf>,
+    gpu: GpuReader,
+    baseline: Option<Baseline>,
+    /// The files whose last read failed, so each failure is logged once.
+    failing: HashSet<String>,
 }
 
 impl Meter {
     /// Starts measuring: takes the first CPU sample, so the next reading has a load.
-    pub fn start(root: &Path) -> Meter {
+    pub fn start(root: &Path, gpu: &GpuSource) -> Meter {
         let mut meter = Meter {
+            root: root.to_path_buf(),
             proc_dir: root.join("proc"),
+            sys_dir: root.join("sys"),
             last_cpu: None,
-            failing: [false; 2],
+            cpu_sensor: find_cpu_sensor(&root.join("sys/class/hwmon")),
+            gpu: GpuReader::open(gpu),
+            baseline: None,
+            failing: HashSet::new(),
         };
         meter.last_cpu = meter.cpu_times();
+        let uptime = meter.uptime();
+        meter.counters(uptime);
         meter
     }
 
     pub fn read(&mut self) -> System {
-        let cpu = self.cpu_times().map(|now| {
-            let load_percent = self.last_cpu.and_then(|before| load_percent(before, now));
-            self.last_cpu = Some(now);
-            Cpu { load_percent }
-        });
+        let temperature_celsius = self.cpu_temperature();
+        let cpu = match self.cpu_times() {
+            Some(now) => {
+                let before = self.last_cpu.replace(now.clone());
+                Some(Cpu {
+                    load_percent: before.as_ref().and_then(|b| load_percent(b.all, now.all)),
+                    core_load_percent: before
+                        .as_ref()
+                        .and_then(|b| core_loads(&b.cores, &now.cores)),
+                    temperature_celsius,
+                })
+            }
+            None => temperature_celsius.map(|t| Cpu {
+                load_percent: None,
+                core_load_percent: None,
+                temperature_celsius: Some(t),
+            }),
+        };
+        // The clock first: a counter read after it is never older than it.
+        let uptime = self.uptime();
+        let rates = self.counters(uptime);
         System {
             cpu,
             ram: self.ram(),
+            gpu: self.gpu.read(),
+            disks: rates.disks,
+            network: rates.network,
+            uptime_seconds: uptime.map(|s| s as u64),
         }
     }
 
-    fn cpu_times(&mut self) -> Option<CpuTimes> {
-        let text = self.read_proc(0, "stat")?;
-        let parsed = text
+    /// Reads the byte counters and turns them into rates against the baseline. A sample on
+    /// which the clock has not moved gives no rates and leaves the baseline as it was.
+    fn counters(&mut self, uptime: Option<f64>) -> Rates {
+        let now = Baseline {
+            at: Clock {
+                uptime,
+                instant: Instant::now(),
+            },
+            net: self.net_counters(),
+            disks: self.disk_counters(),
+        };
+        let elapsed = self
+            .baseline
+            .as_ref()
+            .map(|before| now.at.seconds_since(before.at));
+        let before = match elapsed {
+            Some(seconds) if seconds > 0.0 => self.baseline.take().map(|b| (b, seconds)),
+            Some(_) => None,
+            None => {
+                self.baseline = None;
+                None
+            }
+        };
+        let rate = |pick: fn(&Baseline) -> &Option<Counters>, only: Option<&str>| {
+            let (before, seconds) = before.as_ref()?;
+            rates(pick(before).as_ref()?, pick(&now).as_ref()?, *seconds, only)
+        };
+        let net_rates = rate(|b| &b.net, None);
+        let disks = self.disks().map(|disks| {
+            disks
+                .into_iter()
+                .map(|(device, mut disk)| {
+                    let io = rate(|b| &b.disks, Some(&device));
+                    disk.read_bytes_per_second = io.map(|r| r.0);
+                    disk.write_bytes_per_second = io.map(|r| r.1);
+                    disk
+                })
+                .collect()
+        });
+        let network = now.net.as_ref().map(|_| Network {
+            receive_bytes_per_second: net_rates.map(|r| r.0),
+            transmit_bytes_per_second: net_rates.map(|r| r.1),
+        });
+        if self.baseline.is_none() {
+            self.baseline = Some(now);
+        }
+        Rates { disks, network }
+    }
+
+    /// Each filesystem on a block device in `/proc/mounts`, with the name its device has in
+    /// `/proc/diskstats`. A device mounted twice (a bind mount, a btrfs subvolume) counts once,
+    /// at the first mount point listed; loop devices (snaps, images) are not disks.
+    fn disks(&mut self) -> Option<Vec<(String, Disk)>> {
+        let text = self.read_proc("mounts")?;
+        let mut seen = HashSet::new();
+        let mut disks = Vec::new();
+        for line in text.lines() {
+            let mut fields = line.split_whitespace();
+            let (Some(source), Some(mount_point)) = (fields.next(), fields.next()) else {
+                continue;
+            };
+            if !source.starts_with("/dev/") || source.starts_with("/dev/loop") {
+                continue;
+            }
+            if !seen.insert(source.to_string()) {
+                continue;
+            }
+            let mount_point = unescape_mount(mount_point);
+            let Some((total, used, available)) =
+                space(&self.root.join(mount_point.trim_start_matches('/')))
+            else {
+                continue;
+            };
+            disks.push((
+                self.device_name(source),
+                Disk {
+                    mount_point,
+                    total_bytes: total,
+                    used_bytes: used,
+                    available_bytes: available,
+                    read_bytes_per_second: None,
+                    write_bytes_per_second: None,
+                },
+            ));
+        }
+        Some(disks)
+    }
+
+    /// The kernel's name for a device node, as `/proc/diskstats` lists it: `/dev/mapper/home`
+    /// is a link to `/dev/dm-0`, so it is `dm-0`.
+    fn device_name(&self, source: &str) -> String {
+        let node = self.root.join(source.trim_start_matches('/'));
+        let resolved = std::fs::canonicalize(&node).unwrap_or(node);
+        resolved
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Bytes read and written by each block device in `/proc/diskstats`.
+    fn disk_counters(&mut self) -> Option<Counters> {
+        let text = self.read_proc("diskstats")?;
+        Some(
+            text.lines()
+                .filter_map(|line| {
+                    let fields: Vec<&str> = line.split_whitespace().collect();
+                    let sectors = |i: usize| fields.get(i)?.parse::<u64>().ok();
+                    // major minor name, then reads merged sectors-read ms, writes merged sectors-written.
+                    let (read, written) = (sectors(5)?, sectors(9)?);
+                    Some((fields[2].to_string(), (read * 512, written * 512)))
+                })
+                .collect(),
+        )
+    }
+
+    /// Byte counters of each physical link in `/proc/net/dev`; a link with an entry under
+    /// `/sys/devices/virtual/net` (loopback, bridges, containers, VPNs) is left out.
+    fn net_counters(&mut self) -> Option<Counters> {
+        let text = self.read_proc("net/dev")?;
+        let virtual_links = self.sys_dir.join("devices/virtual/net");
+        let counters: Counters = text
             .lines()
-            .find(|l| l.starts_with("cpu "))
-            .and_then(parse_cpu_line);
+            .filter_map(|line| {
+                let (name, rest) = line.split_once(':')?;
+                let name = name.trim();
+                let fields: Vec<u64> = rest
+                    .split_whitespace()
+                    .map(|f| f.parse().ok())
+                    .collect::<Option<_>>()?;
+                Some((name.to_string(), (*fields.first()?, *fields.get(8)?)))
+            })
+            .filter(|(name, _)| !virtual_links.join(name).exists())
+            .collect();
+        Some(counters)
+    }
+
+    fn cpu_times(&mut self) -> Option<CpuSample> {
+        let text = self.read_proc("stat")?;
+        let parsed = parse_stat(&text);
         self.note(
-            0,
             "stat",
             parsed
                 .is_some()
@@ -80,7 +323,7 @@ impl Meter {
     }
 
     fn ram(&mut self) -> Option<Ram> {
-        let text = self.read_proc(1, "meminfo")?;
+        let text = self.read_proc("meminfo")?;
         let field = |key: &str| {
             text.lines()
                 .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
@@ -96,7 +339,6 @@ impl Meter {
             _ => None,
         };
         self.note(
-            1,
             "meminfo",
             ram.as_ref()
                 .map(|_| ())
@@ -105,31 +347,225 @@ impl Meter {
         ram
     }
 
-    fn read_proc(&mut self, slot: usize, name: &str) -> Option<String> {
+    fn cpu_temperature(&mut self) -> Option<f64> {
+        let path = self.cpu_sensor.clone()?;
+        let reading = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                text.trim()
+                    .parse::<i64>()
+                    .map_err(|_| format!("not a temperature: {:?}", text.trim()))
+            });
+        let label = path.display().to_string();
+        match reading {
+            Ok(millidegrees) => {
+                self.note_file(&label, Ok(()));
+                Some(millidegrees as f64 / 1000.0)
+            }
+            Err(why) => {
+                self.note_file(&label, Err(why));
+                None
+            }
+        }
+    }
+
+    /// Seconds since boot from `/proc/uptime`.
+    fn uptime(&mut self) -> Option<f64> {
+        let text = self.read_proc("uptime")?;
+        let seconds = text
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|s| s.is_finite() && *s >= 0.0);
+        self.note("uptime", seconds.map(|_| ()).ok_or("no uptime".to_string()));
+        seconds
+    }
+
+    fn read_proc(&mut self, name: &str) -> Option<String> {
         let result = std::fs::read_to_string(self.proc_dir.join(name));
         match result {
             Ok(text) => Some(text),
             Err(e) => {
-                self.note(slot, name, Err(e.to_string()));
+                self.note(name, Err(e.to_string()));
                 None
             }
         }
     }
 
     /// Logs a reading that starts or stops failing, once per change rather than once a second.
-    fn note(&mut self, slot: usize, name: &str, outcome: Result<(), String>) {
+    fn note(&mut self, name: &str, outcome: Result<(), String>) {
+        self.note_file(&format!("/proc/{name}"), outcome);
+    }
+
+    fn note_file(&mut self, path: &str, outcome: Result<(), String>) {
         match outcome {
-            Err(why) if !self.failing[slot] => {
-                eprintln!("cockpit-host: cannot read /proc/{name}: {why}; leaving it out");
-                self.failing[slot] = true;
+            Err(why) => {
+                if self.failing.insert(path.to_string()) {
+                    eprintln!("cockpit-host: cannot read {path}: {why}; leaving it out");
+                }
             }
-            Ok(()) if self.failing[slot] => {
-                eprintln!("cockpit-host: /proc/{name} readable again");
-                self.failing[slot] = false;
+            Ok(()) => {
+                if self.failing.remove(path) {
+                    eprintln!("cockpit-host: {path} readable again");
+                }
             }
-            _ => {}
         }
     }
+}
+
+/// hwmon drivers that report the CPU's own temperature: Intel's, then AMD's two.
+const CPU_CHIPS: [&str; 3] = ["coretemp", "k10temp", "zenpower"];
+/// Channel labels of the whole CPU, best first: Intel's package, AMD's die, AMD's control value.
+const CPU_LABELS: [&str; 3] = ["Package id", "Tdie", "Tctl"];
+
+/// The temperature input of the first CPU chip under `hwmon` (in number order, so hwmon10
+/// comes after hwmon2): its best-labelled channel, else its lowest-numbered one. hwmon numbers
+/// change across boots, so the chips are found by name.
+fn find_cpu_sensor(hwmon: &Path) -> Option<PathBuf> {
+    let mut chips: Vec<PathBuf> = std::fs::read_dir(hwmon)
+        .ok()?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .collect();
+    chips.sort_by_key(|chip| trailing_number(chip));
+    chips.into_iter().find_map(|chip| {
+        let name = std::fs::read_to_string(chip.join("name")).ok()?;
+        if !CPU_CHIPS.contains(&name.trim()) {
+            return None;
+        }
+        let mut inputs: Vec<(u64, PathBuf)> = std::fs::read_dir(&chip)
+            .ok()?
+            .filter_map(|entry| {
+                let file = entry.ok()?.file_name().into_string().ok()?;
+                let channel = file.strip_prefix("temp")?.strip_suffix("_input")?;
+                Some((channel.parse().ok()?, chip.join(&file)))
+            })
+            .collect();
+        inputs.sort();
+        let label = |channel: u64| {
+            std::fs::read_to_string(chip.join(format!("temp{channel}_label"))).unwrap_or_default()
+        };
+        CPU_LABELS
+            .iter()
+            .find_map(|wanted| {
+                inputs
+                    .iter()
+                    .find(|(channel, _)| label(*channel).trim().starts_with(wanted))
+            })
+            .or(inputs.first())
+            .map(|(_, path)| path.clone())
+    })
+}
+
+fn trailing_number(path: &Path) -> u64 {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
+    digits.parse().unwrap_or(u64::MAX)
+}
+
+/// What one sample of the byte counters gives.
+struct Rates {
+    disks: Option<Vec<Disk>>,
+    network: Option<Network>,
+}
+
+/// A mount point as `/proc/mounts` writes it, with space, tab, newline and backslash escaped
+/// as three octal digits.
+fn unescape_mount(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let octal = bytes
+            .get(i + 1..i + 4)
+            .filter(|d| bytes[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c)));
+        match octal {
+            Some(d) => {
+                out.push((d[0] - b'0') * 64 + (d[1] - b'0') * 8 + (d[2] - b'0'));
+                i += 4;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// (total, used, available to unprivileged users) of the filesystem holding `path`, in bytes.
+fn space(path: &Path) -> Option<(u64, u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs fills the zeroed struct and reads only the NUL-terminated path.
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stats) } != 0 {
+        return None;
+    }
+    let unit = stats.f_frsize as u64;
+    let total = stats.f_blocks as u64 * unit;
+    let free = stats.f_bfree as u64 * unit;
+    Some((
+        total,
+        total.saturating_sub(free),
+        stats.f_bavail as u64 * unit,
+    ))
+}
+
+/// The summed rates, in and out, over the names both samples list. A name whose counter went
+/// backwards (the link or device was reset) is left out of the sum.
+fn rates(
+    before: &Counters,
+    now: &Counters,
+    seconds: f64,
+    only: Option<&str>,
+) -> Option<(f64, f64)> {
+    if let Some(name) = only {
+        now.get(name)?;
+        before.get(name)?;
+    }
+    let (mut inward, mut outward) = (0u64, 0u64);
+    for (name, (a_in, a_out)) in before {
+        if only.is_some_and(|only| only != name) {
+            continue;
+        }
+        let Some((b_in, b_out)) = now.get(name) else {
+            continue;
+        };
+        if let (Some(i), Some(o)) = (b_in.checked_sub(*a_in), b_out.checked_sub(*a_out)) {
+            inward += i;
+            outward += o;
+        }
+    }
+    Some((inward as f64 / seconds, outward as f64 / seconds))
+}
+
+fn parse_stat(text: &str) -> Option<CpuSample> {
+    let all = text
+        .lines()
+        .find(|l| l.starts_with("cpu "))
+        .and_then(parse_cpu_line)?;
+    let cores = text
+        .lines()
+        .filter(|l| l.starts_with("cpu") && !l.starts_with("cpu "))
+        .filter_map(|l| {
+            let name = l.split_whitespace().next()?.to_string();
+            Some((name, parse_cpu_line(l)?))
+        })
+        .collect();
+    Some(CpuSample { all, cores })
+}
+
+/// Each core's load between two samples, or None when the samples do not list the same cores
+/// (one went offline or came back) or a counter went backwards.
+fn core_loads(before: &[(String, CpuTimes)], now: &[(String, CpuTimes)]) -> Option<Vec<f64>> {
+    if before.len() != now.len() || now.is_empty() {
+        return None;
+    }
+    before
+        .iter()
+        .zip(now)
+        .map(|((a, b), (c, d))| if a == c { load_percent(*b, *d) } else { None })
+        .collect()
 }
 
 fn parse_cpu_line(line: &str) -> Option<CpuTimes> {
