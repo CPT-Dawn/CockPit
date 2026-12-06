@@ -14,8 +14,9 @@ const GIB: f64 = (1u64 << 30) as f64;
 /// own tones do: a reading that hovers at the line never flickers.
 const TEMPERATURE_BAND: f64 = 2.0;
 
-/// The config's `[alerts]` table; each one left out keeps its default.
-#[derive(Debug, Deserialize)]
+/// The config's `[alerts]` table; each one left out keeps its default. Each Snapshot carries
+/// them, so the app's gauges colour by the same lines as the alerts.
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Thresholds {
     pub cpu_warn_celsius: f64,
@@ -172,6 +173,11 @@ impl Judge {
         };
         now.sort_by_key(rank);
         now
+    }
+
+    /// The thresholds it judges with.
+    pub fn thresholds(&self) -> &Thresholds {
+        &self.thresholds
     }
 
     fn was(&self, source: &str) -> Option<Tone> {

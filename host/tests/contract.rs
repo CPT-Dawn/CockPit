@@ -148,6 +148,21 @@ fn the_full_example_carries_every_reading_the_schema_defines() {
 }
 
 #[test]
+fn the_schema_takes_thresholds_only_as_numbers() {
+    let doc = |thresholds: Value| {
+        serde_json::json!({
+            "version": 1,
+            "generated_at": "2026-12-06T18:00:01.250Z",
+            "system": {},
+            "thresholds": thresholds,
+        })
+    };
+    assert!(schema().is_valid(&doc(serde_json::json!({ "cpu_warn_celsius": 85.5 }))));
+    assert!(!schema().is_valid(&doc(serde_json::json!({ "cpu_warn_celsius": "85" }))));
+    assert!(!schema().is_valid(&doc(serde_json::json!([90, 95]))));
+}
+
+#[test]
 fn the_schema_rejects_a_snapshot_without_its_time() {
     let doc: Value = serde_json::json!({ "version": 1, "system": {} });
     assert!(!schema().is_valid(&doc));

@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -235,6 +236,44 @@ fn thresholds_from_the_config_override_the_defaults() {
             ("ram".into(), "warn".into(), "RAM 11.7 GB free".into()),
         ]
     );
+}
+
+#[test]
+fn every_snapshot_carries_the_thresholds_the_host_judges_with() {
+    let rig = Rig::new();
+    rig.write_config(&format!(
+        "{}[alerts]\ncpu_warn_celsius = 60\ncpu_critical_celsius = 70.5\ngpu_warn_celsius = 50\ngpu_critical_celsius = 55\nram_available_below_gb = 16\ndisk_full_above_percent = 99.5\n",
+        rig.base_config()
+    ));
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    let snapshot = app.next_snapshot();
+
+    let thresholds: BTreeMap<String, Option<f64>> = snapshot["thresholds"]
+        .as_object()
+        .unwrap_or_else(|| panic!("no thresholds in {snapshot}"))
+        .iter()
+        .map(|(name, value)| (name.clone(), value.as_f64()))
+        .collect();
+    let wanted = [
+        ("cpu_warn_celsius", 60.0),
+        ("cpu_critical_celsius", 70.5),
+        ("gpu_warn_celsius", 50.0),
+        ("gpu_critical_celsius", 55.0),
+        ("ram_available_below_gb", 16.0),
+        ("disk_full_above_percent", 99.5),
+    ];
+    assert_eq!(
+        thresholds,
+        wanted
+            .map(|(name, value)| (name.to_string(), Some(value)))
+            .into(),
+        "{snapshot}"
+    );
+    // Each Snapshot after the first carries them too.
+    assert_eq!(app.next_snapshot()["thresholds"], snapshot["thresholds"]);
 }
 
 #[test]

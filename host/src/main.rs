@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use alerts::{Alert, Judge, Tone};
+use alerts::{Alert, Judge, Thresholds, Tone};
 use config::Config;
 use gpu::GpuSource;
 use measure::{Meter, System};
@@ -54,6 +54,8 @@ struct Snapshot<'a> {
     utc_offset_seconds: Option<libc::c_long>,
     /// What the CockPit calls out, critical first.
     alerts: &'a [Alert],
+    /// The thresholds the alerts were judged with, for the app's gauges.
+    thresholds: &'a Thresholds,
 }
 
 /// Whether someone is at the PC, as the Snapshot names it.
@@ -525,6 +527,7 @@ impl Host {
                         }),
                         track: self.track.as_ref(),
                         alerts: &alerts,
+                        thresholds: self.judge.thresholds(),
                     };
                     send(&mut self.apps, &snapshot, everyone);
                 }
