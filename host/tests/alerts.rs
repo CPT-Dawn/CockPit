@@ -288,6 +288,50 @@ fn a_critical_bar_feed_glance_or_row_is_a_critical_alert() {
 }
 
 #[test]
+fn an_unreadable_value_in_the_feed_costs_at_most_its_own_item() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    // A number no f64 holds at the top, in a glance and in a critical row; a glance whose text
+    // is a number; items that are no objects; rows that are no list.
+    std::fs::write(
+        rig.factory_dir().join("feed.json"),
+        r#"{"version":1,"from_a_later_factory":1e400,"glance":[
+            {"id":"odd","label":"x","text":42,"tone":"critical"},
+            "not a glance",
+            {"id":"agy","label":"y","text":"99%","tone":"critical","weight":-1e400}],
+          "sections":[
+            {"id":"broken","title":"Broken","rows":{"kind":"text"}},
+            7,
+            {"id":"ci","title":"CI","rows":[
+              {"kind":"meter","label":"huge","value":1e400,"text":"off the scale","tone":"critical"},
+              ["not","a","row"],
+              {"kind":"meter","label":"runners","value":0.9,"text":"9/10 busy","tone":"critical"}]}]}"#,
+    )
+    .unwrap();
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+
+    let feed: Vec<_> = alerts(&snapshot)
+        .into_iter()
+        .filter(|(s, _, _)| s.starts_with("feed:") || s.starts_with("glance:"))
+        .collect();
+    for wanted in [
+        ("glance:agy", "agy 99%"),
+        ("feed:ci:huge", "CI huge off the scale"),
+        ("feed:ci:runners", "CI runners 9/10 busy"),
+    ] {
+        assert!(
+            feed.iter()
+                .any(|(s, tone, text)| (s.as_str(), text.as_str()) == wanted && tone == "critical"),
+            "no critical alert {wanted:?} in {feed:?}"
+        );
+    }
+}
+
+#[test]
 fn in_standby_sends_an_alert_as_it_arises_and_as_it_clears() {
     let rig = Rig::new();
     cpu_at(&rig, 70.0);
