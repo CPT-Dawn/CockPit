@@ -96,6 +96,7 @@ test("signs with the pulled key from a private copy outside the repo that it rem
   expect(run.code, run.output).toBe(0);
   const keystore = gradleSaw("keystore")!;
   expect(gradleSaw("keystore_exists")).toBe("yes");
+  expect(gradleSaw("keystore_mode")).toBe("600");
   expect(gradleSaw("password_set")).toBe("yes");
   expect(keystore.startsWith(dir)).toBe(false);
   expect(existsSync(keystore)).toBe(false);
@@ -146,6 +147,21 @@ test("refuses a pulled key that git would commit", () => {
 for (const [variable, folder] of [["XDG_RUNTIME_DIR", "..runtime"], ["TMPDIR", "tmp"]] as const) {
   test(`refuses to copy the key into the repo when ${variable} points inside it`, () => {
     const inside = join(repo, folder);
+    mkdirSync(inside);
+    const env: Record<string, string> = { [variable]: inside };
+
+    const run = deploy(repo, env);
+
+    expect(run.code).not.toBe(0);
+    expect(run.output).toContain("inside the repo");
+    expect(lines("gradle")).toEqual([]);
+    expect(readdirSync(inside)).toEqual([]);
+  });
+
+  test(`refuses to copy the key into another worktree of the repo when ${variable} points inside it`, () => {
+    const other = join(dir, "other-worktree");
+    git(repo, "worktree", "add", "-q", other);
+    const inside = join(other, folder);
     mkdirSync(inside);
     const env: Record<string, string> = { [variable]: inside };
 

@@ -18,17 +18,31 @@ function mainCheckout(): string {
   return dirname(result.stdout.toString().trim());
 }
 
+/** Every checkout of the repo: the main one and each worktree `git worktree list` names. */
+function checkouts(): string[] {
+  const result = Bun.spawnSync(["git", "worktree", "list", "--porcelain", "-z"], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0) throw new ScriptError(`could not list the worktrees of ${repo}`);
+  const paths = result.stdout
+    .toString()
+    .split("\0")
+    .filter((field) => field.startsWith("worktree "))
+    .map((field) => field.slice("worktree ".length));
+  // A worktree whose folder is gone holds nothing Git could stage.
+  return [repo, ...paths].filter((path) => existsSync(path));
+}
+
 /** True when `path` is `dir` or anywhere under it, after resolving links. */
 function isInside(dir: string, path: string): boolean {
   const rel = relative(realpathSync(dir), realpathSync(path));
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
-/** Where the key's short-lived copy may go: a private tmpfs when there is one, never a checkout. */
-function scratchBase(checkouts: string[]): string {
+/** Where the key's short-lived copy may go: a private tmpfs when there is one, never inside any checkout of the repo. */
+function scratchBase(): string {
   const base = process.env.XDG_RUNTIME_DIR || tmpdir();
-  if (checkouts.some((checkout) => isInside(checkout, base))) {
-    throw new ScriptError(`the scratch folder ${base} is inside the repo, where the key could be committed; point XDG_RUNTIME_DIR or TMPDIR elsewhere`);
+  const holder = checkouts().find((checkout) => isInside(checkout, base));
+  if (holder) {
+    throw new ScriptError(`the scratch folder ${base} is inside the repo (checkout ${holder}), where the key could be committed; point XDG_RUNTIME_DIR or TMPDIR elsewhere`);
   }
   return base;
 }
@@ -62,7 +76,7 @@ function deploy() {
   const { keystoreBase64, password } = signingKey(checkout);
   const android = join(repo, "android");
   // A private copy of the key for Gradle, outside the repo, removed whatever happens.
-  const scratch = mkdtempSync(join(scratchBase([repo, checkout]), "cockpit-deploy-"));
+  const scratch = mkdtempSync(join(scratchBase(), "cockpit-deploy-"));
   try {
     const keystore = join(scratch, "release.p12");
     writeFileSync(keystore, Buffer.from(keystoreBase64, "base64"), { mode: 0o600 });
