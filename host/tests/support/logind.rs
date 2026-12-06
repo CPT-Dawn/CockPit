@@ -347,7 +347,8 @@ impl Logind {
 
 /// Carries `client`'s bytes to `server` at once, and `server`'s to `client` `lag` after they came.
 fn relay(client: UnixStream, server: UnixStream, lag: Duration) {
-    let (mut to_server, mut from_client) = (server.try_clone().unwrap(), client.try_clone().unwrap());
+    let (mut to_server, mut from_client) =
+        (server.try_clone().unwrap(), client.try_clone().unwrap());
     thread::spawn(move || {
         let _ = std::io::copy(&mut from_client, &mut to_server);
         let _ = to_server.shutdown(Shutdown::Write);

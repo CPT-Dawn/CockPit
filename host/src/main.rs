@@ -336,8 +336,7 @@ impl Host {
     /// the Host has waited long enough for a Wayland that says nothing. A Snapshot sent before
     /// logind's word could call a locked PC active.
     fn presence_known(&self) -> bool {
-        self.locked.is_some()
-            && (self.idle.is_some() || self.started.elapsed() >= PRESENCE_GRACE)
+        self.locked.is_some() && (self.idle.is_some() || self.started.elapsed() >= PRESENCE_GRACE)
     }
 
     /// Notes news for the app and wakes the Host, so the app hears it at once, in Standby too,
