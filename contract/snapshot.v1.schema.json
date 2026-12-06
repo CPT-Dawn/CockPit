@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/snapshot.v1.schema.json",
+  "title": "CockPit Snapshot, version 1",
+  "description": "One line of the Host's newline-delimited JSON stream. Readers ignore fields they do not know, so the schema allows them.",
+  "type": "object",
+  "required": [
+    "version",
+    "generated_at",
+    "system"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "generated_at": {
+      "description": "When the Host measured this Snapshot, RFC 3339 in UTC.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "system": {
+      "type": "object",
+      "properties": {
+        "cpu": {
+          "description": "Absent when the Host could not read /proc/stat.",
+          "type": "object",
+          "properties": {
+            "load_percent": {
+              "description": "Overall load since the previous sample; absent until two samples exist.",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        "ram": {
+          "description": "Absent when the Host could not read /proc/meminfo.",
+          "type": "object",
+          "required": [
+            "total_bytes",
+            "used_bytes",
+            "available_bytes"
+          ],
+          "properties": {
+            "total_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "used_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "available_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}
