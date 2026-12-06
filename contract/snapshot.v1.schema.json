@@ -22,7 +22,7 @@
       "type": "object",
       "properties": {
         "cpu": {
-          "description": "Absent when the Host could not read /proc/stat.",
+          "description": "Absent when the Host could read neither /proc/stat nor a CPU temperature.",
           "type": "object",
           "properties": {
             "load_percent": {
@@ -30,6 +30,19 @@
               "type": "number",
               "minimum": 0,
               "maximum": 100
+            },
+            "core_load_percent": {
+              "description": "Each logical core's load since the previous sample, in /proc/stat order; absent until two samples list the same cores.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              }
+            },
+            "temperature_celsius": {
+              "description": "The CPU package's temperature from hwmon (coretemp, k10temp or zenpower); absent without one.",
+              "type": "number"
             }
           }
         },
@@ -55,6 +68,92 @@
               "minimum": 0
             }
           }
+        },
+        "gpu": {
+          "description": "The first NVIDIA GPU, read through NVML. Absent without an NVIDIA GPU or its library; each reading is absent when the GPU would not report it.",
+          "type": "object",
+          "properties": {
+            "load_percent": {
+              "description": "Share of the last sample period the GPU was busy.",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "vram_used_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "vram_total_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "temperature_celsius": {
+              "description": "The GPU core temperature.",
+              "type": "number"
+            }
+          }
+        },
+        "disks": {
+          "description": "Each filesystem on a block device, once per device, in /proc/mounts order. Absent when the Host could not read /proc/mounts.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "mount_point",
+              "total_bytes",
+              "used_bytes",
+              "available_bytes"
+            ],
+            "properties": {
+              "mount_point": {
+                "type": "string"
+              },
+              "total_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "used_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "available_bytes": {
+                "description": "What unprivileged users may still write, as df shows it.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "read_bytes_per_second": {
+                "description": "The device's reads since the previous sample; absent until two samples exist.",
+                "type": "number",
+                "minimum": 0
+              },
+              "write_bytes_per_second": {
+                "description": "The device's writes since the previous sample; absent until two samples exist.",
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "network": {
+          "description": "All physical links together (loopback and virtual links left out). Absent when the Host could not read /proc/net/dev.",
+          "type": "object",
+          "properties": {
+            "receive_bytes_per_second": {
+              "description": "Bytes received a second since the previous sample; absent until two samples exist.",
+              "type": "number",
+              "minimum": 0
+            },
+            "transmit_bytes_per_second": {
+              "description": "Bytes sent a second since the previous sample; absent until two samples exist.",
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "uptime_seconds": {
+          "description": "Whole seconds since the PC booted.",
+          "type": "integer",
+          "minimum": 0
         }
       }
     }
