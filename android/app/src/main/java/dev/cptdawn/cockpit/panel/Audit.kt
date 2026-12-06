@@ -125,7 +125,11 @@ fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, 
  * never moves; a test's audit flags a text wider than that room.
  */
 @Composable
-fun LiveText(text: String, style: TextStyle, template: String, modifier: Modifier = Modifier, end: Boolean = false) {
+fun LiveText(text: String, style: TextStyle, template: String, modifier: Modifier = Modifier, end: Boolean = false) =
+    LiveText(AnnotatedString(text), style, AnnotatedString(template), modifier, end)
+
+@Composable
+fun LiveText(text: AnnotatedString, style: TextStyle, template: AnnotatedString, modifier: Modifier = Modifier, end: Boolean = false) {
     val measurer = rememberTextMeasurer()
     val room = remember(style, template) { measurer.measure(template, style, maxLines = 1, softWrap = false) }
     val layout = remember(text, style) { measurer.measure(text, style, maxLines = 1, softWrap = false) }
@@ -133,7 +137,7 @@ fun LiveText(text: String, style: TextStyle, template: String, modifier: Modifie
     val width = room.size.width
     Spacer(
         with(density) { modifier.size(width.toDp(), room.size.height.toDp()) }
-            .then(auditedText(text, overflows = layout.size.width > width + 1))
+            .then(auditedText(text.text, overflows = layout.size.width > width + 1))
             .then(if (LocalPass.current == Pass.STILL) Modifier else Modifier.drawWithCache { onDrawBehind { drawText(layout, topLeft = Offset(if (end) size.width - layout.size.width else 0f, 0f)) } }),
     )
 }

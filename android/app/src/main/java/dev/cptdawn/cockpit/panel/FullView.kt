@@ -33,7 +33,10 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -81,8 +84,6 @@ object Grid {
 }
 
 private const val GIB = 1_073_741_824.0
-private val cpuHeat = Heat(warn = 90f, critical = 95f)
-private val gpuHeat = Heat(warn = 80f, critical = 90f)
 
 /**
  * The full view: the clock, the track and the alerts on top; the reactor, the GPU, memory and
@@ -130,14 +131,17 @@ fun Panel(area: Area, title: String?, accent: Color = Palette.mint, trailing: St
 @Composable
 private fun Caption(text: String, color: Color = Palette.dim, modifier: Modifier = Modifier) = Txt(text.uppercase(Locale.ROOT), Type.label.copy(color = color), modifier)
 
-/** A rate and its smaller unit on one baseline, both live so the still layer keeps still. */
+/** A rate with its smaller unit, live so the still layer keeps still; it holds the room of the widest rate. */
 @Composable
-private fun Reading(readout: Readout, style: TextStyle, modifier: Modifier = Modifier) {
-    Row(modifier, verticalAlignment = Alignment.Bottom) {
-        LiveText(readout.number, style, template = "000.0", end = true)
-        LiveText(" " + readout.unit, Type.unit, template = " kB/s", modifier = Modifier.padding(bottom = 2.dp))
-    }
+private fun Reading(readout: Readout, style: TextStyle, modifier: Modifier = Modifier, end: Boolean = false) {
+    LiveText(withUnit(readout, Type.unit), style, withUnit(Readout("00.0", "MB/s"), Type.unit), modifier, end)
 }
+
+private fun withUnit(readout: Readout, unit: TextStyle): AnnotatedString =
+    buildAnnotatedString {
+        append(readout.number)
+        withStyle(unit.toSpanStyle()) { append(" " + readout.unit) }
+    }
 
 // The top band.
 
@@ -319,7 +323,9 @@ private fun percentText(percent: Double?): String = percent?.let { "%.0f%%".form
 
 @Composable
 private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Double?, telemetry: Telemetry) {
-    val heatTone = cpuHeat.tone(temperatureCelsius?.toFloat())
+    // The spec's alert thresholds, as #9 will default them; the tone here only colours the gauge.
+    val heat = remember { Heat(warn = 90f, critical = 95f) }
+    val heatTone = heat.tone(temperatureCelsius?.toFloat())
     val tone by rememberUpdatedState(heatTone)
     Panel(Grid.cpu, title = "CPU", trailing = if (cores > 0) "$cores cores" else "cores --") {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -336,7 +342,8 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
 
 @Composable
 private fun GpuPanel(gpu: Gpu?, telemetry: Telemetry) {
-    val heatTone = gpuHeat.tone(gpu?.temperatureCelsius?.toFloat())
+    val heat = remember { Heat(warn = 80f, critical = 90f) }
+    val heatTone = heat.tone(gpu?.temperatureCelsius?.toFloat())
     Panel(Grid.gpu, title = "GPU", accent = Palette.violet, trailing = if (gpu == null) "none" else null) {
         Box(Modifier.fillMaxWidth().height(186.dp), contentAlignment = Alignment.Center) {
             ArcGauge(telemetry.gpu.glide, Palette.violet, Modifier.fillMaxSize())
@@ -403,10 +410,10 @@ private fun MemoryPanel(ram: Ram?, network: Network?, telemetry: Telemetry) {
         }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Txt("↓", Type.reading.copy(color = Palette.cyan), Modifier.padding(end = 4.dp))
+            Txt("↓", Type.reading.copy(color = Palette.cyan), Modifier.padding(end = 6.dp))
             Reading(rate(network?.receiveBytesPerSecond), Type.reading)
             Spacer(Modifier.weight(1f))
-            Txt("↑", Type.reading.copy(color = Palette.violet), Modifier.padding(end = 4.dp))
+            Txt("↑", Type.reading.copy(color = Palette.violet), Modifier.padding(end = 6.dp))
             Reading(rate(network?.transmitBytesPerSecond), Type.reading)
         }
         Spacer(Modifier.height(8.dp))
@@ -479,10 +486,7 @@ private fun totals(disks: List<Disk>): Pair<Double?, Double?> {
 
 @Composable
 private fun RateCell(readout: Readout, color: Color) {
-    Row(Modifier.width(72.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
-        LiveText(readout.number, Type.feedValue.copy(color = color), template = "000.0", end = true)
-        LiveText(" " + readout.unit, Type.small, template = " kB/s")
-    }
+    LiveText(withUnit(readout, Type.small), Type.feedValue.copy(color = color), withUnit(Readout("00.0", "MB/s"), Type.small), Modifier.width(72.dp), end = true)
 }
 
 // The bar feed.

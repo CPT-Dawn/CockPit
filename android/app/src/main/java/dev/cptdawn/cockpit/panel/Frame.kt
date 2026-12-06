@@ -65,9 +65,6 @@ class Motion(val telemetry: Telemetry) {
     private val beatCount = androidx.compose.runtime.mutableIntStateOf(0)
     private var origin = 0L
 
-    /** Glides outside the Telemetry (a feed meter's fill), stepped with it while they are shown. */
-    internal val extra = ArrayList<dev.cptdawn.cockpit.Glide>()
-
     /** The frame's time on System.nanoTime's timeline; reading it subscribes the caller to every frame. */
     fun frame(): Long = frameNanos.longValue
 
@@ -98,7 +95,6 @@ class Motion(val telemetry: Telemetry) {
         // A long pause (the app in the background) does not fling the glides.
         val seconds = if (last == 0L) 0f else ((nanos - last) / 1e9f).coerceIn(0f, 0.1f)
         telemetry.step(seconds)
-        for (glide in extra) glide.step(seconds)
         if (beatCount.intValue != telemetry.generation) beatCount.intValue = telemetry.generation
         frameNanos.longValue = nanos
     }

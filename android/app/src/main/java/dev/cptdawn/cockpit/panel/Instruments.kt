@@ -4,8 +4,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -87,12 +85,6 @@ private const val ROLL_SECONDS = 0.6
 private fun ease(t: Float): Float {
     val x = t.coerceIn(0f, 1f)
     return 1f - (1f - x) * (1f - x) * (1f - x)
-}
-
-/** Draws a stroke as light: a wider faint pass under the core line, no blur. */
-private fun DrawScope.glowLine(color: Color, start: Offset, end: Offset, width: Float, glow: Float = 1f) {
-    drawLine(color.copy(alpha = color.alpha * 0.16f * glow), start, end, width * 2.6f, StrokeCap.Round)
-    drawLine(color, start, end, width, StrokeCap.Round)
 }
 
 /**
@@ -708,19 +700,6 @@ private class Roll {
         current = text
         changedAt = now
     }
-}
-
-/** A glide outside the Telemetry, stepped by the panel's clock while it is shown: a feed meter's fill. */
-@Composable
-fun rememberGlide(target: Float, stiffness: Float = 60f): Glide {
-    val motion = LocalMotion.current
-    val glide = remember { Glide(stiffness = stiffness) }
-    DisposableEffect(glide) {
-        motion.extra += glide
-        onDispose { motion.extra -= glide }
-    }
-    SideEffect { glide.aim(target) }
-    return glide
 }
 
 /** A faux equaliser, labelled as ambient: slow sines, not a spectrum. Flat and dim when paused. */

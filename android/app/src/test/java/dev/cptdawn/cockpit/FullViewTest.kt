@@ -59,7 +59,7 @@ class FullViewTest {
             // RAM used of total, and available.
             "19.3", " / 31.1 GiB", "11.7 GiB",
             // Network down and up; disk read and write, in total and per disk.
-            "2.0", " MB/s", "300", " kB/s", "1.0", "/", "/boot", "0", " B/s",
+            "2.0 MB/s", "300 kB/s", "1.0 MB/s", "/", "/boot", "0 B/s",
             // The track.
             "NOW PLAYING", "Song A", "Artist One, Artist Two  ·  Album A",
             // No alerts yet: all clear.
