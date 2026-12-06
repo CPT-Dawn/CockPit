@@ -27,7 +27,7 @@ pub const WAYLAND_DISPLAY: &str = "wayland-test";
 enum Order {
     Idle,
     Resume,
-    /// Ends every client's connection, as a compositor that restarts does.
+    /// Restarts the compositor, which ends every client's connection.
     DropClients,
 }
 
@@ -92,7 +92,11 @@ impl Compositor {
 
     /// Waits until clients have asked for `count` idle notifications in all, and returns their timeouts.
     pub fn wait_notifications(&self, count: usize) -> Vec<u32> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        self.wait_notifications_within(count, Duration::from_secs(10))
+    }
+
+    pub fn wait_notifications_within(&self, count: usize, within: Duration) -> Vec<u32> {
+        let deadline = Instant::now() + within;
         loop {
             let timeouts = self.timeouts();
             if timeouts.len() >= count {
@@ -117,38 +121,32 @@ impl Drop for Compositor {
 }
 
 fn serve(socket: ListeningSocket, mut state: State, inbox: Receiver<Order>, stop: Arc<AtomicBool>) {
-    let mut display: Display<State> = Display::new().unwrap();
-    let handle = display.handle();
-    handle.create_global::<State, WlSeat, ()>(7, ());
-    handle.create_global::<State, ExtIdleNotifierV1, ()>(1, ());
-    let mut clients: Vec<Client> = Vec::new();
+    // Each pass is one run of the compositor: a restart drops it, and every client with it.
     while !stop.load(Ordering::SeqCst) {
-        while let Ok(Some(stream)) = socket.accept() {
-            clients.push(
+        let mut display: Display<State> = Display::new().unwrap();
+        let handle = display.handle();
+        handle.create_global::<State, WlSeat, ()>(7, ());
+        handle.create_global::<State, ExtIdleNotifierV1, ()>(1, ());
+        state.notifications.clear();
+        let mut restart = false;
+        while !restart && !stop.load(Ordering::SeqCst) {
+            while let Ok(Some(stream)) = socket.accept() {
                 handle
                     .clone()
                     .insert_client(stream, Arc::new(Peer))
-                    .unwrap(),
-            );
-        }
-        let _ = display.dispatch_clients(&mut state);
-        while let Ok(order) = inbox.try_recv() {
-            match order {
-                Order::Idle => state.notifications.iter().for_each(|n| n.idled()),
-                Order::Resume => state.notifications.iter().for_each(|n| n.resumed()),
-                Order::DropClients => {
-                    for client in clients.drain(..) {
-                        handle
-                            .clone()
-                            .backend_handle()
-                            .kill_client(client.id(), DisconnectReason::ConnectionClosed);
-                    }
-                    state.notifications.clear();
+                    .unwrap();
+            }
+            let _ = display.dispatch_clients(&mut state);
+            while let Ok(order) = inbox.try_recv() {
+                match order {
+                    Order::Idle => state.notifications.iter().for_each(|n| n.idled()),
+                    Order::Resume => state.notifications.iter().for_each(|n| n.resumed()),
+                    Order::DropClients => restart = true,
                 }
             }
+            let _ = display.flush_clients();
+            thread::sleep(Duration::from_millis(10));
         }
-        let _ = display.flush_clients();
-        thread::sleep(Duration::from_millis(10));
     }
 }
 

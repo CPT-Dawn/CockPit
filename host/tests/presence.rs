@@ -293,3 +293,19 @@ fn in_standby_sends_a_bar_feed_that_changed_and_not_one_that_did_not() {
     assert_eq!(snapshot["bar_feed"]["stale"], true);
     assert_eq!(presence(&snapshot), "idle");
 }
+
+#[test]
+fn counts_the_pc_active_when_the_compositor_goes_and_asks_again_when_it_is_back() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let host = rig.start_on_wayland();
+    let mut app = host.connect();
+    go_idle(&compositor, &mut app);
+    // A compositor that restarts drops every client; whether the seat is idle is then unknown.
+    compositor.drop_clients();
+    app.snapshot_where(SOON, |s| presence(s) == "active");
+    compositor.wait_notifications_within(2, Duration::from_secs(15));
+    compositor.idle();
+    app.snapshot_where(SOON, |s| presence(s) == "idle");
+}
