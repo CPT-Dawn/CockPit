@@ -146,7 +146,7 @@ fn run() -> Result<(), String> {
         idle: None,
         locked: None,
         started: Instant::now(),
-        sleeping: false,
+        sleeping: None,
         news: true,
     };
     loop {
@@ -202,9 +202,10 @@ struct Host {
     locked: Option<bool>,
     /// When the Host started: past PRESENCE_GRACE it sends without Wayland's word.
     started: Instant,
-    /// Between logind's word that the PC is about to sleep and its word that it woke: the
-    /// Host keeps the apps that connect meanwhile, but sends them nothing.
-    sleeping: bool,
+    /// True between logind's word that the PC is about to sleep and its word that it woke: the
+    /// Host keeps the apps that connect meanwhile, but sends them nothing. None until logind
+    /// has first said the PC is awake, once the Host listens for sleep, or failed to.
+    sleeping: Option<bool>,
     /// Something the app shows in Standby has changed since the last Snapshot. In Standby the
     /// Host sends to every app only then, and to an app that just connected its first.
     news: bool,
@@ -286,22 +287,24 @@ impl Host {
                 self.locked = Some(locked);
                 self.presence_changed(was);
             }
-            Event::Login(Login::Sleep(true, delay)) => {
+            Event::Login(Login::Sleeping(delay)) => {
                 eprintln!("cockpit-host: the PC is going to sleep; closing the app's link");
-                self.sleeping = true;
+                self.sleeping = Some(true);
                 for app in self.apps.drain(..) {
                     let _ = app.stream.shutdown(Shutdown::Both);
                 }
                 // Only now may the PC sleep.
                 drop(delay);
             }
-            Event::Login(Login::Sleep(false, _)) => {
-                if self.sleeping {
+            Event::Login(Login::Awake) => match self.sleeping.replace(false) {
+                Some(true) => {
                     eprintln!("cockpit-host: the PC woke");
-                    self.sleeping = false;
                     self.tell();
                 }
-            }
+                // Its first word, which may let the Host send its first Snapshot.
+                None => self.wake(),
+                Some(false) => {}
+            },
             Event::Tablet(false) => {
                 if self.live.take().is_some() {
                     eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
@@ -332,11 +335,14 @@ impl Host {
         }
     }
 
-    /// True once logind has given its first word, however long that took, and Wayland too, or
-    /// the Host has waited long enough for a Wayland that says nothing. A Snapshot sent before
-    /// logind's word could call a locked PC active.
-    fn presence_known(&self) -> bool {
-        self.locked.is_some() && (self.idle.is_some() || self.started.elapsed() >= PRESENCE_GRACE)
+    /// True once logind has said whether the session is locked and that the PC is awake,
+    /// however long that took, and Wayland whether it is idle, or the Host has waited long
+    /// enough for a Wayland that says nothing. A Snapshot sent before logind's word could call a
+    /// locked PC active, or reach an app the Host could not black out before the PC sleeps.
+    fn ready(&self) -> bool {
+        self.locked.is_some()
+            && self.sleeping.is_some()
+            && (self.idle.is_some() || self.started.elapsed() >= PRESENCE_GRACE)
     }
 
     /// Notes news for the app and wakes the Host, so the app hears it at once, in Standby too,
@@ -370,11 +376,11 @@ impl Host {
         }
         let presence = self.presence();
         let standby = presence != Presence::Active;
-        let known = self.presence_known();
+        let ready = self.ready();
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        if self.sleeping {
+        if self.sleeping == Some(true) {
             // Waking up brings the next tick.
             live.next = Instant::now() + STANDBY_REST;
             return;
@@ -393,7 +399,7 @@ impl Host {
         let fresh = self.apps.iter().any(|app| app.fresh);
         match live.meter.as_mut() {
             None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
-            Some(_) if !known || !(everyone || fresh) => {}
+            Some(_) if !ready || !(everyone || fresh) => {}
             Some(meter) => {
                 if everyone {
                     self.news = false;
@@ -415,11 +421,17 @@ impl Host {
             }
         }
         let now = Instant::now();
-        live.next = if !known {
-            // Each second, and at the latest when the Host stops waiting for presence.
-            (live.next + TICK)
-                .min(self.started + PRESENCE_GRACE)
-                .max(now)
+        live.next = if !ready {
+            // Each second, and at the latest when the Host stops waiting for Wayland; logind's
+            // word wakes it.
+            let next = live.next + TICK;
+            let deadline = self.started + PRESENCE_GRACE;
+            if deadline > now {
+                next.min(deadline)
+            } else {
+                next
+            }
+            .max(now)
         } else if !standby || !live.tunnel || self.news {
             // Each second while in use; in Standby, once more to open the tunnel or, with the
             // first sample just taken, to send the first Snapshot.
