@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake adb for the deploy test: records each call, never talks to a device.
+printf '%s\n' "$*" >> "${FAKE_LOG:?}/adb"

@@ -1,0 +1,20 @@
+# The CockPit Host as a systemd user service. bun run host:install links it into
+# ~/.config/systemd/user and enables it.
+[Unit]
+Description=CockPit Host: pushes Snapshots to the tablet
+Documentation=https://github.com/CPT-Dawn/CockPit
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/cockpit-host
+# systemd's default PATH lacks the SDK's platform-tools, where adb lives.
+Environment=PATH=%h/Android/Sdk/platform-tools:%h/.local/bin:/usr/local/bin:/usr/bin
+# Stop only the Host. An adb server that its adb call started is shared with the lab
+# and must outlive the Host; the Host's adb track-devices child ends on its next write.
+KillMode=process
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

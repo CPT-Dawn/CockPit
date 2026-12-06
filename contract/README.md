@@ -1,0 +1,26 @@
+# The Snapshot contract
+
+The Host sends Snapshots to the app; this folder is what both sides agree on, and both test against it.
+
+## Wire
+
+- The app connects to `127.0.0.1:47800` on the tablet. `adb reverse tcp:47800 tcp:<Host port>` carries that to the Host, which listens only on `127.0.0.1`.
+- The Host writes one Snapshot per line: UTF-8 JSON, ended by `\n`. Each Snapshot is complete in itself, so a reader that misses one loses nothing.
+- The Host sends about once a second while the tablet is present and nothing while it is absent.
+
+## Versions
+
+- `snapshot.v1.schema.json` is version 1 (JSON Schema 2020-12). A Snapshot carries its version in `version`.
+- Readers ignore fields they do not know, so v1 may gain optional fields without a new version. A change that would mislead an old reader (a field removed, renamed, or given a new meaning) is a new version.
+- A reader shows "update the app" for any version it does not know.
+
+## Examples
+
+- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `unknown-fields.json` carries fields v1 does not define.
+- `examples/future/`: every file carries another version, fails the v1 schema, and makes the app ask for an update.
+
+`host/tests/contract.rs` checks the examples against the schema; `android/app/src/test/.../ScreenTest.kt` feeds each one to the app's state function; the Host's tests check every Snapshot it sends against the schema.
+
+## How the Host finds the tablet
+
+The Host runs one long-lived `adb track-devices` and parses its output: each message is 4 hex digits of length followed by the whole device list, one `SERIAL<TAB>STATE` line per device. The tablet counts as present while its serial is listed in state `device`. On each arrival the Host runs `adb -s <serial> reverse` again, because the tunnel dies with the USB link or the adb server. It never addresses any other serial. Tests replace `adb` with `host/tests/support/fake-adb` on PATH.
