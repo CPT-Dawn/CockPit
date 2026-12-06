@@ -14,7 +14,7 @@
       "const": 1
     },
     "generated_at": {
-      "description": "When the Host measured this Snapshot, RFC 3339 in UTC.",
+      "description": "When the Host measured this Snapshot, RFC 3339 in UTC. The app's clock runs from it, never from the tablet's own clock.",
       "type": "string",
       "format": "date-time"
     },
@@ -154,6 +154,57 @@
           "description": "Whole seconds since the PC booted.",
           "type": "integer",
           "minimum": 0
+        }
+      }
+    },
+    "utc_offset_seconds": {
+      "description": "The PC's local time zone at generated_at, in seconds east of UTC, so the clock and date read as the PC's. Absent when the Host cannot tell; the app then uses the tablet's zone.",
+      "type": "integer",
+      "minimum": -86400,
+      "maximum": 86400
+    },
+    "track": {
+      "description": "What a media player on the PC plays, from MPRIS: a playing player first, else a paused one. Absent when no player has a track or none is playing or paused.",
+      "type": "object",
+      "required": [
+        "title",
+        "playing"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "artists": {
+          "description": "Absent when the player names none.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "album": {
+          "type": "string"
+        },
+        "playing": {
+          "description": "False while the player is paused.",
+          "type": "boolean"
+        }
+      }
+    },
+    "bar_feed": {
+      "description": "The factory's bar feed, from `factory bar --json`, which the Host runs at most every 30 s. Absent until a run has succeeded.",
+      "type": "object",
+      "required": [
+        "stale",
+        "feed"
+      ],
+      "properties": {
+        "stale": {
+          "description": "True when the runs since this feed failed, timed out or printed no JSON object: the feed is the last good one.",
+          "type": "boolean"
+        },
+        "feed": {
+          "description": "The document exactly as the factory printed it, less the whitespace between tokens. The factory owns its shape (version, generated, glance, sections); the Host checks only that it is a JSON object.",
+          "type": "object"
         }
       }
     }

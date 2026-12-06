@@ -19,9 +19,24 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 - `system` holds the PC's readings; the schema describes each. Every reading is optional: the Host leaves out what it cannot read, and a PC without an NVIDIA GPU sends no `gpu`.
 - The CPU's loads (`cpu.load_percent`, `cpu.core_load_percent`) and the disk and network rates (`*_bytes_per_second`) compare two of the Host's samples, so the first Snapshot after the Host starts measuring may lack them, and so does a Snapshot in which a counter went backwards or a link or device appeared or vanished by name since the last. The Host matches links and devices by name only: a link replaced by another of the same name whose counters happen to be higher gives one wrong rate. The GPU's `load_percent` comes from the GPU itself.
 
+## The clock
+
+- The tablet's own clock is not to be trusted (it may never have been set), so the app never reads it. Its clock and date run from each Snapshot's `generated_at`, kept going between Snapshots on the tablet's monotonic clock, and read in the PC's zone from `utc_offset_seconds`.
+
+## The bar feed
+
+- The Host runs `factory bar --json` while the tablet is present, at most once every 30 s, and ends a run that takes longer than its `feed_timeout_seconds` (30 by default). It never starts a run while one runs.
+- `bar_feed.feed` is the factory's document as it printed it, with only the whitespace between tokens taken out: same keys, same order, same numbers. The factory owns its shape; the app reads chips (`glance`) and `sections` of version 1 and ignores what it does not know: a row of an unknown `kind` is skipped, and an unknown or missing tone reads as muted.
+- A run that fails, times out or prints no JSON object leaves the last good feed in place with `bar_feed.stale` set; the next good run clears it. Until a run has succeeded there is no `bar_feed`.
+- A meter row's `until` is when its usage window resets; the app counts down to it every second on its own clock.
+
+## The playing track
+
+- The Host follows MPRIS media players on the session bus by their signals (players coming and going, and their `PropertiesChanged`), and polls nothing. `track` is a playing player's track, else a paused one's, players taken in bus-name order; with no player, or none playing or paused, there is no `track`.
+
 ## Examples
 
-- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines. `unknown-fields.json` carries fields v1 does not define.
+- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines. `stale-feed.json` carries a stale bar feed with chips, rows and tones the app does not know. `unknown-fields.json` carries fields v1 does not define.
 - `examples/future/`: every file carries another version, fails the v1 schema, and makes the app ask for an update.
 
 `host/tests/contract.rs` checks the examples against the schema; `android/app/src/test/.../ScreenTest.kt` feeds each one to the app's state function; the Host's tests check every Snapshot it sends against the schema.

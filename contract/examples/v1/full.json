@@ -46,5 +46,119 @@
       "transmit_bytes_per_second": 300000
     },
     "uptime_seconds": 31582
+  },
+  "utc_offset_seconds": 19800,
+  "track": {
+    "title": "Song A",
+    "artists": [
+      "Artist One",
+      "Artist Two"
+    ],
+    "album": "Album A",
+    "playing": true
+  },
+  "bar_feed": {
+    "stale": false,
+    "feed": {
+      "version": 1,
+      "generated": "2026-12-06T18:00:00.000Z",
+      "glance": [
+        {
+          "id": "claude",
+          "label": "󰚩",
+          "text": "32%",
+          "tone": "ok",
+          "tooltip": "Claude: 5h 3%, weekly 32%"
+        },
+        {
+          "id": "agy",
+          "label": "󰊭",
+          "text": "99%",
+          "tone": "critical"
+        },
+        {
+          "id": "factory",
+          "label": "󰈏",
+          "text": "2 working",
+          "tone": "busy"
+        },
+        {
+          "id": "ci",
+          "label": "󰅙",
+          "text": "1 failing",
+          "tone": "warn"
+        },
+        {
+          "id": "lab",
+          "label": "󰄜",
+          "text": "3/3 󰦉 0 󰆼 4",
+          "tone": "muted"
+        }
+      ],
+      "sections": [
+        {
+          "id": "claude",
+          "title": "Claude",
+          "rows": [
+            {
+              "kind": "meter",
+              "label": "5h",
+              "value": 0.03,
+              "text": "3%",
+              "tone": "ok",
+              "until": "2026-12-06T20:14:31.250Z"
+            },
+            {
+              "kind": "meter",
+              "label": "weekly",
+              "value": 0.32,
+              "text": "32%",
+              "tone": "ok",
+              "until": "2026-12-08T11:00:00.000Z"
+            }
+          ]
+        },
+        {
+          "id": "factory",
+          "title": "Factory",
+          "note": "2 leads",
+          "rows": [
+            {
+              "kind": "text",
+              "label": "lead-a",
+              "text": "waiting: ci OWNER/REPO#1198",
+              "tone": "muted",
+              "url": "https://github.com/OWNER/REPO/pull/1198"
+            },
+            {
+              "kind": "text",
+              "label": "lead-b",
+              "text": "working",
+              "tone": "busy"
+            },
+            {
+              "kind": "text",
+              "label": "queue",
+              "text": "empty"
+            }
+          ]
+        },
+        {
+          "id": "ci",
+          "title": "CI",
+          "error": "2 runners missing",
+          "stale_since": "2026-12-06T17:50:00.000Z",
+          "rows": [
+            {
+              "kind": "meter",
+              "label": "runners",
+              "value": 0.9,
+              "text": "9/10 busy",
+              "tone": "critical"
+            }
+          ]
+        }
+      ]
+    }
   }
 }

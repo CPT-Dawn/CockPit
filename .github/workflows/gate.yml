@@ -33,6 +33,9 @@ jobs:
         with:
           workspaces: host
       - uses: oven-sh/setup-bun@v2
+      # The playing-track tests run a private session bus.
+      - name: dbus-daemon
+        run: command -v dbus-daemon || { sudo apt-get update -q && sudo apt-get install -yq dbus-daemon; }
       - run: bun run gate:host
       - run: bun run gate:contract
 

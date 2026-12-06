@@ -131,7 +131,11 @@ impl Rig {
         let support = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support");
         fs::create_dir_all(self.factory_dir()).unwrap();
         fs::copy(support.join("fake-factory"), self.bin().join("factory")).unwrap();
-        fs::copy(support.join("bar-feed.json"), self.factory_dir().join("feed.json")).unwrap();
+        fs::copy(
+            support.join("bar-feed.json"),
+            self.factory_dir().join("feed.json"),
+        )
+        .unwrap();
     }
 
     /// How the fake factory's next runs end: "fail", "garbage", "hang", or "" to print the feed.
@@ -285,6 +289,13 @@ impl Rig {
         self.spawn(self.command())
     }
 
+    /// The Host with `bus` as its D-Bus session bus.
+    pub fn start_on(&self, bus: &Bus) -> Host {
+        let mut cmd = self.command();
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        self.spawn(cmd)
+    }
+
     /// Starts the Host and waits until it listens.
     pub fn spawn(&self, mut cmd: Command) -> Host {
         let mut child = cmd.spawn().unwrap();
@@ -339,6 +350,43 @@ impl Rig {
             );
             thread::sleep(Duration::from_millis(50));
         }
+    }
+}
+
+/// A private D-Bus session bus, so no test reaches the session of the PC it runs on.
+pub struct Bus {
+    child: Child,
+    pub address: String,
+}
+
+impl Bus {
+    pub fn start(rig: &Rig) -> Bus {
+        let mut child = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .arg(format!(
+                "--address=unix:path={}",
+                rig.dir.path().join("bus").display()
+            ))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the MPRIS tests need dbus-daemon");
+        let mut address = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        Bus {
+            child,
+            address: address.trim().to_string(),
+        }
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

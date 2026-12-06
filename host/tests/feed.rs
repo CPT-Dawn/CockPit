@@ -145,10 +145,15 @@ fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_times_out() {
         .flatten()
         .filter(|p| {
             let environ = std::fs::read(p.path().join("environ")).unwrap_or_default();
-            String::from_utf8_lossy(&environ).split('\0').any(|v| v == marker)
+            String::from_utf8_lossy(&environ)
+                .split('\0')
+                .any(|v| v == marker)
         })
         .filter_map(|p| std::fs::read_to_string(p.path().join("cmdline")).ok())
-        .filter(|cmdline| cmdline == "sleep\01000\0")
+        .filter(|cmdline| cmdline == "sleep\x001000\x00")
         .collect();
-    assert!(hung.is_empty(), "the timed-out factory still runs: {hung:?}");
+    assert!(
+        hung.is_empty(),
+        "the timed-out factory still runs: {hung:?}"
+    );
 }

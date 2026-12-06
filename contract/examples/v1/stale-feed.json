@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-06T18:00:01.250Z",
+  "system": {},
+  "bar_feed": {
+    "stale": true,
+    "feed": {
+      "version": 1,
+      "generated": "2026-12-06T17:59:00.000Z",
+      "glance": [
+        {
+          "id": "claude",
+          "label": "󰚩",
+          "text": "32%",
+          "tone": "sparkly"
+        },
+        {
+          "id": "later",
+          "label": "x",
+          "text": "a chip with no tone"
+        },
+        "not a chip"
+      ],
+      "sections": [
+        {
+          "id": "claude",
+          "title": "Claude",
+          "rows": [
+            {
+              "kind": "sparkline",
+              "label": "a row kind from a later factory",
+              "points": [
+                1,
+                2
+              ]
+            },
+            {
+              "kind": "meter",
+              "label": "5h",
+              "value": 0.5,
+              "text": "50%",
+              "tone": "warn",
+              "until": "2026-12-06T17:59:00.000Z"
+            },
+            {
+              "kind": "meter",
+              "label": "no reset time",
+              "value": 0.5,
+              "text": "50%",
+              "tone": "warn"
+            },
+            {
+              "kind": "meter",
+              "label": "broken",
+              "text": "no value"
+            }
+          ]
+        },
+        {
+          "title": "a section without an id or rows"
+        }
+      ]
+    }
+  }
+}

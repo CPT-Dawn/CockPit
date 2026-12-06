@@ -6,6 +6,7 @@ mod config;
 mod feed;
 mod gpu;
 mod measure;
+mod track;
 
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
@@ -21,6 +22,7 @@ use serde_json::value::RawValue;
 use config::Config;
 use gpu::GpuSource;
 use measure::{Meter, System};
+use track::Track;
 
 const TICK: Duration = Duration::from_secs(1);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -32,6 +34,11 @@ struct Snapshot<'a> {
     system: System,
     #[serde(skip_serializing_if = "Option::is_none")]
     bar_feed: Option<BarFeed<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    track: Option<&'a Track>,
+    /// The PC's local time zone at `generated_at`, so the clock reads as the PC's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    utc_offset_seconds: Option<libc::c_long>,
 }
 
 /// The factory's last good bar feed, relayed as it wrote it.
@@ -46,6 +53,7 @@ enum Event {
     Tablet(bool),
     Client(TcpStream),
     Feed(Result<Box<RawValue>, String>),
+    Track(Option<Track>),
 }
 
 fn main() -> ExitCode {
@@ -81,8 +89,11 @@ fn run() -> Result<(), String> {
     adb::track(config.serial.clone(), move |present| {
         tablet.send(Event::Tablet(present)).is_ok()
     });
+    let tracks = events.clone();
+    track::watch(move |track| tracks.send(Event::Track(track)).is_ok());
     let mut host = Host {
         events,
+        track: None,
         feed: Feed::default(),
         feed_timeout: Duration::from_secs(config.feed_timeout_seconds),
         gpu: config.gpu(),
@@ -129,6 +140,7 @@ struct Host {
     events: Sender<Event>,
     feed: Feed,
     feed_timeout: Duration,
+    track: Option<Track>,
     serial: String,
     root: PathBuf,
     gpu: GpuSource,
@@ -171,6 +183,7 @@ impl Host {
                 self.feed.stale = self.feed.last.is_some();
                 eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
             }
+            Event::Track(track) => self.track = track,
             Event::Tablet(false) => {
                 if self.live.take().is_some() {
                     eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
@@ -208,14 +221,17 @@ impl Host {
         match live.meter.as_mut() {
             None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
             Some(meter) => {
+                let now = jiff::Timestamp::now();
                 let snapshot = Snapshot {
                     version: 1,
-                    generated_at: now_rfc3339(),
+                    generated_at: rfc3339(now),
+                    utc_offset_seconds: utc_offset_seconds(now),
                     system: meter.read(),
                     bar_feed: self.feed.last.as_deref().map(|feed| BarFeed {
                         stale: self.feed.stale,
                         feed,
                     }),
+                    track: self.track.as_ref(),
                 };
                 send(&mut self.clients, &snapshot);
             }
@@ -243,8 +259,26 @@ fn open_tunnel(serial: &str, port: u16) -> bool {
     }
 }
 
-fn now_rfc3339() -> String {
-    let now = jiff::Timestamp::now();
+unsafe extern "C" {
+    /// POSIX; the libc crate leaves it out. Rereads TZ, so a change of zone shows.
+    fn tzset();
+}
+
+/// The local time zone's offset from UTC at `at`, as the C library reads TZ or /etc/localtime.
+fn utc_offset_seconds(at: jiff::Timestamp) -> Option<libc::c_long> {
+    let seconds: libc::time_t = at.as_second();
+    // SAFETY: tzset only rereads the zone; localtime_r writes into the tm it is given.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        tzset();
+        if libc::localtime_r(&seconds, &mut tm).is_null() {
+            return None;
+        }
+    }
+    Some(tm.tm_gmtoff)
+}
+
+fn rfc3339(now: jiff::Timestamp) -> String {
     let millis = now.as_millisecond();
     jiff::Timestamp::from_millisecond(millis)
         .unwrap_or(now)
