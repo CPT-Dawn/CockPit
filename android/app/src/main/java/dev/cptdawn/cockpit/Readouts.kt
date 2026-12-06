@@ -9,16 +9,23 @@ data class Readout(val number: String, val unit: String)
 
 /** Bytes a second in decimal units, as network and disk speeds are usually given; "--" when unknown. */
 fun rate(bytesPerSecond: Double?): Readout {
-    val b = bytesPerSecond ?: return Readout("--", "B/s")
-    return when {
-        b < 1_000 -> Readout("%.0f".format(Locale.ROOT, b), "B/s")
-        b < 10_000 -> Readout("%.1f".format(Locale.ROOT, b / 1e3), "kB/s")
-        b < 1_000_000 -> Readout("%.0f".format(Locale.ROOT, b / 1e3), "kB/s")
-        b < 100_000_000 -> Readout("%.1f".format(Locale.ROOT, b / 1e6), "MB/s")
-        b < 1_000_000_000 -> Readout("%.0f".format(Locale.ROOT, b / 1e6), "MB/s")
-        else -> Readout("%.2f".format(Locale.ROOT, b / 1e9), "GB/s")
+    val b = bytesPerSecond?.takeUnless { it.isNaN() } ?: return Readout("--", "B/s")
+    if (b < 999.5) return Readout("%.0f".format(Locale.ROOT, b), "B/s")
+    // The number never takes more than four characters, so a readout sized for "00.0" holds any rate.
+    var v = b / 1e3
+    for ((i, unit) in RATE_UNITS.withIndex()) {
+        val decimals = when {
+            i >= 2 && v < 9.995 -> 2
+            v < (if (i == 0) 9.95 else 99.95) -> 1
+            else -> 0
+        }
+        if (v < 999.5) return Readout("%.${decimals}f".format(Locale.ROOT, v), unit)
+        v /= 1e3
     }
+    return Readout(">999", RATE_UNITS.last())
 }
+
+private val RATE_UNITS = listOf("kB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s")
 
 private const val GIB = 1_073_741_824.0
 

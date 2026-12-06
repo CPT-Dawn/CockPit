@@ -38,6 +38,7 @@ import dev.cptdawn.cockpit.History
 import dev.cptdawn.cockpit.Tone
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
@@ -148,8 +149,8 @@ fun Modifier.turning(motion: Motion, period: Double, block: CacheDrawScope.() ->
  * Lines grouped by colour and drawn with one native drawLines call per group: the renderer pays
  * per call, not per line, so 24 spokes cost a handful of calls.
  */
-private class LineBatch(groups: Int, capacity: Int) {
-    private val points = Array(groups) { FloatArray(capacity * 4) }
+internal class LineBatch(groups: Int, capacity: Int) {
+    private val points = Array(groups) { FloatArray(capacity.coerceAtLeast(1) * 4) }
     private val counts = IntArray(groups)
     private val colors = arrayOfNulls<Color>(groups)
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -159,10 +160,14 @@ private class LineBatch(groups: Int, capacity: Int) {
 
     fun clear() = counts.fill(0)
 
+    /** How many lines [group] holds. */
+    fun lines(group: Int) = counts[group] / 4
+
+    /** Adds a line to [group], which grows to hold it: a Host with more cores than expected still gets every spoke. */
     fun add(group: Int, color: Color, from: Offset, to: Offset) {
-        val p = points[group]
         var n = counts[group]
-        if (n + 4 > p.size) return
+        if (n + 4 > points[group].size) points[group] = points[group].copyOf(points[group].size * 2)
+        val p = points[group]
         p[n++] = from.x
         p[n++] = from.y
         p[n++] = to.x
@@ -440,17 +445,31 @@ fun MeterBar(glide: Glide, color: () -> Color, modifier: Modifier = Modifier, sh
 /** One line on a [Graph]: a reading's history, the glide its live head rides, its colour. */
 class Series(val history: History, val head: Glide, val color: Color)
 
+/** Faint lines behind a [Graph]'s series, one per history, such as each core's load behind the CPU's. */
+class Haze(val histories: () -> List<History>, val color: Color)
+
 /**
  * A history graph: each series scrolls left at constant speed as the Host's time runs, its newest
- * point gliding in at the right edge where a live dot pulses. [scale] is the value at the top.
- * Lines and fills are batches of straight strokes, which the renderer tessellates on the GPU; a
- * Path would be rasterised on the CPU and uploaded each time it changed. They are rebuilt only for
- * a new Snapshot or a moving scale; between them a frame only shifts them.
+ * point gliding in at the right edge where a live dot pulses. [scale] is the value at the top and
+ * [floor] the value at the bottom; a [haze] draws faint lines behind the series. The lines are
+ * drawn once a Snapshot into a kept picture that each frame only slides, so their cost does not
+ * grow with the history.
  */
 @Composable
-fun Graph(series: List<Series>, scale: () -> Float, modifier: Modifier = Modifier, windowSeconds: Float = 600f, fill: Boolean = true, grid: Boolean = true, dot: Boolean = true) {
+fun Graph(
+    series: List<Series>,
+    scale: () -> Float,
+    modifier: Modifier = Modifier,
+    floor: () -> Float = { 0f },
+    haze: Haze? = null,
+    windowSeconds: Float = 600f,
+    fill: Boolean = true,
+    grid: Boolean = true,
+    dot: Boolean = true,
+) {
     val motion = LocalMotion.current
     val current by rememberUpdatedState(series)
+    val currentHaze by rememberUpdatedState(haze)
     Box(modifier) {
         if (grid) {
             Spacer(
@@ -470,23 +489,69 @@ fun Graph(series: List<Series>, scale: () -> Float, modifier: Modifier = Modifie
             Modifier.fillMaxSize().live {
                 val w = size.width
                 val h = size.height
-                val traces = Array(4) { Trace(w, h, windowSeconds, 1.6.dp.toPx()) }
-                val fills = Array(4) { i -> current.getOrNull(i)?.let { android.graphics.LinearGradient(0f, 0f, 0f, h, it.color.copy(alpha = 0.24f).argb(), 0, android.graphics.Shader.TileMode.CLAMP) } }
+                // Every line is drawn once a Snapshot into a picture kept as a texture; a frame only slides it
+                // along (and stretches it while the scale eases), so the lines cost nothing a frame however
+                // long the history grows. Only the heads and their dots are drawn each frame.
+                val traces = ArrayList<Trace>()
+                val hazes = ArrayList<Trace>()
+                val fills = HashMap<Color, android.graphics.Shader>()
+                val pad = 4.dp.toPx()
+                val left = w + 32.dp.toPx()
+                val plate = android.graphics.Bitmap.createBitmap(ceil(left + 4.dp.toPx()).toInt().coerceAtLeast(1), ceil(h + 2 * pad).toInt().coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
+                val painter = android.graphics.Canvas(plate)
+                val slide = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                var builtFor = -1
+                var builtTop = 1f
+                var anchor = 0L
                 onDrawBehind {
                     motion.frame()
                     val now = motion.hostMillis() ?: return@onDrawBehind
                     val generation = motion.telemetry.generation
-                    val top = scale().coerceAtLeast(1e-6f)
-                    clipRect(0f, -4.dp.toPx(), w, h + 4.dp.toPx()) {
+                    val bottom = floor()
+                    val top = scale().coerceAtLeast(bottom + 1e-6f)
+                    if (builtFor != generation) {
+                        builtFor = generation
+                        builtTop = top
+                        val histories = currentHaze?.histories().orEmpty()
+                        while (hazes.size < histories.size) hazes.add(Trace(w, h, windowSeconds, 1.dp.toPx(), pitch = 6f))
+                        while (traces.size < current.size) traces.add(Trace(w, h, windowSeconds, 1.6.dp.toPx()))
+                        for ((i, history) in histories.withIndex()) if (history.size > 0) hazes[i].update(history, generation, bottom, top, currentHaze!!.color, null)
                         for ((i, s) in current.withIndex()) {
-                            if (i >= 4) break
-                            val trace = traces[i]
                             if (s.history.size == 0) continue
-                            trace.update(s.history, generation, top, s.color, fills[i].takeIf { fill })
-                            val shift = (w - (now - trace.anchor) * trace.pxPerMs).toFloat()
-                            val headY = h - h * (s.head.value / top).coerceIn(0f, 1.04f)
-                            translate(shift, 0f) { trace.draw(this) }
-                            if (!trace.lastY.isNaN()) drawLine(s.color, Offset(shift + trace.lastX, trace.lastY), Offset(w, headY), 1.6.dp.toPx(), StrokeCap.Round)
+                            val shade = if (fill) fills.getOrPut(s.color) { android.graphics.LinearGradient(0f, 0f, 0f, h, s.color.copy(alpha = 0.24f).argb(), 0, android.graphics.Shader.TileMode.CLAMP) } else null
+                            traces[i].update(s.history, generation, bottom, top, s.color, shade)
+                        }
+                        anchor = current.indices.filter { current[it].history.size > 0 }.maxOfOrNull { traces[it].anchor } ?: 0L
+                        plate.eraseColor(0)
+                        fun paint(trace: Trace) {
+                            painter.save()
+                            painter.translate(left + ((trace.anchor - anchor) * trace.pxPerMs).toFloat(), pad)
+                            trace.drawOn(painter)
+                            painter.restore()
+                        }
+                        for ((i, history) in histories.withIndex()) if (history.size > 0) paint(hazes[i])
+                        for ((i, s) in current.withIndex()) if (s.history.size > 0) paint(traces[i])
+                    }
+                    if (anchor == 0L) return@onDrawBehind
+                    val pxPerMs = w / (windowSeconds * 1000f)
+                    val shift = (w - (now - anchor) * pxPerMs).toFloat()
+                    // The scale has moved since the picture was drawn: stretch it from the baseline.
+                    val stretch = (builtTop - bottom) / (top - bottom)
+                    clipRect(0f, -pad, w, h + pad) {
+                        val canvas = drawContext.canvas.nativeCanvas
+                        canvas.save()
+                        canvas.translate(shift - left, -pad)
+                        if (abs(stretch - 1f) > 0.001f) canvas.scale(1f, stretch, 0f, pad + h)
+                        canvas.drawBitmap(plate, 0f, 0f, slide)
+                        canvas.restore()
+                        for ((i, s) in current.withIndex()) {
+                            if (s.history.size == 0 || i >= traces.size) continue
+                            val trace = traces[i]
+                            val headY = h - h * ((s.head.value - bottom) / (top - bottom)).coerceIn(0f, 1.04f)
+                            if (!trace.lastY.isNaN()) {
+                                val lastY = h - (h - trace.lastY) * stretch
+                                drawLine(s.color, Offset(shift + ((trace.anchor - anchor) * pxPerMs).toFloat() + trace.lastX, lastY), Offset(w, headY), 1.6.dp.toPx(), StrokeCap.Round)
+                            }
                             if (dot) {
                                 val at = Offset(w - 1.dp.toPx(), headY)
                                 val ripple = motion.cycle(2.8)
@@ -506,14 +571,21 @@ fun Graph(series: List<Series>, scale: () -> Float, modifier: Modifier = Modifie
     }
 }
 
-/** One series' strokes in its newest sample's frame: x is 0 there and negative into the past. */
-private class Trace(private val w: Float, private val h: Float, private val windowSeconds: Float, private val stroke: Float) {
-    private val line = FloatArray(4 * 512)
-    private val area = FloatArray(4 * 512)
+/**
+ * One series' strokes in its newest sample's frame: x is 0 there and negative into the past. A
+ * point stands for each [pitch] pixels of time; the buffers grow to hold every one.
+ */
+internal class Trace(private val w: Float, private val h: Float, private val windowSeconds: Float, private val stroke: Float, private val pitch: Float = 1.5f) {
+    private var line = FloatArray(4 * 256)
+    private var area = FloatArray(4 * 256)
     private var lines = 0
     private var columns = 0
     private var builtFor = -1
     private var builtScale = 0f
+    private var builtFloor = 0f
+
+    /** How many line segments the trace holds. */
+    val segments get() = lines / 4
     val pxPerMs = w / (windowSeconds * 1000f)
     var anchor = 0L
         private set
@@ -532,15 +604,17 @@ private class Trace(private val w: Float, private val h: Float, private val wind
         strokeCap = android.graphics.Paint.Cap.BUTT
     }
 
-    fun update(history: History, generation: Int, top: Float, color: Color, fill: android.graphics.Shader?) {
-        if (builtFor == generation && abs(builtScale - top) <= top * 0.004f) return
+    fun update(history: History, generation: Int, floor: Float, top: Float, color: Color, fill: android.graphics.Shader?) {
+        val span = top - floor
+        if (builtFor == generation && abs(builtScale - top) <= span * 0.004f && abs(builtFloor - floor) <= span * 0.004f) return
         builtFor = generation
         builtScale = top
+        builtFloor = floor
         linePaint.color = color.argb()
         areaPaint.shader = fill
         anchor = history.millisAt(history.size - 1)
         // One point per bucket of time, the bucket's highest sample, so a spike survives and the line holds still as it scrolls.
-        val bucketMs = max(1_000L, (windowSeconds * 1000 / (w / 1.5f)).toLong())
+        val bucketMs = max(1_000L, (windowSeconds * 1000 / (w / pitch)).toLong())
         column = bucketMs * pxPerMs
         areaPaint.strokeWidth = column
         val oldest = anchor - (windowSeconds * 1000).toLong() - bucketMs * 2
@@ -557,14 +631,16 @@ private class Trace(private val w: Float, private val h: Float, private val wind
                 px = Float.NaN
                 return
             }
-            val y = h - h * (most / top).coerceIn(0f, 1.04f)
-            if (!px.isNaN() && lines + 4 <= line.size) {
+            val y = h - h * ((most - floor) / span).coerceIn(0f, 1.04f)
+            if (lines + 4 > line.size) line = line.copyOf(line.size * 2)
+            if (columns + 4 > area.size) area = area.copyOf(area.size * 2)
+            if (!px.isNaN()) {
                 line[lines++] = px
                 line[lines++] = py
                 line[lines++] = x
                 line[lines++] = y
             }
-            if (columns >= 0 && columns + 4 <= area.size) {
+            if (columns >= 0) {
                 area[columns++] = x
                 area[columns++] = y
                 area[columns++] = x
@@ -591,8 +667,7 @@ private class Trace(private val w: Float, private val h: Float, private val wind
         lastY = if (history.valueAt(history.size - 1).isNaN()) Float.NaN else py
     }
 
-    fun draw(scope: DrawScope) {
-        val canvas = scope.drawContext.canvas.nativeCanvas
+    fun drawOn(canvas: android.graphics.Canvas) {
         if (columns > 0) canvas.drawLines(area, 0, columns, areaPaint)
         if (lines > 0) canvas.drawLines(line, 0, lines, linePaint)
     }

@@ -119,8 +119,24 @@ class FullViewTest {
         val sections = listOf(section("Claude", 2), section("Codex", 4), section("agy", 6), section("Factory", 12), section("Lab", 12), section("CI", 8))
         assertEquals(
             listOf(listOf("Claude", "Codex", "agy"), listOf("Factory"), listOf("Lab"), listOf("CI")),
-            feedColumns(sections, 4).map { column -> column.map { it.title } },
+            feedColumns(sections, 4).map { column -> column.map { it.section.title } },
         )
-        assertEquals(listOf(listOf("Claude"), listOf("CI")), feedColumns(listOf(section("Claude", 2), section("CI", 1)), 4).map { column -> column.map { it.title } })
+        assertEquals(listOf(listOf("Claude"), listOf("CI")), feedColumns(listOf(section("Claude", 2), section("CI", 1)), 4).map { column -> column.map { it.section.title } })
+    }
+
+    @Test
+    fun aSectionTallerThanAColumnGoesOnInTheNext() {
+        val lab = Section("Lab", List(17) { Row.Text("slot $it", "free", Tone.OK) })
+        val columns = feedColumns(listOf(lab), 4)
+        assertEquals(listOf(listOf(0 until 14), listOf(14 until 17)), columns.map { column -> column.map { it.first until it.first + it.rows.size } })
+        assertEquals(listOf(false, true), columns.map { it.single().continued })
+
+        val base = readings("v1/full.json")
+        val stale = Instant.parse("2026-12-06T17:05:00Z")
+        val texts = shown(base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(lab, Section("CI", listOf(Row.Text("runners", "idle", Tone.OK)), staleSince = stale)))))
+        assertEquals(emptyList<String>(), List(17) { "slot $it" }.filterNot { it in texts })
+        assertEquals(emptyList<String>(), texts.filter { it.startsWith("+") })
+        // The PC's zone is +05:30.
+        assertTrue("a stale section says since when: ${texts.filter { "stale" in it }}", "stale since 22:35" in texts)
     }
 }

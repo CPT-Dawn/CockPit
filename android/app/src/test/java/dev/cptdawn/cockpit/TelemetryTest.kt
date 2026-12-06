@@ -3,6 +3,7 @@ package dev.cptdawn.cockpit
 import java.io.File
 import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TelemetryTest {
@@ -64,5 +65,103 @@ class TelemetryTest {
         telemetry.heard(first)
         telemetry.heard(first.copy(time = first.time.plusMillis(1_000)))
         assertEquals(1, telemetry.cpu.history.size)
+    }
+
+    @Test
+    fun aHistoryHeardTwiceASecondStillKeepsTenMinutes() {
+        val history = History()
+        for (half in 0L..2_400L) history.add(start.plusMillis(half * 500), half.toDouble())
+        assertEquals(1_201, history.size)
+        assertEquals(start.plusSeconds(600), history.timeAt(0))
+        assertEquals(2_400f, history.valueAt(history.size - 1))
+    }
+
+    @Test
+    fun aSampleBeforeTheNewestRewindsTheHistoryToIt() {
+        val history = History()
+        for (second in 0L..10L) history.add(start.plusSeconds(second), second.toDouble())
+        history.add(start.plusSeconds(5), 50.0)
+        assertEquals(6, history.size)
+        assertEquals(start.plusSeconds(4), history.timeAt(4))
+        assertEquals(start.plusSeconds(5), history.timeAt(5))
+        assertEquals(50f, history.valueAt(5))
+    }
+
+    @Test
+    fun aHostClockSteppedBackStillMovesEveryInstrument() {
+        val telemetry = Telemetry()
+        val first = readings("v1/full.json")
+        val at = first.generatedAt
+        telemetry.heard(first.copy(cpuLoadPercent = 10.0))
+        telemetry.heard(first.copy(generatedAt = at.plusSeconds(1), cpuLoadPercent = 20.0))
+        telemetry.heard(first.copy(generatedAt = at.minusSeconds(30), cpuLoadPercent = 80.0))
+        assertEquals(0.8f, telemetry.cpu.glide.target)
+        assertEquals(at.minusSeconds(30), telemetry.heardAt)
+        assertEquals("the history starts again where the clock went back to", 1, telemetry.cpu.history.size)
+        assertEquals(3, telemetry.generation)
+    }
+
+    @Test(timeout = 10_000)
+    fun aReadingTooBigForAFloatStillDrawsFinite() {
+        assertTrue(niceCeiling(Float.POSITIVE_INFINITY).isFinite())
+        assertTrue(niceCeiling(Float.MAX_VALUE).isFinite())
+        val telemetry = Telemetry()
+        val first = readings("v1/full.json")
+        val huge = first.copy(
+            cpuLoadPercent = 1e39,
+            coreLoadPercent = listOf(1e39, 50.0),
+            network = Network(1e39, 1e300),
+            disks = first.disks.orEmpty().map { it.copy(readBytesPerSecond = 1e40, writeBytesPerSecond = Double.MAX_VALUE) },
+        )
+        telemetry.heard(huge)
+        telemetry.step(0.25f)
+        val glides = listOf(telemetry.cpu.glide, telemetry.receive.glide, telemetry.transmit.glide, telemetry.read.glide, telemetry.write.glide, telemetry.networkScale, telemetry.diskScale) +
+            telemetry.cores + telemetry.disks.values.flatMap { listOf(it.read.glide, it.write.glide, it.scale) }
+        for (glide in glides) assertTrue("${glide.target} ${glide.value}", glide.target.isFinite() && glide.value.isFinite())
+    }
+
+    @Test
+    fun twoDisksAlikeInSizeAndRateBothCount() {
+        // The Host lists each device once, so two alike entries are two disks.
+        val telemetry = Telemetry()
+        val disk = Disk("/a", 1_000, 500, 500, 1_000.0, 2_000.0)
+        val disks = listOf(disk, disk.copy(mountPoint = "/b"))
+        telemetry.heard(readings("v1/full.json").copy(disks = disks))
+        assertEquals(2_000f, telemetry.read.glide.target)
+        assertEquals(4_000f, telemetry.write.glide.target)
+        assertEquals(2_000.0 to 4_000.0, diskTotals(disks))
+    }
+
+    @Test
+    fun everyCoreKeepsItsOwnHistory() {
+        val telemetry = Telemetry()
+        val first = readings("v1/full.json")
+        telemetry.heard(first)
+        telemetry.heard(first.copy(generatedAt = first.generatedAt.plusSeconds(1), coreLoadPercent = listOf(10.0, 20.0, 30.0, 40.0)))
+        assertEquals(listOf(2, 2, 2, 2), telemetry.coreHistories.map { it.size })
+        assertEquals(listOf(0.625f, 0.12f, 1f, 0f), telemetry.coreHistories.map { it.valueAt(0) })
+        assertEquals(listOf(0.1f, 0.2f, 0.3f, 0.4f), telemetry.coreHistories.map { it.valueAt(1) })
+    }
+
+    @Test
+    fun aFeedUsageBarGlidesToEachNewSnapshot() {
+        val telemetry = Telemetry()
+        val first = readings("v1/full.json")
+        val feed = first.feed!!
+        val s = feed.sections.indexOfFirst { section -> section.rows.any { it is Row.Meter } }
+        val r = feed.sections[s].rows.indexOfFirst { it is Row.Meter }
+        telemetry.heard(first)
+        val bar = telemetry.feedMeter(s, r)!!
+        assertEquals((feed.sections[s].rows[r] as Row.Meter).value.toFloat(), bar.target)
+        telemetry.step(2f)
+        val was = bar.value
+        val rows = feed.sections[s].rows.toMutableList().also { it[r] = (it[r] as Row.Meter).copy(value = 0.8) }
+        val sections = feed.sections.toMutableList().also { it[s] = it[s].copy(rows = rows) }
+        telemetry.heard(first.copy(generatedAt = first.generatedAt.plusSeconds(1), feed = feed.copy(sections = sections)))
+        assertEquals(0.8f, bar.target)
+        assertEquals("the bar starts from where it was", was, bar.value)
+        telemetry.step(0.1f)
+        assertTrue("the bar eases toward the new value: ${bar.value}", bar.value > was && bar.value < 0.8f)
+        assertEquals(null, telemetry.feedMeter(s, rows.size))
     }
 }

@@ -59,11 +59,13 @@ import dev.cptdawn.cockpit.celsius
 import dev.cptdawn.cockpit.clockText
 import dev.cptdawn.cockpit.countdown
 import dev.cptdawn.cockpit.dateText
+import dev.cptdawn.cockpit.diskTotals
 import dev.cptdawn.cockpit.gib
 import dev.cptdawn.cockpit.rate
 import dev.cptdawn.cockpit.uptime
 import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
 
@@ -105,7 +107,7 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             GpuPanel(readings.gpu, telemetry)
             MemoryPanel(readings.ram, readings.network, telemetry)
             DisksPanel(readings.disks, telemetry)
-            FeedPanels(feed, now)
+            FeedPanels(feed, now, readings.utcOffset ?: zone, telemetry)
         }
     }
 }
@@ -335,10 +337,30 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
                 Caption("Load", Palette.muted)
                 Spacer(Modifier.height(4.dp))
                 LiveText(celsius(temperatureCelsius) + " °C", Type.value.copy(color = if (heatTone == Tone.OK) Palette.cyan else heatTone.color(), textAlign = TextAlign.Center), template = "100 °C")
+                Spacer(Modifier.height(3.dp))
+                TemperatureTrace(telemetry.cpuTemperature)
             }
         }
     }
 }
+
+/** A temperature's last ten minutes as a slim line under its readout, scaled to the range it moved in. */
+@Composable
+private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading) {
+    val series = remember(reading) { listOf(Series(reading.history, reading.glide, Palette.cyan.copy(alpha = 0.7f))) }
+    val history = reading.history
+    Graph(
+        series,
+        scale = { max(history.max().orZero() + 2f, history.min().orZero() + 6f) },
+        modifier = Modifier.width(52.dp).height(12.dp),
+        floor = { history.min().orZero() - 2f },
+        fill = false,
+        grid = false,
+        dot = false,
+    )
+}
+
+private fun Float.orZero() = if (isNaN()) 0f else this
 
 @Composable
 private fun GpuPanel(gpu: Gpu?, telemetry: Telemetry) {
@@ -352,6 +374,8 @@ private fun GpuPanel(gpu: Gpu?, telemetry: Telemetry) {
                 Caption("Load", Palette.muted)
                 Spacer(Modifier.height(4.dp))
                 LiveText(celsius(gpu?.temperatureCelsius) + " °C", Type.value.copy(color = if (heatTone == Tone.OK) Palette.cyan else heatTone.color(), textAlign = TextAlign.Center), template = "100 °C")
+                Spacer(Modifier.height(3.dp))
+                TemperatureTrace(telemetry.gpuTemperature)
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
@@ -366,14 +390,24 @@ private fun GpuPanel(gpu: Gpu?, telemetry: Telemetry) {
         MeterBar(telemetry.vram.glide, { Palette.cyan }, Modifier.fillMaxWidth().height(6.dp))
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth()) {
-            Caption("CPU", Palette.mint, Modifier.padding(end = 8.dp))
-            Caption("GPU", Palette.violet)
+            Caption("CPU", Palette.mint, Modifier.padding(end = 6.dp))
+            Caption("cores", Palette.mint.copy(alpha = 0.5f), Modifier.padding(end = 6.dp))
+            Caption("GPU", Palette.violet, Modifier.padding(end = 6.dp))
+            Caption("VRAM", Palette.cyan)
             Spacer(Modifier.weight(1f))
             Caption("10 min", Palette.muted)
         }
         Spacer(Modifier.height(6.dp))
-        val series = remember(telemetry) { listOf(Series(telemetry.cpu.history, telemetry.cpu.glide, Palette.mint), Series(telemetry.gpu.history, telemetry.gpu.glide, Palette.violet)) }
-        Graph(series, { 1f }, Modifier.fillMaxWidth().weight(1f), fill = false)
+        val series = remember(telemetry) {
+            listOf(
+                Series(telemetry.vram.history, telemetry.vram.glide, Palette.cyan.copy(alpha = 0.8f)),
+                Series(telemetry.cpu.history, telemetry.cpu.glide, Palette.mint),
+                Series(telemetry.gpu.history, telemetry.gpu.glide, Palette.violet),
+            )
+        }
+        // Behind the CPU's line, each core's own, faint: together a haze as wide as the cores spread.
+        val cores = remember(telemetry) { Haze({ telemetry.coreHistories }, Palette.mint.copy(alpha = 0.16f)) }
+        Graph(series, { 1f }, Modifier.fillMaxWidth().weight(1f), haze = cores, fill = false)
     }
 }
 
@@ -434,7 +468,7 @@ private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry) {
     val disks = list.orEmpty()
     Panel(Grid.disks, title = "Disks") {
         Spacer(Modifier.height(6.dp))
-        val total = remember(list) { totals(disks) }
+        val total = remember(list) { diskTotals(disks) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Caption("Read", Palette.cyan, Modifier.padding(end = 6.dp, bottom = 4.dp))
             Reading(rate(total.first), Type.reading)
@@ -460,7 +494,7 @@ private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry) {
                     Txt(disk.mountPoint, Type.feed.copy(color = Palette.dim), Modifier.width(84.dp), shrink = true)
                     if (t != null) {
                         val mini = remember(t) { listOf(Series(t.read.history, t.read.glide, Palette.cyan), Series(t.write.history, t.write.glide, Palette.violet)) }
-                        Graph(mini, { t.scale.value }, Modifier.width(44.dp).height(14.dp), windowSeconds = 60f, fill = false, grid = false, dot = false)
+                        Graph(mini, { t.scale.value }, Modifier.width(44.dp).height(14.dp), fill = false, grid = false, dot = false)
                     } else {
                         Spacer(Modifier.width(44.dp))
                     }
@@ -477,13 +511,6 @@ private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry) {
 private const val MAX_DISK_ROWS = 5
 
 /** The disk totals the header shows: each device once, as the Telemetry counts them. */
-private fun totals(disks: List<Disk>): Pair<Double?, Double?> {
-    val devices = disks.distinctBy { Triple(it.totalBytes, it.readBytesPerSecond, it.writeBytesPerSecond) }
-    val read = devices.mapNotNull { it.readBytesPerSecond }.takeIf { it.isNotEmpty() }?.sum()
-    val write = devices.mapNotNull { it.writeBytesPerSecond }.takeIf { it.isNotEmpty() }?.sum()
-    return read to write
-}
-
 @Composable
 private fun RateCell(readout: Readout, color: Color) {
     LiveText(withUnit(readout, Type.small), Type.feedValue.copy(color = color), withUnit(Readout("00.0", "MB/s"), Type.small), Modifier.width(72.dp), end = true)
@@ -492,10 +519,10 @@ private fun RateCell(readout: Readout, color: Color) {
 // The bar feed.
 
 @Composable
-private fun FeedPanels(feed: BarFeed?, now: State<Instant>) {
+private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, telemetry: Telemetry) {
     val columns = feedColumns(feed?.sections.orEmpty(), Grid.feed.size)
     Grid.feed.forEachIndexed { i, area ->
-        val sections = columns.getOrElse(i) { emptyList() }
+        val blocks = columns.getOrElse(i) { emptyList() }
         Panel(area, title = null) {
             if (feed == null && i == 0) {
                 Caption("Factory", Palette.muted)
@@ -507,15 +534,15 @@ private fun FeedPanels(feed: BarFeed?, now: State<Instant>) {
                 Spacer(Modifier.height(4.dp))
             }
             var budget = FEED_ROWS - (if (feed?.stale == true && i == 0) 1 else 0)
-            sections.forEachIndexed { k, section ->
+            blocks.forEachIndexed { k, block ->
                 if (budget <= 1) return@forEachIndexed
                 if (k > 0) Spacer(Modifier.height(SECTION_GAP))
-                SectionHeader(section, feed?.stale == true)
+                SectionHeader(block, feed?.stale == true, zone)
                 budget -= 1
-                val fits = if (section.rows.size <= budget) section.rows.size else (budget - 1).coerceAtLeast(0)
-                section.rows.take(fits).forEach { FeedLine(it, now) }
-                if (fits < section.rows.size) FeedMore(section.rows.size - fits)
-                budget -= section.rows.size.coerceAtMost(budget)
+                val fits = if (block.rows.size <= budget) block.rows.size else (budget - 1).coerceAtLeast(0)
+                block.rows.take(fits).forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r)) }
+                if (fits < block.rows.size) FeedMore(block.rows.size - fits)
+                budget -= block.rows.size.coerceAtMost(budget)
             }
         }
     }
@@ -523,18 +550,35 @@ private fun FeedPanels(feed: BarFeed?, now: State<Instant>) {
 
 /** Rows a feed column holds (a section header counts as one). */
 private const val FEED_ROWS = 16
+
+/** The most rows of one section a column takes: room for its header, and the stale line the first column may carry. */
+private const val BLOCK_ROWS = FEED_ROWS - 2
+
+/**
+ * A run of one section's rows as a feed column shows it: a section taller than a column goes on in
+ * the next. [index] is the section's place in the feed, [first] its first row's place in the section.
+ */
+data class FeedBlock(val section: Section, val index: Int, val first: Int, val rows: List<FeedRow>, val continued: Boolean)
 private val SECTION_GAP: Dp = 6.dp
 private val ROW: Dp = 17.dp
 
 /**
  * The feed's sections in [count] columns, in the factory's order, split where the tallest column
- * is shortest: a column's height is its rows plus a header per section.
+ * is shortest: a column's height is its rows plus a header per block. A section taller than a
+ * column is first cut into blocks of [BLOCK_ROWS], so its rows go on in the next column.
  */
-fun feedColumns(sections: List<Section>, count: Int): List<List<Section>> {
-    if (sections.isEmpty()) return emptyList()
-    val n = sections.size
+fun feedColumns(sections: List<Section>, count: Int): List<List<FeedBlock>> {
+    val blocks = sections.flatMapIndexed { s, section ->
+        if (section.rows.isEmpty()) {
+            listOf(FeedBlock(section, s, 0, emptyList(), continued = false))
+        } else {
+            section.rows.chunked(BLOCK_ROWS).mapIndexed { k, rows -> FeedBlock(section, s, k * BLOCK_ROWS, rows, continued = k > 0) }
+        }
+    }
+    if (blocks.isEmpty()) return emptyList()
+    val n = blocks.size
     val k = minOf(count, n)
-    val cost = sections.map { it.rows.size + 1.4 }
+    val cost = blocks.map { it.rows.size + 1.4 }
     val prefix = DoubleArray(n + 1).also { p -> for (i in 0 until n) p[i + 1] = p[i] + cost[i] }
     // best[j][i]: the least tallest column for the first i sections in j columns.
     val best = Array(k + 1) { DoubleArray(n + 1) { Double.MAX_VALUE } }
@@ -547,18 +591,21 @@ fun feedColumns(sections: List<Section>, count: Int): List<List<Section>> {
             cut[j][i] = m
         }
     }
-    val out = ArrayList<List<Section>>()
+    val out = ArrayList<List<FeedBlock>>()
     var end = n
     for (j in k downTo 1) {
         val start = cut[j][end]
-        out.add(0, sections.subList(start, end))
+        out.add(0, blocks.subList(start, end))
         end = start
     }
     return out
 }
 
+private val hourMinute = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
 @Composable
-private fun SectionHeader(section: Section, feedStale: Boolean) {
+private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId) {
+    val section = block.section
     val trouble = section.error != null || section.staleSince != null || feedStale
     val dot = when {
         section.error != null -> Palette.crit
@@ -570,18 +617,24 @@ private fun SectionHeader(section: Section, feedStale: Boolean) {
         Spacer(Modifier.width(7.dp))
         Txt(section.title.uppercase(Locale.ROOT), Type.label.copy(color = Palette.cyan.copy(alpha = 0.9f)))
         Spacer(Modifier.weight(1f))
-        val note = listOfNotNull(section.error, section.staleSince?.let { "stale" }, section.note).joinToString(" · ")
+        val note = if (block.continued) {
+            "continued"
+        } else {
+            listOfNotNull(section.error, section.staleSince?.let { "stale since " + hourMinute.format(it.atZone(zone)) }, section.note).joinToString(" · ")
+        }
         if (note.isNotEmpty()) Txt(withGlyphs(note), Type.small.copy(color = if (trouble) Palette.amber else Palette.muted, textAlign = TextAlign.End), Modifier.padding(start = 8.dp))
     }
 }
 
 @Composable
-private fun FeedLine(row: FeedRow, now: State<Instant>) {
+private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?) {
     Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
         when (row) {
             is FeedRow.Meter -> {
                 Txt(withGlyphs(row.label), Type.feed, Modifier.width(52.dp))
-                StillBar(row.value.toFloat(), row.tone.color(), Modifier.weight(1f).height(4.dp))
+                val color = row.tone.color()
+                // Eases to each Snapshot's value; between them it costs no frame.
+                if (bar != null) MeterBar(bar, { color }, Modifier.weight(1f).height(4.dp), sheen = false) else Spacer(Modifier.weight(1f))
                 Txt(withGlyphs(row.text), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 8.dp), shrink = true)
                 row.until?.let { Countdown(it, now) }
             }
@@ -592,26 +645,6 @@ private fun FeedLine(row: FeedRow, now: State<Instant>) {
             }
         }
     }
-}
-
-/** A feed usage bar: drawn with the still layer, so the feed's dozen bars cost nothing a frame. */
-@Composable
-private fun StillBar(fraction: Float, color: Color, modifier: Modifier) {
-    Spacer(
-        modifier.still {
-            val h = size.height
-            val radius = CornerRadius(h / 2, h / 2)
-            val w = size.width * fraction.coerceIn(0f, 1f)
-            val fill = Brush.horizontalGradient(listOf(color.copy(alpha = 0.55f), color), startX = 0f, endX = max(w, 1f))
-            onDrawBehind {
-                drawRoundRect(Palette.outline.copy(alpha = 0.10f), cornerRadius = radius)
-                if (w >= 0.5f) {
-                    drawRoundRect(fill, size = Size(max(w, h), h), cornerRadius = radius)
-                    drawLine(Palette.text.copy(alpha = 0.6f), Offset(w - 1.dp.toPx(), 0f), Offset(w - 1.dp.toPx(), h), 1.5.dp.toPx())
-                }
-            }
-        },
-    )
 }
 
 /** A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each second. */

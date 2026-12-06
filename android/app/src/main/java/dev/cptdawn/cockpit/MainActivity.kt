@@ -79,8 +79,7 @@ class MainActivity : ComponentActivity() {
             addView(stillFrame)
             addView(live)
         })
-        still.post { (still.getChildAt(0) as? View)?.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
-    }
+        still.post { (still.getChildAt(0) as? View)?.setLayerType(View.LAYER_TYPE_HARDWARE, null) }    }
 
     override fun onStart() {
         super.onStart()
