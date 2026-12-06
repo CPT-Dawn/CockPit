@@ -198,8 +198,9 @@ pub enum Login {
     Locked(bool),
     /// The PC is awake: the first word once the Host listens for sleep, then after each sleep.
     Awake,
-    /// The PC is about to sleep, and here is the Host's delay lock: closing it lets the PC go,
-    /// so the Host closes it only once it has closed the app's link.
+    /// The PC is about to sleep, with the Host's delay lock when logind granted one: closing it
+    /// lets the PC go, so the Host closes it only once it has closed the app's link. Without
+    /// one, logind does not wait for the Host, and the PC may sleep before the link is closed.
     Sleeping(Option<OwnedFd>),
 }
 
@@ -207,7 +208,8 @@ pub enum Login {
 /// PC's sleep, until `report` returns false. Its first reports, whether the session is locked
 /// and that the PC is awake, come once logind has answered and the Host listens, or once it
 /// has failed to. It follows the user's display session as it moves, and holds a sleep delay
-/// lock while the PC is awake, with or without a display session. Lock and sleep each have a
+/// lock while the PC is awake, with or without a display session, when logind grants one (it
+/// asks again each time the PC wakes). Lock and sleep each have a
 /// thread and a connection of their own, so nothing that goes wrong in following the session
 /// can cost the sleep news or the delay lock. Without logind the PC counts as unlocked and
 /// awake; the Host tries again every 10 s.
@@ -525,7 +527,8 @@ fn follow_lock(told: &mut ToldLock<impl Fn(Login) -> bool>) -> zbus::Result<()> 
     }
 }
 
-/// Follows the PC's sleep, holding a delay lock on it while the PC is awake.
+/// Follows the PC's sleep, holding a delay lock on it while the PC is awake, when logind grants
+/// one.
 fn follow_sleep(told: &mut ToldSleep<impl Fn(Login) -> bool>) -> zbus::Result<()> {
     let mut logind = Logind::connect()?;
     logind.listen(
@@ -538,7 +541,8 @@ fn follow_sleep(told: &mut ToldSleep<impl Fn(Login) -> bool>) -> zbus::Result<()
             .build(),
     )?;
     let mut inhibitor = inhibit(&logind.manager);
-    // Only now can the Host close the app's link before the PC sleeps.
+    // Only now does the Host hear of sleep, so it can close the app's link: before the PC goes
+    // with the delay lock, else as soon as it hears.
     if !told.awake() {
         return Ok(());
     }

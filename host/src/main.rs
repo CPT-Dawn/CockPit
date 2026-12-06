@@ -338,7 +338,7 @@ impl Host {
     /// True once logind has said whether the session is locked and that the PC is awake,
     /// however long that took, and Wayland whether it is idle, or the Host has waited long
     /// enough for a Wayland that says nothing. A Snapshot sent before logind's word could call a
-    /// locked PC active, or reach an app the Host could not black out before the PC sleeps.
+    /// locked PC active, or reach an app before the Host listens for sleep.
     fn ready(&self) -> bool {
         self.locked.is_some()
             && self.sleeping.is_some()
