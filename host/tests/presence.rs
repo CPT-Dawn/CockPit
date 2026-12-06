@@ -483,3 +483,25 @@ fn closes_the_link_before_sleep_when_the_moved_display_session_cannot_be_read() 
     // By the time the PC may sleep, the link is already closed.
     app.assert_closed(Duration::from_millis(100));
 }
+
+#[test]
+fn waits_for_logind_however_slowly_its_answers_add_up_before_the_first_snapshot() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let logind = Logind::start_locked(&rig, true);
+    // Each answer well within the Host's patience, together far longer than its 15 s for a
+    // silent source.
+    let bus = logind.lagging(&rig, Duration::from_millis(2000));
+    let mut cmd = rig.command();
+    cmd.env("XDG_RUNTIME_DIR", rig.runtime_dir())
+        .env("WAYLAND_DISPLAY", WAYLAND_DISPLAY)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", bus);
+    let host = rig.spawn(cmd);
+    compositor.wait_notifications(1);
+    let mut app = host.connect();
+    let line = app
+        .next_line(Duration::from_secs(45))
+        .expect("no Snapshot once logind had answered");
+    assert_eq!(presence(&check_snapshot(&line)), "locked");
+}

@@ -7,7 +7,7 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 - The app connects to `127.0.0.1:47800` on the tablet. `adb reverse tcp:47800 tcp:<Host port>` carries that to the Host, which listens only on `127.0.0.1`.
 - The Host writes one Snapshot per line: UTF-8 JSON, ended by `\n`. Each Snapshot is complete in itself, so a reader that misses one loses nothing.
 - The Host sends about once a second while the tablet is present and the PC is in use, and nothing while the tablet is absent. While the PC is idle or locked (Standby) it sends to every app only on news: a change of presence, of the bar feed or its staleness, or of the track; an app that has just connected gets one Snapshot of its own at once.
-- The Host sends its first Snapshot only once Wayland and logind have each said whether the PC is idle and locked, or failed to, waiting at most 15 s for them, so a Host that starts beside a locked PC never calls it active.
+- The Host sends its first Snapshot only once logind has said whether the user's session is locked, or failed to, however long its answers take together (each one comes within the Host's patience or counts as a failure), and once Wayland has said whether the PC is idle, or failed to, or 15 s have passed. So a Host that starts beside a locked PC never calls it active.
 - Before the PC sleeps the Host closes the app's link, so the app goes black, and it sends again once the PC has woken. It holds a logind delay lock on sleep for this and lets it go once the link is closed.
 
 ## Versions

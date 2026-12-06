@@ -1,8 +1,10 @@
 //! A fake logind on a private system bus: one user whose graphical session can lock, unlock and
 //! go to sleep when a test says so, and that hands out sleep inhibitors the test can watch.
 
-use std::io::{ErrorKind, Read};
-use std::os::unix::net::UnixStream;
+use std::io::{ErrorKind, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -289,6 +291,30 @@ impl Logind {
         });
     }
 
+    /// An address for logind's bus at which every word the bus says comes `lag` late, as on a
+    /// busy PC: each answer within a caller's patience, all of them together slow. File
+    /// descriptors do not pass, so no delay lock comes through it.
+    pub fn lagging(&self, rig: &Rig, lag: Duration) -> String {
+        let bus = self
+            .bus
+            .address
+            .strip_prefix("unix:path=")
+            .and_then(|rest| rest.split(',').next())
+            .expect("a unix:path bus address")
+            .to_string();
+        let path = rig.dir.path().join("lagging-system-bus");
+        let listener = UnixListener::bind(&path).unwrap();
+        thread::spawn(move || {
+            for client in listener.incoming().map_while(Result::ok) {
+                let Ok(server) = UnixStream::connect(&bus) else {
+                    return;
+                };
+                relay(client, server, lag);
+            }
+        });
+        format!("unix:path={}", path.display())
+    }
+
     /// Waits until clients have taken `count` inhibitors in all.
     pub fn wait_inhibitors(&self, count: usize) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -317,4 +343,33 @@ impl Logind {
             thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// Carries `client`'s bytes to `server` at once, and `server`'s to `client` `lag` after they came.
+fn relay(client: UnixStream, server: UnixStream, lag: Duration) {
+    let (mut to_server, mut from_client) = (server.try_clone().unwrap(), client.try_clone().unwrap());
+    thread::spawn(move || {
+        let _ = std::io::copy(&mut from_client, &mut to_server);
+        let _ = to_server.shutdown(Shutdown::Write);
+    });
+    let (heard, held) = mpsc::channel::<(Instant, Vec<u8>)>();
+    let mut from_server = server;
+    thread::spawn(move || {
+        let mut chunk = [0u8; 65536];
+        while let Ok(n @ 1..) = from_server.read(&mut chunk) {
+            if heard.send((Instant::now(), chunk[..n].to_vec())).is_err() {
+                return;
+            }
+        }
+    });
+    let mut to_client = client;
+    thread::spawn(move || {
+        for (at, bytes) in held {
+            thread::sleep((at + lag).saturating_duration_since(Instant::now()));
+            if to_client.write_all(&bytes).is_err() {
+                return;
+            }
+        }
+        let _ = to_client.shutdown(Shutdown::Write);
+    });
 }

@@ -27,8 +27,8 @@ use presence::Login;
 use track::Track;
 
 const TICK: Duration = Duration::from_secs(1);
-/// How long the Host waits for a presence source's first word before it sends without it.
-/// Longer than logind's questions take together at the most, so only a hung source is waited out.
+/// How long the Host waits for Wayland's first word before it sends without it. logind's it
+/// always waits for: each of its answers comes within its own timeout, or fails.
 const PRESENCE_GRACE: Duration = Duration::from_secs(15);
 /// How long the Host sleeps in Standby with nothing due; any event wakes it sooner.
 const STANDBY_REST: Duration = Duration::from_secs(3600);
@@ -200,7 +200,7 @@ struct Host {
     idle: Option<bool>,
     /// Whether logind says the user's session is locked; None until it has said, or failed to.
     locked: Option<bool>,
-    /// When the Host started: past PRESENCE_GRACE it sends without the word of a silent source.
+    /// When the Host started: past PRESENCE_GRACE it sends without Wayland's word.
     started: Instant,
     /// Between logind's word that the PC is about to sleep and its word that it woke: the
     /// Host keeps the apps that connect meanwhile, but sends them nothing.
@@ -332,10 +332,12 @@ impl Host {
         }
     }
 
-    /// True once both sources have given their first word, or once the Host has waited long
-    /// enough for one that says nothing: a Snapshot sent sooner could call a locked PC active.
+    /// True once logind has given its first word, however long that took, and Wayland too, or
+    /// the Host has waited long enough for a Wayland that says nothing. A Snapshot sent before
+    /// logind's word could call a locked PC active.
     fn presence_known(&self) -> bool {
-        (self.idle.is_some() && self.locked.is_some()) || self.started.elapsed() >= PRESENCE_GRACE
+        self.locked.is_some()
+            && (self.idle.is_some() || self.started.elapsed() >= PRESENCE_GRACE)
     }
 
     /// Notes news for the app and wakes the Host, so the app hears it at once, in Standby too,
