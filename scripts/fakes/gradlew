@@ -6,6 +6,7 @@ set -eu
   printf 'args=%s\n' "$*"
   printf 'keystore=%s\n' "${COCKPIT_KEYSTORE:-}"
   printf 'keystore_exists=%s\n' "$([ -f "${COCKPIT_KEYSTORE:-/nonexistent}" ] && echo yes || echo no)"
+  printf 'keystore_mode=%s\n' "$(stat -c %a "${COCKPIT_KEYSTORE:-/nonexistent}" 2>/dev/null || echo none)"
   printf 'password_set=%s\n' "$([ -n "${COCKPIT_KEYSTORE_PASSWORD:-}" ] && echo yes || echo no)"
 } >> "${FAKE_LOG:?}/gradle"
 mkdir -p app/build/outputs/apk/release

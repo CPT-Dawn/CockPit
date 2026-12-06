@@ -20,17 +20,22 @@ A device owner cannot be removed over adb, and Android refuses to uninstall it: 
 
 ### Making the release key (owner, once)
 
-Nothing below prints the key or its password: keytool asks for the password, and the encoded key goes to the clipboard.
+Run these from your own terminal, signed in to the 1Password CLI. Nothing below prints the key or its password or puts either on the clipboard: `read -rs` takes the password without echoing it, keytool reads it from the environment, the key is made in a fresh `mktemp -d` folder outside every checkout, and the 1Password CLI's output goes to `/dev/null`.
 
 ```sh
-keytool -genkeypair -keystore "$XDG_RUNTIME_DIR/cockpit.p12" -storetype PKCS12 -alias cockpit \
-  -keyalg RSA -keysize 4096 -validity 36500 -dname CN=CockPit
-base64 -w0 "$XDG_RUNTIME_DIR/cockpit.p12" | wl-copy   # paste into the item's keystore_base64 field
-wl-copy --clear
-rm "$XDG_RUNTIME_DIR/cockpit.p12"
+keydir=$(mktemp -d)
+read -rs -p 'Release key password: ' COCKPIT_STOREPASS; echo
+export COCKPIT_STOREPASS
+keytool -genkeypair -keystore "$keydir/cockpit.p12" -storetype PKCS12 -alias cockpit \
+  -keyalg RSA -keysize 4096 -validity 36500 -dname CN=CockPit -storepass:env COCKPIT_STOREPASS
+op item create --vault Dev --category password --title cockpit-signing-release \
+  "password=$COCKPIT_STOREPASS" \
+  "keystore_base64[concealed]=$(base64 -w0 "$keydir/cockpit.p12")" > /dev/null
+unset COCKPIT_STOREPASS
+rm -r "$keydir"
 ```
 
-Store the password you gave keytool in the item's `password` field, then run `dots secrets pull`.
+Then run `dots secrets pull`.
 
 ## Check it
 
