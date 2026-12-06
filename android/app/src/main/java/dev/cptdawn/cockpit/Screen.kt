@@ -45,11 +45,40 @@ sealed interface Screen {
         val generatedAt: Instant = time,
         /** What the CockPit calls out. The contract carries none yet (#9 adds them), so it is empty: all clear. */
         val alerts: List<Alert> = emptyList(),
+        /** Whether someone is at the PC; a Host that sends none counts as active. */
+        val presence: Presence = Presence.ACTIVE,
     ) : Screen
 
     /** The Host speaks a Snapshot version this app does not know, written as it came. */
     data class UpdateApp(val version: String) : Screen
 }
+
+/** Whether someone is at the PC, as the Host learns it from Wayland and logind. */
+enum class Presence { ACTIVE, IDLE, LOCKED }
+
+/**
+ * What the tablet shows, and the window's [brightness] for it: 0 to 1, or -1 for the tablet's
+ * own setting (Android's BRIGHTNESS_OVERRIDE_NONE).
+ */
+enum class View(val brightness: Float) {
+    FULL(-1f),
+
+    /** Clock, glances and alerts, dimmed, while the PC is idle or locked. */
+    STANDBY(0.1f),
+
+    /** No link to the Host (the PC asleep, off, or unplugged): black at minimum brightness. */
+    BLACK(0f),
+    UPDATE_APP(-1f),
+}
+
+/** The view for this screen: Standby while the PC is idle or locked, black without a link. */
+val Screen.view: View
+    get() =
+        when (this) {
+            Screen.LinkLost -> View.BLACK
+            is Screen.UpdateApp -> View.UPDATE_APP
+            is Screen.Readings -> if (presence == Presence.ACTIVE) View.FULL else View.STANDBY
+        }
 
 data class Ram(val totalBytes: Long, val usedBytes: Long, val availableBytes: Long)
 
@@ -140,6 +169,11 @@ private fun read(line: String): Screen? {
         utcOffset = snapshot.number("utc_offset_seconds")?.intOrNull?.let { runCatching { ZoneOffset.ofTotalSeconds(it) }.getOrNull() },
         track = (snapshot["track"] as? JsonObject)?.let(::track),
         feed = (snapshot["bar_feed"] as? JsonObject)?.let(::barFeed),
+        presence = when (snapshot.text("presence")) {
+            "idle" -> Presence.IDLE
+            "locked" -> Presence.LOCKED
+            else -> Presence.ACTIVE
+        },
     )
 }
 
