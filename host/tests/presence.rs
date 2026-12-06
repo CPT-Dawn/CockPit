@@ -446,3 +446,25 @@ fn sends_without_a_silent_presence_source_once_its_patience_runs_out() {
     );
     assert_eq!(presence(&check_snapshot(&line)), "active");
 }
+
+#[test]
+fn heeds_a_lock_that_comes_as_soon_as_the_display_session_moves() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    // Slow to say which session is the display, so the Lock below goes out while the Host
+    // is still asking.
+    let logind = Logind::start_with(
+        &rig,
+        Setup {
+            delay: Duration::from_millis(500),
+            ..Setup::default()
+        },
+    );
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.connect();
+    assert_eq!(presence(&app.next_snapshot()), "active");
+    logind.set_display(OTHER_SESSION_PATH);
+    // The new session locks at once; its LockedHint stays false, as before a locker answers.
+    logind.lock_other_session();
+    app.snapshot_where(SOON, |s| presence(s) == "locked");
+}

@@ -11,8 +11,8 @@ use zbus::blocking::fdo::DBusProxy;
 use zbus::blocking::{Connection as Bus, MessageIterator, Proxy};
 use zbus::message::Type;
 use zbus::proxy::CacheProperties;
-use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue};
-use zbus::{MatchRule, Message, OwnedMatchRule};
+use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue};
+use zbus::{MatchRule, Message};
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
@@ -163,6 +163,8 @@ impl Dispatch<ExtIdleNotifierV1, ()> for Idle {
 
 const LOGIN1: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
+/// Where logind keeps its sessions.
+const SESSIONS: &str = "/org/freedesktop/login1/session";
 const MANAGER_IFACE: &str = "org.freedesktop.login1.Manager";
 const USER_IFACE: &str = "org.freedesktop.login1.User";
 const SESSION_IFACE: &str = "org.freedesktop.login1.Session";
@@ -250,49 +252,24 @@ impl Told<'_> {
     }
 }
 
-/// The user's display session as the watcher follows it, with the bus rules that bring its news.
+/// The user's display session as the watcher follows it.
 struct Desk {
     /// None while the user has no display session: then nothing locks.
     session: Option<(OwnedObjectPath, Proxy<'static>)>,
-    rules: Vec<OwnedMatchRule>,
 }
 
 impl Desk {
-    /// Finds the user's display session and listens to it; the rules come before any look, so
-    /// no change falls between the two.
-    fn find(bus: &Bus, dbus: &DBusProxy, user: &Proxy) -> zbus::Result<Desk> {
+    /// Finds the user's display session. The watcher hears every session's news from before
+    /// it looks, so the news of a session it has just found is never lost.
+    fn find(bus: &Bus, user: &Proxy) -> zbus::Result<Desk> {
         let (_, display): (String, OwnedObjectPath) = user.get_property("Display")?;
         // "/" when the user has no display session.
         if display.as_str() == "/" {
-            return Ok(Desk {
-                session: None,
-                rules: Vec::new(),
-            });
+            return Ok(Desk { session: None });
         }
-        let rules: Vec<OwnedMatchRule> = vec![
-            MatchRule::builder()
-                .msg_type(Type::Signal)
-                .sender(LOGIN1)?
-                .path(display.clone())?
-                .interface(SESSION_IFACE)?
-                .build()
-                .into(),
-            properties_rule(display.as_str(), SESSION_IFACE)?
-                .to_owned()
-                .into(),
-        ];
-        for rule in &rules {
-            dbus.add_match_rule((**rule).clone())?;
-        }
-        let proxy = zbus::blocking::proxy::Builder::new(bus)
-            .destination(LOGIN1)?
-            .path(display.clone())?
-            .interface(SESSION_IFACE)?
-            .cache_properties(CacheProperties::No)
-            .build()?;
+        let proxy = uncached(bus, display.clone(), SESSION_IFACE)?;
         Ok(Desk {
             session: Some((display, proxy)),
-            rules,
         })
     }
 
@@ -310,13 +287,6 @@ impl Desk {
             None => Ok(false),
         }
     }
-
-    /// Stops listening to this session.
-    fn leave(self, dbus: &DBusProxy) {
-        for rule in self.rules {
-            let _ = dbus.remove_match_rule((*rule).clone());
-        }
-    }
 }
 
 fn follow_logind(told: &mut Told) -> zbus::Result<()> {
@@ -331,7 +301,7 @@ fn follow_logind(told: &mut Told) -> zbus::Result<()> {
     // SAFETY: getuid cannot fail and touches no memory.
     let uid = unsafe { libc::getuid() };
     let user_path: OwnedObjectPath = manager.call("GetUser", &(uid,))?;
-    let user = uncached(&bus, user_path.as_str(), USER_IFACE)?;
+    let user = uncached(&bus, &user_path, USER_IFACE)?;
     let signals = MessageIterator::from(&bus);
     // Listening before each first look, so no change falls between the two.
     for rule in [
@@ -343,6 +313,21 @@ fn follow_logind(told: &mut Told) -> zbus::Result<()> {
             .member("PrepareForSleep")?
             .build(),
         properties_rule(user_path.as_str(), USER_IFACE)?,
+        // Every session's, since the desk may move to one at any moment.
+        MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender(LOGIN1)?
+            .path_namespace(SESSIONS)?
+            .interface(SESSION_IFACE)?
+            .build(),
+        MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender(LOGIN1)?
+            .path_namespace(SESSIONS)?
+            .interface(PROPERTIES_IFACE)?
+            .member("PropertiesChanged")?
+            .arg(0, SESSION_IFACE)?
+            .build(),
         MatchRule::builder()
             .msg_type(Type::Signal)
             .sender(DBUS)?
@@ -353,7 +338,7 @@ fn follow_logind(told: &mut Told) -> zbus::Result<()> {
     ] {
         dbus.add_match_rule(rule)?;
     }
-    let mut desk = Desk::find(&bus, &dbus, &user)?;
+    let mut desk = Desk::find(&bus, &user)?;
     if !told.locked(desk.locked_hint()?) {
         return Ok(());
     }
@@ -401,8 +386,7 @@ fn follow_logind(told: &mut Told) -> zbus::Result<()> {
                 }
                 // The desk moved to another session: follow it on this same connection, so no
                 // sleep news queued behind this signal is lost and the delay lock stays held.
-                let moved = Desk::find(&bus, &dbus, &user)?;
-                std::mem::replace(&mut desk, moved).leave(&dbus);
+                desk = Desk::find(&bus, &user)?;
                 eprintln!(
                     "cockpit-host: following logind's lock for session {}",
                     desk.path()
@@ -474,7 +458,11 @@ fn changes(message: &Message, interface: &str, property: &str) -> Change {
 }
 
 /// A proxy that asks logind each time, so a property is never read from a stale cache.
-fn uncached<'a>(bus: &Bus, path: &'a str, interface: &'a str) -> zbus::Result<Proxy<'a>> {
+fn uncached<'a>(
+    bus: &Bus,
+    path: impl Into<ObjectPath<'a>>,
+    interface: &'a str,
+) -> zbus::Result<Proxy<'a>> {
     zbus::blocking::proxy::Builder::new(bus)
         .destination(LOGIN1)?
         .path(path)?
