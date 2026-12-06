@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -571,6 +571,39 @@ impl Client {
             Ok(_) => panic!("the Host sent a Snapshot instead of closing: {line}"),
             Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
             Err(e) => panic!("the Host did not close the connection within {within:?}: {e}"),
+        }
+    }
+
+    /// Asserts that the Host closes the connection within `within`, reading through whatever it
+    /// sent first: each whole line is checked against the v1 schema, and the last may be cut
+    /// short, as when the Host shuts a link in the middle of a Snapshot.
+    pub fn assert_ends(&mut self, within: Duration) {
+        let deadline = Instant::now() + within;
+        let mut line = Vec::new();
+        let mut chunk = vec![0u8; 1 << 16];
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "the Host did not close the connection within {within:?}"
+            );
+            self.reader.get_ref().set_read_timeout(Some(left)).unwrap();
+            let n = match self.reader.read(&mut chunk) {
+                Ok(0) => return,
+                Ok(n) => n,
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => return,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    panic!("the Host did not close the connection within {within:?}")
+                }
+                Err(e) => panic!("reading from the Host failed: {e}"),
+            };
+            for &byte in &chunk[..n] {
+                line.push(byte);
+                if byte == b'\n' {
+                    check_snapshot(std::str::from_utf8(&line).expect("a Snapshot is UTF-8"));
+                    line.clear();
+                }
+            }
         }
     }
 

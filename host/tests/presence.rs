@@ -222,6 +222,43 @@ fn delays_sleep_only_until_the_apps_link_is_closed() {
 }
 
 #[test]
+fn closes_every_link_and_lets_the_pc_sleep_however_slow_its_apps_read() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    // Far more than a loopback link holds for an app that never reads, so each Snapshot to
+    // such an app blocks its writer until the link closes.
+    let pad = "x".repeat(8 << 20);
+    std::fs::write(
+        rig.factory_dir().join("feed.json"),
+        format!(r#"{{"version":1,"glance":[],"sections":[],"pad":"{pad}"}}"#),
+    )
+    .unwrap();
+    rig.tablet_present();
+    let logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.connect();
+    app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+    // Three apps that never read; each gets its first Snapshot at once.
+    let mut stalled: Vec<Client> = (0..3).map(|_| host.connect()).collect();
+    std::thread::sleep(Duration::from_millis(300));
+
+    logind.prepare_for_sleep(true);
+    let asked = std::time::Instant::now();
+    // logind waits 5 s at most for a delay lock; the Host lets go well within that.
+    while !logind.inhibitors(|all| all[0].released()) {
+        assert!(
+            asked.elapsed() < Duration::from_secs(2),
+            "the Host held the PC awake behind its slow apps"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.assert_ends(Duration::from_secs(2));
+    for client in &mut stalled {
+        client.assert_ends(Duration::from_secs(2));
+    }
+}
+
+#[test]
 fn heeds_lock_and_sleep_signals_only_from_logind() {
     let rig = Rig::new();
     rig.tablet_present();

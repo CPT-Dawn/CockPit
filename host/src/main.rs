@@ -15,6 +15,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -222,11 +223,102 @@ struct Host {
     called: Vec<(String, Tone)>,
 }
 
-/// A connected app.
+/// A connected app. A thread of its own writes its lines, so an app that reads slowly or not
+/// at all never holds up the Host: not its other apps, and not the PC that waits to sleep.
 struct App {
+    /// For shutting the link down, which also wakes a writer stuck in a write.
     stream: TcpStream,
+    outbox: Arc<Outbox>,
     /// It has had no Snapshot yet.
     fresh: bool,
+}
+
+/// The line an app's writer is to write next. Only the latest counts: one that arrives before
+/// the last was written replaces it, so a slow app catches up on the news at once.
+#[derive(Default)]
+struct Outbox {
+    slot: Mutex<Slot>,
+    posted: Condvar,
+}
+
+#[derive(Default)]
+struct Slot {
+    line: Option<Arc<str>>,
+    /// The writer has stopped, or is to stop: the link is gone.
+    closed: bool,
+}
+
+impl App {
+    /// Keeps `stream` as an app, with its writer started; None when the stream cannot be shared.
+    fn start(stream: TcpStream) -> Option<App> {
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        let writer = stream.try_clone().ok()?;
+        let outbox = Arc::new(Outbox::default());
+        let shared = outbox.clone();
+        thread::spawn(move || write_lines(writer, &shared));
+        Some(App {
+            stream,
+            outbox,
+            fresh: true,
+        })
+    }
+
+    /// Hands `line` to the writer; false once the writer has stopped.
+    fn post(&self, line: &Arc<str>) -> bool {
+        let mut slot = self.outbox.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.closed {
+            return false;
+        }
+        slot.line = Some(line.clone());
+        self.outbox.posted.notify_one();
+        true
+    }
+
+    fn closed(&self) -> bool {
+        self.outbox
+            .slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed
+    }
+}
+
+impl Drop for App {
+    /// Closes the link at once, whatever its writer is doing.
+    fn drop(&mut self) {
+        self.outbox
+            .slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed = true;
+        self.outbox.posted.notify_one();
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// An app's writer: writes each line it is handed until a write fails or times out, or the
+/// Host closes the link.
+fn write_lines(mut stream: TcpStream, outbox: &Outbox) {
+    loop {
+        let line = {
+            let mut slot = outbox.slot.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if slot.closed {
+                    return;
+                }
+                if let Some(line) = slot.line.take() {
+                    break line;
+                }
+                slot = outbox.posted.wait(slot).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        if stream.write_all(line.as_bytes()).is_err() {
+            break;
+        }
+    }
+    outbox.slot.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+    let _ = stream.shutdown(Shutdown::Both);
 }
 
 impl Host {
@@ -234,13 +326,10 @@ impl Host {
     fn handle(&mut self, event: Event) {
         match event {
             Event::Client(stream) => {
-                let _ = stream.set_nodelay(true);
-                let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-                self.apps.push(App {
-                    stream,
-                    fresh: true,
-                });
-                self.wake();
+                if let Some(app) = App::start(stream) {
+                    self.apps.push(app);
+                    self.wake();
+                }
             }
             Event::Tablet(true) => {
                 eprintln!("cockpit-host: tablet ready; opening the tunnel and measuring");
@@ -301,9 +390,9 @@ impl Host {
             Event::Login(Login::Sleeping(delay)) => {
                 eprintln!("cockpit-host: the PC is going to sleep; closing the app's link");
                 self.sleeping = Some(true);
-                for app in self.apps.drain(..) {
-                    let _ = app.stream.shutdown(Shutdown::Both);
-                }
+                // Dropping an app shuts its link down at once, even while its writer is stuck
+                // writing to an app that does not read: nothing here waits on an app.
+                self.apps.clear();
                 // Only now may the PC sleep.
                 drop(delay);
             }
@@ -518,16 +607,17 @@ fn rfc3339(now: jiff::Timestamp) -> String {
         .to_string()
 }
 
-/// Writes one line to every app, or with `everyone` false only to those that have had none,
-/// dropping the ones whose link has gone.
+/// Hands one line to every app's writer, or with `everyone` false only to those that have had
+/// none, dropping the ones whose link has gone. It never waits on an app.
 fn send(apps: &mut Vec<App>, snapshot: &Snapshot, everyone: bool) {
     let mut line = serde_json::to_string(snapshot).expect("a Snapshot always serializes");
     line.push('\n');
+    let line: Arc<str> = line.into();
     apps.retain_mut(|app| {
         if !everyone && !app.fresh {
-            return true;
+            return !app.closed();
         }
         app.fresh = false;
-        app.stream.write_all(line.as_bytes()).is_ok()
+        app.post(&line)
     });
 }
