@@ -1,12 +1,14 @@
 package dev.cptdawn.cockpit
 
 import java.time.Instant
+import java.time.ZoneOffset
 import java.time.format.DateTimeParseException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 
 /** The Snapshot version this app reads; see contract/snapshot.v1.schema.json. */
@@ -22,6 +24,7 @@ sealed interface Screen {
      * cannot give yet because it has only one sample.
      */
     data class Readings(
+        /** The Host's time now; see [HostClock] and [at]. */
         val time: Instant,
         val cpuLoadPercent: Double?,
         val ram: Ram?,
@@ -33,6 +36,13 @@ sealed interface Screen {
         val disks: List<Disk>? = null,
         val network: Network? = null,
         val uptimeSeconds: Long? = null,
+        /** The PC's zone, for the clock and date; null when the Host sent none. */
+        val utcOffset: ZoneOffset? = null,
+        val track: Track? = null,
+        /** The factory's bar feed; null until the Host has one. */
+        val feed: BarFeed? = null,
+        /** When the Host generated the Snapshot. [time] starts there and runs on with the Host's clock. */
+        val generatedAt: Instant = time,
     ) : Screen
 
     /** The Host speaks a Snapshot version this app does not know, written as it came. */
@@ -65,6 +75,9 @@ sealed interface LinkEvent {
 
     data object Lost : LinkEvent
 }
+
+/** The screen with the Host's time now at [now] (see [HostClock]): only readings show a time. */
+fun Screen.at(now: Instant): Screen = if (this is Screen.Readings) copy(time = now) else this
 
 /**
  * The screen after [event]. Each Snapshot is complete in itself, so a line that is not one
@@ -119,6 +132,9 @@ private fun read(line: String): Screen? {
         disks = (system["disks"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let(::disk) },
         network = network,
         uptimeSeconds = system.number("uptime_seconds")?.longOrNull,
+        utcOffset = snapshot.number("utc_offset_seconds")?.intOrNull?.let { runCatching { ZoneOffset.ofTotalSeconds(it) }.getOrNull() },
+        track = (snapshot["track"] as? JsonObject)?.let(::track),
+        feed = (snapshot["bar_feed"] as? JsonObject)?.let(::barFeed),
     )
 }
 
@@ -140,11 +156,11 @@ private fun JsonObject.numbers(key: String): List<Double>? {
     return items.map { item -> (item as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull ?: return null }
 }
 
-private fun JsonObject.number(key: String): JsonPrimitive? = (this[key] as? JsonPrimitive)?.takeUnless { it.isString }
+internal fun JsonObject.number(key: String): JsonPrimitive? = (this[key] as? JsonPrimitive)?.takeUnless { it.isString }
 
-private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+internal fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
-private fun instantOrNull(text: String): Instant? =
+internal fun instantOrNull(text: String): Instant? =
     try {
         java.time.OffsetDateTime.parse(text).toInstant()
     } catch (_: DateTimeParseException) {

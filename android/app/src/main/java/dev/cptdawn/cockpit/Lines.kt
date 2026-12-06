@@ -61,13 +61,14 @@ const val ROW_GAP = 0.3f
 private const val MAX_LINE_DP = 28f
 
 /**
- * The text size, in dp, that fits the clock and `count` lines into the screen: the largest up
+ * The text size, in dp, that fits the clock (`clockLines` tall, none for a column without it) and
+ * `count` lines into the screen: the largest up
  * to 28 dp at which every row fits `heightDp` and the widest line, `widestEm` times its text
  * size wide, fits `widthDp`. Many disks or a long mount point get smaller text, never a
  * reading cut off.
  */
-fun lineSizeDp(heightDp: Float, widthDp: Float, count: Int, widestEm: Float): Float {
-    val tall = heightDp / ((count + CLOCK_LINES) * LINE_HEIGHT + ROW_GAP * count)
+fun lineSizeDp(heightDp: Float, widthDp: Float, count: Int, widestEm: Float, clockLines: Int = CLOCK_LINES): Float {
+    val tall = heightDp / ((count + clockLines) * LINE_HEIGHT + ROW_GAP * count)
     val wide = if (widestEm > 0f) widthDp / widestEm else MAX_LINE_DP
     // Rounded down to a hundredth, so float error never tips the rows over the edge.
     return floor(minOf(MAX_LINE_DP, tall, wide) * 100) / 100
