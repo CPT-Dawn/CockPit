@@ -6,7 +6,7 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 
 - The app connects to `127.0.0.1:47800` on the tablet. `adb reverse tcp:47800 tcp:<Host port>` carries that to the Host, which listens only on `127.0.0.1`.
 - The Host writes one Snapshot per line: UTF-8 JSON, ended by `\n`. Each Snapshot is complete in itself, so a reader that misses one loses nothing.
-- The Host sends about once a second while the tablet is present and the PC is in use, and nothing while the tablet is absent. While the PC is idle or locked (Standby) it sends to every app only on news: a change of presence, of the bar feed or its staleness, or of the track; an app that has just connected gets one Snapshot of its own at once.
+- The Host sends about once a second while the tablet is present and the PC is in use, and nothing while the tablet is absent. While the PC is idle or locked (Standby) it sends to every app only on news: a change of presence, of the bar feed or its staleness, of the track, or of the alerts (one arising, clearing or changing tone: not a reading that moves within its alert, for which it measures every 5 s); an app that has just connected gets one Snapshot of its own at once.
 - The Host sends its first Snapshot only once logind has said whether the user's session is locked and the Host listens for logind's sleep news, or logind failed to answer, however long its answers take together (each one comes within the Host's patience or counts as a failure), and once Wayland has said whether the PC is idle, or failed to, or 15 s have passed. So a Host that starts beside a locked PC never calls it active, and, unless logind fails to let it, no app hears from the Host before the Host listens for sleep.
 - Before the PC sleeps the Host closes the app's link, so the app goes black, and it sends again once the PC has woken. It holds a logind delay lock on sleep for this, when logind grants one, and lets it go once the link is closed. Without one (logind refused it; the Host asks again each time the PC wakes) the Host still closes the link when logind says the PC is about to sleep, but the PC may sleep first; the link then drops with the USB link.
 
@@ -37,13 +37,20 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 - A run that fails, times out or prints no JSON object leaves the last good feed in place with `bar_feed.stale` set; the next good run clears it. Until a run has succeeded there is no `bar_feed`.
 - A meter row's `until` is when its usage window resets; the app counts down to it every second on its own clock.
 
+## Alerts
+
+- `alerts` lists what the CockPit calls out, judged on each sample against the `[alerts]` table of the Host's config: the CPU's temperature from `cpu_warn_celsius` (warn, 90 by default) and `cpu_critical_celsius` (critical, 95); the GPU's from `gpu_warn_celsius` (80) and `gpu_critical_celsius` (90); RAM when less than `ram_available_below_gb` (2, in units of 2^30 bytes) is available; each disk more than `disk_full_above_percent` (90) full, counted as df does (used over used and available). A temperature's alert eases only 2 °C below its threshold, as the panel's tones do, so a reading at the line never flickers; RAM and disks clear as soon as they are back within their threshold.
+- Each bar-feed glance and row whose tone is `critical` is a critical alert too, for as long as the feed (stale or not) carries it.
+- Critical alerts come first, then warnings; within a tone they keep the order they arose in, so the app's pills never reshuffle. `source` names what raised an alert and stays the same while it lasts, with one exception: feed items that share a name (two rows of one label in one section) are told apart by their place among those items, so when an earlier one leaves the feed, the later ones take its name and the one after. The schema gives the forms.
+- The app adds the tablet's own alerts (its battery above 45 °C, a warning that clears once it is back at 45 °C; or in poor health, critical): the Host never sees them.
+
 ## The playing track
 
 - The Host follows MPRIS media players on the session bus by their signals (players coming and going, and their `PropertiesChanged`), and polls nothing. `track` is a playing player's track, else a paused one's, players taken in bus-name order; with no player, or none playing or paused, there is no `track`.
 
 ## Examples
 
-- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines. `stale-feed.json` carries a stale bar feed with chips, rows and tones the app does not know. `unknown-fields.json` carries fields v1 does not define. `standby.json` is `full.json` with the PC locked.
+- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines, its alerts the bar feed's two critical items. `stale-feed.json` carries a stale bar feed with chips, rows and tones the app does not know. `unknown-fields.json` carries fields v1 does not define. `standby.json` is `full.json` with the PC locked.
 - `examples/future/`: every file carries another version, fails the v1 schema, and makes the app ask for an update.
 
 `host/tests/contract.rs` checks the examples against the schema; `android/app/src/test/.../ScreenTest.kt` feeds each one to the app's state function; the Host's tests check every Snapshot it sends against the schema.

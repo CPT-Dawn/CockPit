@@ -1,5 +1,10 @@
 package dev.cptdawn.cockpit
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -51,10 +56,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** The tablet's own alerts, from its battery; they join the Host's on every screen with readings. */
+    private val battery = Battery()
+    private var tabletAlerts = emptyList<Alert>()
+
+    /** Android sends the battery's state when it changes, and its last at once on registering. */
+    private val batteryWatch = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val tenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
+            val health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, -1).takeIf { it != -1 }
+            tabletAlerts = battery.alerts(tenths, health)
+            show(screen.withTablet(tabletAlerts))
+        }
+    }
+
     private val link = Link { event ->
         val heardAt = SystemClock.elapsedRealtime()
         runOnUiThread {
-            show(screen.after(event))
+            show(screen.after(event).withTablet(tabletAlerts))
             (screen as? Screen.Readings)?.let {
                 clock.heard(it.generatedAt, heardAt)
                 telemetry.heard(it)
@@ -105,6 +124,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         link.start()
         ticker.post(tick)
+        registerReceiver(batteryWatch, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
 
     override fun onResume() {
@@ -120,6 +140,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         link.stop()
         ticker.removeCallbacks(tick)
+        unregisterReceiver(batteryWatch)
         show(Screen.LinkLost)
         super.onStop()
     }

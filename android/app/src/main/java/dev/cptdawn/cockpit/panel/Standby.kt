@@ -89,7 +89,7 @@ fun StandbyView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = 
             shown.forEachIndexed { i, chip -> GlanceTile(chip, areas[i]) }
             if (more > 0) MoreTile(more, areas.last())
             val rows = if (areas.isEmpty()) 0 else (areas.size + StandbyGrid.PER_ROW - 1) / StandbyGrid.PER_ROW
-            StandbyAlerts(readings.alerts, top = if (rows == 0) StandbyGrid.glancesHeader.y else areas.last().bottom + 24f)
+            StandbyAlerts(readings.called, top = if (rows == 0) StandbyGrid.glancesHeader.y else areas.last().bottom + 24f)
         }
     }
 }
@@ -217,7 +217,7 @@ private fun MoreTile(count: Int, area: Area) {
     Block(area, Alignment.Center) { Txt("+$count more", Type.body.copy(color = Palette.muted)) }
 }
 
-/** The alerts as pills, centred, four to a row; all clear when there are none. */
+/** The alerts as pills, centred, as many lines as fit; all clear when there are none. */
 @Composable
 private fun StandbyAlerts(alerts: List<Alert>, top: Float) {
     val area = Area(48f, top, DESIGN_WIDTH - 96f, StandbyGrid.ALERTS_BOTTOM - top)
@@ -230,11 +230,9 @@ private fun StandbyAlerts(alerts: List<Alert>, top: Float) {
             }
         } else {
             val ordered = alerts.sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                ordered.chunked(4).forEach { line ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { line.forEach { AlertPill(it) } }
-                }
-            }
+            // As many 30 dp lines, 10 dp apart, as the room below the glances holds.
+            val lines = ((area.height + 10f) / 40f).toInt().coerceAtLeast(1)
+            AlertStrip(ordered, room = area.width, lines = lines, gap = 10f, alignment = Alignment.CenterHorizontally)
         }
     }
 }

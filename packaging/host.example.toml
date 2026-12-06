@@ -20,3 +20,14 @@ port = 47800
 # Standby. The Host learns it from the Wayland compositor (ext-idle-notify); locking the session
 # dims it at once.
 # idle_minutes = 5
+
+# When the CockPit calls out a reading, shown here at their defaults. A temperature's alert eases
+# only 2 °C below its threshold, so a reading at the line never flickers.
+# Every critical glance or row of the bar feed is an alert too.
+# [alerts]
+# cpu_warn_celsius = 90
+# cpu_critical_celsius = 95
+# gpu_warn_celsius = 80
+# gpu_critical_celsius = 90
+# ram_available_below_gb = 2      # RAM warns with less available (GB of 2^30 bytes)
+# disk_full_above_percent = 90    # a disk warns when fuller, as df counts it

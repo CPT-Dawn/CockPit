@@ -56,8 +56,8 @@ class StandbyViewTest {
             "STANDBY", "PC LOCKED",
             // Every glance by what it watches, with its text.
             "CLAUDE", "32%", "AGY", "99%", "FACTORY", "2 working", "CI", "1 failing", "LAB", "3/3 󰦉 0 󰆼 4",
-            // No alerts.
-            "ALL CLEAR",
+            // The alerts: the feed's two critical items.
+            "agy 99%", "CI runners 9/10 busy",
         )
         assertEquals(emptyList<String>(), expected.filterNot { it in texts })
         // The instruments, the track and the feed's rows stay on the full view.
@@ -85,7 +85,7 @@ class StandbyViewTest {
 
     @Test
     fun withoutAFeedThereAreNoGlancesAndTheRestShows() {
-        val texts = shown(readings("v1/standby.json").copy(feed = null))
+        val texts = shown(readings("v1/standby.json").copy(feed = null, alerts = emptyList()))
         assertTrue("23:30" in texts)
         assertTrue("ALL CLEAR" in texts)
     }
@@ -106,5 +106,13 @@ class StandbyViewTest {
         compose.mainClock.advanceTimeBy(1_000)
         assertEquals(30, STANDBY_FPS)
         assertTrue("drew ${frames - before} frames in a second", frames - before in 25..31)
+    }
+
+    @Test
+    fun aTabletAlertShowsInStandbyToo() {
+        val base = readings("v1/standby.json").copy(alerts = emptyList())
+        val texts = shown(base.withTablet(listOf(Alert(Tone.CRITICAL, "Tablet battery overheating", "tablet:battery-health"))) as Screen.Readings)
+        assertTrue("Tablet battery overheating" in texts)
+        assertTrue("ALL CLEAR" !in texts)
     }
 }
