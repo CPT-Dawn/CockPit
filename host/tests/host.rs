@@ -31,6 +31,33 @@ fn sends_valid_snapshots_with_ram_and_time_once_the_tablet_is_listed() {
 }
 
 #[test]
+fn sends_the_pcs_utc_offset_for_the_clock() {
+    let rig = Rig::new();
+    let mut command = rig.command();
+    // POSIX TZ: the offset is written west of UTC, so -5:30 is India's +05:30.
+    command.env("TZ", "IST-5:30");
+    let host = rig.spawn(command);
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    assert_eq!(app.next_snapshot()["utc_offset_seconds"], 19_800);
+}
+
+#[test]
+fn sends_no_utc_offset_beyond_18_hours() {
+    let rig = Rig::new();
+    let mut command = rig.command();
+    // 19 hours east of UTC: POSIX allows it, the contract does not.
+    command.env("TZ", "XXX-19");
+    let host = rig.spawn(command);
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    let snapshot = app.next_snapshot();
+    assert!(snapshot.get("utc_offset_seconds").is_none(), "{snapshot}");
+}
+
+#[test]
 fn sends_nothing_and_opens_no_tunnel_while_the_tablet_is_absent() {
     let rig = Rig::new();
     let host = rig.start();

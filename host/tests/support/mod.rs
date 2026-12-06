@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
-
 pub const SERIAL: &str = "FAKE-TABLET-0001";
 pub const LAB_PHONE: &str = "FAKE-LAB-PHONE-0042";
 /// The port the app listens on inside the tablet; the contract fixes it.
@@ -123,6 +122,53 @@ impl Rig {
     pub fn config(&self) -> PathBuf {
         self.dir.path().join("host.toml")
     }
+    pub fn factory_dir(&self) -> PathBuf {
+        self.dir.path().join("factory")
+    }
+
+    /// Puts the fake `factory` on PATH, printing the pretty-printed `bar-feed.json` fixture.
+    pub fn use_fake_factory(&self) {
+        let support = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support");
+        fs::create_dir_all(self.factory_dir()).unwrap();
+        fs::copy(support.join("fake-factory"), self.bin().join("factory")).unwrap();
+        fs::copy(
+            support.join("bar-feed.json"),
+            self.factory_dir().join("feed.json"),
+        )
+        .unwrap();
+    }
+
+    /// How the fake factory's next runs end: "fail", "garbage", "hang", or "" to print the feed.
+    pub fn set_factory_mode(&self, mode: &str) {
+        fs::write(self.factory_dir().join("mode"), mode).unwrap();
+    }
+
+    /// When each `factory` run started, in seconds since the epoch, with its arguments.
+    pub fn factory_runs(&self) -> Vec<(f64, String)> {
+        fs::read_to_string(self.factory_dir().join("runs"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let (at, args) = line.split_once(' ').unwrap();
+                (at.parse().unwrap(), args.to_string())
+            })
+            .collect()
+    }
+
+    pub fn wait_factory_runs(&self, count: usize, within: Duration) -> Vec<(f64, String)> {
+        let deadline = Instant::now() + within;
+        loop {
+            let runs = self.factory_runs();
+            if runs.len() >= count {
+                return runs;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected {count} factory runs within {within:?}, saw {runs:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
 
     /// The rig's config: its serial, any free port, the fake tree, and an NVML library that does
     /// not exist, so no test reads the real GPU of the PC it runs on.
@@ -232,6 +278,7 @@ impl Rig {
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin().display()))
             .env("HOME", self.dir.path())
             .env("FAKE_ADB_DIR", self.adb_dir())
+            .env("FAKE_FACTORY_DIR", self.factory_dir())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -240,6 +287,13 @@ impl Rig {
 
     pub fn start(&self) -> Host {
         self.spawn(self.command())
+    }
+
+    /// The Host with `bus` as its D-Bus session bus.
+    pub fn start_on(&self, bus: &Bus) -> Host {
+        let mut cmd = self.command();
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        self.spawn(cmd)
     }
 
     /// Starts the Host and waits until it listens.
@@ -296,6 +350,43 @@ impl Rig {
             );
             thread::sleep(Duration::from_millis(50));
         }
+    }
+}
+
+/// A private D-Bus session bus, so no test reaches the session of the PC it runs on.
+pub struct Bus {
+    child: Child,
+    pub address: String,
+}
+
+impl Bus {
+    pub fn start(rig: &Rig) -> Bus {
+        let mut child = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .arg(format!(
+                "--address=unix:path={}",
+                rig.dir.path().join("bus").display()
+            ))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the MPRIS tests need dbus-daemon");
+        let mut address = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        Bus {
+            child,
+            address: address.trim().to_string(),
+        }
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -375,6 +466,29 @@ impl Client {
             .next_line(Duration::from_secs(5))
             .expect("no Snapshot within 5 s");
         check_snapshot(&line)
+    }
+
+    /// The next Snapshot and its line as sent, checked against the v1 schema.
+    pub fn next_snapshot_line(&mut self) -> (Value, String) {
+        let line = self
+            .next_line(Duration::from_secs(5))
+            .expect("no Snapshot within 5 s");
+        (check_snapshot(&line), line)
+    }
+
+    /// Reads Snapshots until one satisfies `wanted`, for at most `within`.
+    pub fn snapshot_where(&mut self, within: Duration, wanted: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + within;
+        loop {
+            let snapshot = self.next_snapshot();
+            if wanted(&snapshot) {
+                return snapshot;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no wanted Snapshot within {within:?}; the last was {snapshot}"
+            );
+        }
     }
 
     /// Reads whatever arrives within `within`, checking each line against the v1 schema.

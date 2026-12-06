@@ -3,36 +3,61 @@
 
 mod adb;
 mod config;
+mod feed;
 mod gpu;
 mod measure;
+mod track;
 
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use serde_json::value::RawValue;
 
 use config::Config;
 use gpu::GpuSource;
 use measure::{Meter, System};
+use track::Track;
 
 const TICK: Duration = Duration::from_secs(1);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Serialize)]
-struct Snapshot {
+struct Snapshot<'a> {
     version: u32,
     generated_at: String,
     system: System,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bar_feed: Option<BarFeed<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    track: Option<&'a Track>,
+    /// The PC's local time zone at `generated_at`, so the clock reads as the PC's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    utc_offset_seconds: Option<libc::c_long>,
+}
+
+/// The factory's last good bar feed, relayed as it wrote it.
+#[derive(Serialize)]
+struct BarFeed<'a> {
+    /// True when the runs since that feed failed.
+    stale: bool,
+    feed: &'a RawValue,
 }
 
 enum Event {
     Tablet(bool),
     Client(TcpStream),
+    /// A bar feed run that started at `started` has ended.
+    Feed {
+        started: Instant,
+        result: Result<Box<RawValue>, String>,
+    },
+    Track(Option<Track>),
 }
 
 fn main() -> ExitCode {
@@ -68,9 +93,13 @@ fn run() -> Result<(), String> {
     adb::track(config.serial.clone(), move |present| {
         tablet.send(Event::Tablet(present)).is_ok()
     });
-    drop(events);
-
+    let tracks = events.clone();
+    track::watch(move |track| tracks.send(Event::Track(track)).is_ok());
     let mut host = Host {
+        events,
+        track: None,
+        feed: Feed::default(),
+        feed_timeout: Duration::from_secs(config.feed_timeout_seconds),
         gpu: config.gpu(),
         serial: config.serial,
         root: config.root,
@@ -100,7 +129,22 @@ struct Live {
     tunnel: bool,
 }
 
+/// The bar feed as the Host relays it.
+#[derive(Default)]
+struct Feed {
+    last: Option<Box<RawValue>>,
+    stale: bool,
+    running: bool,
+    /// When the next run may start: 30 s after the last one started; None before the first.
+    next: Option<Instant>,
+}
+
 struct Host {
+    /// For the work the Host hands to other threads, such as the bar feed's runs.
+    events: Sender<Event>,
+    feed: Feed,
+    feed_timeout: Duration,
+    track: Option<Track>,
     serial: String,
     root: PathBuf,
     gpu: GpuSource,
@@ -130,6 +174,22 @@ impl Host {
                     tunnel: false,
                 });
             }
+            Event::Feed { started, result } => {
+                self.feed.running = false;
+                // Counted from when the run really started, however late its thread got to it.
+                self.feed.next = Some(started + feed::INTERVAL);
+                match result {
+                    Ok(feed) => {
+                        self.feed.last = Some(feed);
+                        self.feed.stale = false;
+                    }
+                    Err(e) => {
+                        self.feed.stale = self.feed.last.is_some();
+                        eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
+                    }
+                }
+            }
+            Event::Track(track) => self.track = track,
             Event::Tablet(false) => {
                 if self.live.take().is_some() {
                     eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
@@ -155,13 +215,29 @@ impl Host {
         let Some(live) = self.live.as_mut() else {
             return;
         };
+        let now = Instant::now();
+        if !self.feed.running && self.feed.next.is_none_or(|next| now >= next) {
+            self.feed.running = true;
+            let (events, timeout) = (self.events.clone(), self.feed_timeout);
+            thread::spawn(move || {
+                let (started, result) = feed::run(timeout);
+                let _ = events.send(Event::Feed { started, result });
+            });
+        }
         match live.meter.as_mut() {
             None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
             Some(meter) => {
+                let now = jiff::Timestamp::now();
                 let snapshot = Snapshot {
                     version: 1,
-                    generated_at: now_rfc3339(),
+                    generated_at: rfc3339(now),
+                    utc_offset_seconds: utc_offset_seconds(now),
                     system: meter.read(),
+                    bar_feed: self.feed.last.as_deref().map(|feed| BarFeed {
+                        stale: self.feed.stale,
+                        feed,
+                    }),
+                    track: self.track.as_ref(),
                 };
                 send(&mut self.clients, &snapshot);
             }
@@ -189,8 +265,30 @@ fn open_tunnel(serial: &str, port: u16) -> bool {
     }
 }
 
-fn now_rfc3339() -> String {
-    let now = jiff::Timestamp::now();
+unsafe extern "C" {
+    /// POSIX; the libc crate leaves it out. Rereads TZ, so a change of zone shows.
+    fn tzset();
+}
+
+/// The furthest a zone may lie from UTC, in seconds: 18 hours, as the contract allows.
+const MAX_UTC_OFFSET: libc::c_long = 18 * 3600;
+
+/// The local time zone's offset from UTC at `at`, as the C library reads TZ or /etc/localtime.
+fn utc_offset_seconds(at: jiff::Timestamp) -> Option<libc::c_long> {
+    let seconds: libc::time_t = at.as_second();
+    // SAFETY: tzset only rereads the zone; localtime_r writes into the tm it is given.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        tzset();
+        if libc::localtime_r(&seconds, &mut tm).is_null() {
+            return None;
+        }
+    }
+    // java.time, which the app reads it with, holds no zone beyond 18 hours.
+    Some(tm.tm_gmtoff).filter(|offset| offset.abs() <= MAX_UTC_OFFSET)
+}
+
+fn rfc3339(now: jiff::Timestamp) -> String {
     let millis = now.as_millisecond();
     jiff::Timestamp::from_millisecond(millis)
         .unwrap_or(now)

@@ -1,0 +1,194 @@
+//! The bar feed: the Host runs `factory bar --json` and relays its document in each Snapshot.
+
+mod support;
+
+use std::time::Duration;
+
+use serde_json::Value;
+
+use support::*;
+
+/// `bar-feed.json` as it must reach the app: the same document, the same key order and the
+/// same numbers as written, with only the whitespace between tokens gone.
+const RELAYED: &str = concat!(
+    r#"{"version":1,"generated":"2026-12-06T18:04:19.894Z","glance":["#,
+    r#"{"id":"claude","label":"󰚩","text":"32%","tone":"ok","tooltip":"Claude: 5h 3%, weekly 32%"},"#,
+    r#"{"id":"lab","label":"󰄜","text":"3/3 󰦉 0 󰆼 4","tone":"busy"}],"#,
+    r#""sections":[{"id":"claude","title":"Claude","rows":["#,
+    r#"{"kind":"meter","label":"5h","value":0.030,"text":"3%","tone":"ok","until":"2026-12-06T22:40:00.000Z"},"#,
+    r#"{"kind":"sparkline","label":"a row kind from the future","points":[1e2,-0.5]}],"#,
+    r#""note":"tab\there, \"quoted\", \u00e9"}],"#,
+    r#""from_a_later_factory":{"nested":[true,false,null]}}"#,
+);
+
+/// Long enough for the feed's second run, 30 s after the first, to end on a busy PC.
+const SECOND_RUN: Duration = Duration::from_secs(60);
+
+fn fixture() -> Value {
+    serde_json::from_str(RELAYED).unwrap()
+}
+
+fn stale(snapshot: &Value) -> bool {
+    snapshot["bar_feed"]["stale"] == true
+}
+
+#[test]
+fn relays_the_bar_feed_unchanged_inside_each_snapshot() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+    let (_, line) = app.next_snapshot_line();
+
+    assert_eq!(snapshot["bar_feed"]["stale"], false);
+    assert_eq!(snapshot["bar_feed"]["feed"], fixture());
+    assert!(
+        line.contains(&format!(r#""feed":{RELAYED}"#)),
+        "the feed was not relayed as written: {line}"
+    );
+    assert_eq!(rig.factory_runs()[0].1, "bar --json");
+}
+
+#[test]
+fn runs_no_factory_while_the_tablet_is_absent() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    let _host = rig.start();
+
+    std::thread::sleep(Duration::from_millis(2500));
+
+    assert_eq!(rig.factory_runs(), vec![]);
+}
+
+#[test]
+fn sends_no_feed_before_a_run_has_succeeded() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    rig.set_factory_mode("fail");
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+    rig.wait_factory_runs(1, Duration::from_secs(10));
+
+    for _ in 0..3 {
+        let snapshot = app.next_snapshot();
+        assert!(snapshot.get("bar_feed").is_none(), "{snapshot}");
+    }
+}
+
+#[test]
+fn does_not_run_factory_again_when_the_tablet_returns_within_30_seconds() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+    app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+
+    rig.tablet_absent();
+    app.drain(Duration::from_millis(300));
+    rig.tablet_present();
+    let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+    std::thread::sleep(Duration::from_secs(5));
+
+    assert_eq!(snapshot["bar_feed"]["feed"], fixture());
+    assert_eq!(rig.factory_runs().len(), 1, "{:?}", rig.factory_runs());
+}
+
+/// Runs the feed once, breaks the factory with `mode`, and returns the first stale Snapshot
+/// with the rig and the Host, which still runs.
+fn stale_after(mode: &str, config: &str) -> (Rig, Host, Value) {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    rig.write_config(&format!("{}{config}", rig.base_config()));
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+    app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+
+    rig.set_factory_mode(mode);
+    let snapshot = app.snapshot_where(SECOND_RUN, stale);
+    (rig, host, snapshot)
+}
+
+#[test]
+fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_fails() {
+    let (rig, _host, snapshot) = stale_after("fail", "");
+
+    assert_eq!(snapshot["bar_feed"]["feed"], fixture());
+    let runs = rig.factory_runs();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(
+        runs[1].0 - runs[0].0 >= 30.0,
+        "factory ran twice within 30 s: {runs:?}"
+    );
+}
+
+#[test]
+fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_prints_no_json() {
+    let (_rig, _host, snapshot) = stale_after("garbage", "");
+
+    assert_eq!(snapshot["bar_feed"]["feed"], fixture());
+}
+
+#[test]
+fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_times_out() {
+    let (rig, _host, snapshot) = stale_after("hang", "feed_timeout_seconds = 2\n");
+
+    assert_eq!(snapshot["bar_feed"]["feed"], fixture());
+    assert_no_run_left(&rig);
+}
+
+#[test]
+fn times_out_a_run_that_leaves_its_output_open_after_it_exits() {
+    let (rig, _host, snapshot) = stale_after("linger", "feed_timeout_seconds = 2\n");
+
+    assert_eq!(snapshot["bar_feed"]["feed"], fixture());
+    assert_no_run_left(&rig);
+}
+
+/// No `sleep 1000` the fake factory started outlives a timeout.
+fn assert_no_run_left(rig: &Rig) {
+    let marker = format!("FAKE_FACTORY_DIR={}", rig.factory_dir().display());
+    let left: Vec<String> = std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter(|p| {
+            let environ = std::fs::read(p.path().join("environ")).unwrap_or_default();
+            String::from_utf8_lossy(&environ)
+                .split('\0')
+                .any(|v| v == marker)
+        })
+        .filter_map(|p| std::fs::read_to_string(p.path().join("cmdline")).ok())
+        .filter(|cmdline| cmdline == "sleep\x001000\x00")
+        .collect();
+    assert!(left.is_empty(), "the timed-out run still runs: {left:?}");
+}
+
+#[test]
+fn relays_a_number_no_double_holds_as_written() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    let feed = r#"{"version":1,"glance":[],"sections":[],"future":1e400,"exact":0.10000000000000000000001}"#;
+    std::fs::write(rig.factory_dir().join("feed.json"), feed).unwrap();
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    // Read as text: the test's own JSON reader cannot hold 1e400 either.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let line = loop {
+        let line = app.next_line(Duration::from_secs(5)).expect("no Snapshot");
+        if line.contains("bar_feed") || std::time::Instant::now() > deadline {
+            break line;
+        }
+    };
+
+    assert!(
+        line.contains(&format!(r#""bar_feed":{{"stale":false,"feed":{feed}}}"#)),
+        "{line}"
+    );
+}

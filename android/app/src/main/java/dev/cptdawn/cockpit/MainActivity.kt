@@ -1,6 +1,9 @@
 package dev.cptdawn.cockpit
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -19,7 +22,27 @@ import androidx.compose.runtime.setValue
 class MainActivity : ComponentActivity() {
     private var screen by mutableStateOf<Screen>(Screen.LinkLost)
 
-    private val link = Link { event -> runOnUiThread { screen = screen.after(event) } }
+    /** The Host's time: the tablet's own clock may never have been set, so it is never read. */
+    private val clock = HostClock()
+
+    private val link = Link { event ->
+        val heardAt = SystemClock.elapsedRealtime()
+        runOnUiThread {
+            screen = screen.after(event)
+            (screen as? Screen.Readings)?.let { clock.heard(it.generatedAt, heardAt) }
+        }
+    }
+
+    private val ticker = Handler(Looper.getMainLooper())
+
+    /** Moves the clock and the countdowns on each second of the Host's time, between Snapshots too. */
+    private val tick = object : Runnable {
+        override fun run() {
+            val now = clock.now(SystemClock.elapsedRealtime())
+            now?.let { screen = screen.at(it) }
+            ticker.postDelayed(this, 1_000 - (now?.toEpochMilli()?.mod(1_000L) ?: 0L))
+        }
+    }
 
     private val kiosk by lazy { Kiosk(AndroidTablet(this)) }
 
@@ -36,6 +59,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         link.start()
+        ticker.post(tick)
     }
 
     override fun onResume() {
@@ -50,6 +74,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         link.stop()
+        ticker.removeCallbacks(tick)
         screen = Screen.LinkLost
         super.onStop()
     }
