@@ -44,6 +44,20 @@ fn sends_the_pcs_utc_offset_for_the_clock() {
 }
 
 #[test]
+fn sends_no_utc_offset_beyond_18_hours() {
+    let rig = Rig::new();
+    let mut command = rig.command();
+    // 19 hours east of UTC: POSIX allows it, the contract does not.
+    command.env("TZ", "XXX-19");
+    let host = rig.spawn(command);
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    let snapshot = app.next_snapshot();
+    assert!(snapshot.get("utc_offset_seconds").is_none(), "{snapshot}");
+}
+
+#[test]
 fn sends_nothing_and_opens_no_tunnel_while_the_tablet_is_absent() {
     let rig = Rig::new();
     let host = rig.start();

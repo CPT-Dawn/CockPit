@@ -19,17 +19,29 @@ struct Player {
     title: &'static str,
     artists: Vec<&'static str>,
     album: Option<&'static str>,
+    /// Answers every question late, as a hung player does.
+    slow: bool,
+}
+
+impl Player {
+    fn answer(&self) {
+        if self.slow {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    }
 }
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
 impl Player {
     #[zbus(property)]
     fn playback_status(&self) -> String {
+        self.answer();
         self.status.to_string()
     }
 
     #[zbus(property)]
     fn metadata(&self) -> HashMap<String, Variant<'static>> {
+        self.answer();
         let mut metadata = HashMap::new();
         metadata.insert("xesam:title".to_string(), Variant::from(self.title));
         metadata.insert(
@@ -81,6 +93,7 @@ fn song_a() -> Player {
         title: "Song A",
         artists: vec!["Artist One", "Artist Two"],
         album: Some("Album A"),
+        slow: false,
     }
 }
 
@@ -130,6 +143,37 @@ fn a_track_change_reaches_the_next_snapshot() {
     let mut app = host.connect();
     rig.tablet_present();
     app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
+
+    change(&music, |p| p.title = "Song B");
+    std::thread::sleep(Duration::from_millis(300));
+    app.drain(Duration::from_millis(50));
+
+    assert_eq!(title(&app.next_snapshot()), Some("Song B"));
+}
+
+#[test]
+fn a_slow_player_does_not_hold_back_another_players_change() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(&bus, "fake", song_a());
+    let hung = player(
+        &bus,
+        "hung",
+        Player {
+            status: "Paused",
+            title: "Hung Song",
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.connect();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
+    hung.object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .slow = true;
 
     change(&music, |p| p.title = "Song B");
     std::thread::sleep(Duration::from_millis(300));

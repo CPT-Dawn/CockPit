@@ -52,7 +52,11 @@ struct BarFeed<'a> {
 enum Event {
     Tablet(bool),
     Client(TcpStream),
-    Feed(Result<Box<RawValue>, String>),
+    /// A bar feed run that started at `started` has ended.
+    Feed {
+        started: Instant,
+        result: Result<Box<RawValue>, String>,
+    },
     Track(Option<Track>),
 }
 
@@ -131,7 +135,7 @@ struct Feed {
     last: Option<Box<RawValue>>,
     stale: bool,
     running: bool,
-    /// When the next run may start; None before the first.
+    /// When the next run may start: 30 s after the last one started; None before the first.
     next: Option<Instant>,
 }
 
@@ -170,18 +174,20 @@ impl Host {
                     tunnel: false,
                 });
             }
-            Event::Feed(Ok(feed)) => {
-                self.feed = Feed {
-                    last: Some(feed),
-                    stale: false,
-                    running: false,
-                    next: self.feed.next,
-                };
-            }
-            Event::Feed(Err(e)) => {
+            Event::Feed { started, result } => {
                 self.feed.running = false;
-                self.feed.stale = self.feed.last.is_some();
-                eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
+                // Counted from when the run really started, however late its thread got to it.
+                self.feed.next = Some(started + feed::INTERVAL);
+                match result {
+                    Ok(feed) => {
+                        self.feed.last = Some(feed);
+                        self.feed.stale = false;
+                    }
+                    Err(e) => {
+                        self.feed.stale = self.feed.last.is_some();
+                        eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
+                    }
+                }
             }
             Event::Track(track) => self.track = track,
             Event::Tablet(false) => {
@@ -212,10 +218,10 @@ impl Host {
         let now = Instant::now();
         if !self.feed.running && self.feed.next.is_none_or(|next| now >= next) {
             self.feed.running = true;
-            self.feed.next = Some(now + feed::INTERVAL);
             let (events, timeout) = (self.events.clone(), self.feed_timeout);
             thread::spawn(move || {
-                let _ = events.send(Event::Feed(feed::run(timeout)));
+                let (started, result) = feed::run(timeout);
+                let _ = events.send(Event::Feed { started, result });
             });
         }
         match live.meter.as_mut() {
@@ -264,6 +270,9 @@ unsafe extern "C" {
     fn tzset();
 }
 
+/// The furthest a zone may lie from UTC, in seconds: 18 hours, as the contract allows.
+const MAX_UTC_OFFSET: libc::c_long = 18 * 3600;
+
 /// The local time zone's offset from UTC at `at`, as the C library reads TZ or /etc/localtime.
 fn utc_offset_seconds(at: jiff::Timestamp) -> Option<libc::c_long> {
     let seconds: libc::time_t = at.as_second();
@@ -275,7 +284,8 @@ fn utc_offset_seconds(at: jiff::Timestamp) -> Option<libc::c_long> {
             return None;
         }
     }
-    Some(tm.tm_gmtoff)
+    // java.time, which the app reads it with, holds no zone beyond 18 hours.
+    Some(tm.tm_gmtoff).filter(|offset| offset.abs() <= MAX_UTC_OFFSET)
 }
 
 fn rfc3339(now: jiff::Timestamp) -> String {

@@ -158,10 +158,10 @@
       }
     },
     "utc_offset_seconds": {
-      "description": "The PC's local time zone at generated_at, in seconds east of UTC, so the clock and date read as the PC's. Absent when the Host cannot tell; the app then uses the tablet's zone.",
+      "description": "The PC's local time zone at generated_at, in seconds east of UTC, so the clock and date read as the PC's. At most 18 hours either way, as java.time holds them; absent when the Host cannot tell or the zone lies further out, and the app then uses the tablet's zone.",
       "type": "integer",
-      "minimum": -86400,
-      "maximum": 86400
+      "minimum": -64800,
+      "maximum": 64800
     },
     "track": {
       "description": "What a media player on the PC plays, from MPRIS: a playing player first, else a paused one. Absent when no player has a track or none is playing or paused.",

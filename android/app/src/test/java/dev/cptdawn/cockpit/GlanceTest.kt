@@ -22,6 +22,14 @@ class GlanceTest {
     }
 
     @Test
+    fun theFurthestZoneTheContractAllowsReads() {
+        val line = """{"version": 1, "generated_at": "2026-12-06T18:00:00Z", "system": {}, "utc_offset_seconds": -64800}"""
+        val screen = Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings
+
+        assertEquals("00:00:00", clockText(screen, fallback = ZoneOffset.UTC))
+    }
+
+    @Test
     fun withoutThePcsZoneTheClockReadsInTheTabletsZone() {
         val screen = readings("v1/first-sample.json").at(Instant.parse("2026-12-06T23:59:30Z")) as Screen.Readings
 

@@ -139,8 +139,21 @@ fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_times_out() {
     let (rig, _host, snapshot) = stale_after("hang", "feed_timeout_seconds = 2\n");
 
     assert_eq!(snapshot["bar_feed"]["feed"], fixture());
+    assert_no_run_left(&rig);
+}
+
+#[test]
+fn times_out_a_run_that_leaves_its_output_open_after_it_exits() {
+    let (rig, _host, snapshot) = stale_after("linger", "feed_timeout_seconds = 2\n");
+
+    assert_eq!(snapshot["bar_feed"]["feed"], fixture());
+    assert_no_run_left(&rig);
+}
+
+/// No `sleep 1000` the fake factory started outlives a timeout.
+fn assert_no_run_left(rig: &Rig) {
     let marker = format!("FAKE_FACTORY_DIR={}", rig.factory_dir().display());
-    let hung: Vec<String> = std::fs::read_dir("/proc")
+    let left: Vec<String> = std::fs::read_dir("/proc")
         .unwrap()
         .flatten()
         .filter(|p| {
@@ -152,8 +165,30 @@ fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_times_out() {
         .filter_map(|p| std::fs::read_to_string(p.path().join("cmdline")).ok())
         .filter(|cmdline| cmdline == "sleep\x001000\x00")
         .collect();
+    assert!(left.is_empty(), "the timed-out run still runs: {left:?}");
+}
+
+#[test]
+fn relays_a_number_no_double_holds_as_written() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    let feed = r#"{"version":1,"glance":[],"sections":[],"future":1e400,"exact":0.10000000000000000000001}"#;
+    std::fs::write(rig.factory_dir().join("feed.json"), feed).unwrap();
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    // Read as text: the test's own JSON reader cannot hold 1e400 either.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let line = loop {
+        let line = app.next_line(Duration::from_secs(5)).expect("no Snapshot");
+        if line.contains("bar_feed") || std::time::Instant::now() > deadline {
+            break line;
+        }
+    };
+
     assert!(
-        hung.is_empty(),
-        "the timed-out factory still runs: {hung:?}"
+        line.contains(&format!(r#""bar_feed":{{"stale":false,"feed":{feed}}}"#)),
+        "{line}"
     );
 }
