@@ -56,6 +56,20 @@ impl Player {
     }
 }
 
+/// A plain connection to the test bus.
+trait SessionAt {
+    fn session_at(bus: &Bus) -> Connection;
+}
+
+impl SessionAt for Connection {
+    fn session_at(bus: &Bus) -> Connection {
+        zbus::blocking::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+}
+
 fn player(bus: &Bus, name: &str, player: Player) -> Connection {
     zbus::blocking::connection::Builder::address(bus.address.as_str())
         .unwrap()
@@ -175,11 +189,70 @@ fn a_slow_player_does_not_hold_back_another_players_change() {
         .get_mut()
         .slow = true;
 
+    // A player that says its track changed without saying to what must be asked, slowly.
+    hung.emit_signal(
+        None::<()>,
+        PLAYER_PATH,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        &(
+            "org.mpris.MediaPlayer2.Player",
+            HashMap::<String, Variant>::new(),
+            vec!["Metadata"],
+        ),
+    )
+    .unwrap();
     change(&music, |p| p.title = "Song B");
+    assert_next_title(&mut app, "Song B");
+
+    // So must a player that appears.
+    let _late = player(
+        &bus,
+        "late",
+        Player {
+            status: "Paused",
+            slow: true,
+            ..song_a()
+        },
+    );
+    change(&music, |p| p.title = "Song C");
+    assert_next_title(&mut app, "Song C");
+}
+
+/// Asserts that the Snapshot after a change, given a moment to arrive, shows `expected`.
+fn assert_next_title(app: &mut Client, expected: &str) {
+    std::thread::sleep(Duration::from_millis(300));
+    app.drain(Duration::from_millis(50));
+    assert_eq!(title(&app.next_snapshot()), Some(expected));
+}
+
+#[test]
+fn takes_word_of_a_player_quitting_only_from_the_bus() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(&bus, "fake", song_a());
+    let host = rig.start_on(&bus);
+    let mut app = host.connect();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
+
+    let impostor = Connection::session_at(&bus);
+    let owner = music.unique_name().unwrap().to_string();
+    impostor
+        .emit_signal(
+            None::<()>,
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+            &("org.mpris.MediaPlayer2.fake", owner.as_str(), ""),
+        )
+        .unwrap();
     std::thread::sleep(Duration::from_millis(300));
     app.drain(Duration::from_millis(50));
 
-    assert_eq!(title(&app.next_snapshot()), Some("Song B"));
+    for _ in 0..2 {
+        assert_eq!(title(&app.next_snapshot()), Some("Song A"));
+    }
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! so it polls nothing: a player that appears, quits or changes its track or status wakes it.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::Duration;
 
@@ -41,13 +42,30 @@ pub fn watch(report: impl Fn(Option<Track>) -> bool + Send + 'static) {
     });
 }
 
-/// One player as its signals left it.
+/// One player as its signals and answers left it.
 struct Player {
     /// Its MPRIS bus name, which orders the players.
     name: String,
     status: Option<String>,
     metadata: HashMap<String, OwnedValue>,
+    /// Counts the changes the player has signalled, so an answer older than one is dropped.
+    changes: u64,
 }
+
+/// What reaches the watcher: a signal, or a player's answer to being asked.
+enum Heard {
+    Signal(zbus::Result<Message>),
+    Answer {
+        owner: String,
+        /// The player's `changes` when it was asked.
+        asked_at: u64,
+        status: Option<String>,
+        metadata: HashMap<String, OwnedValue>,
+    },
+}
+
+/// The bus itself, the only sender whose word on names counts.
+const BUS: &str = "org.freedesktop.DBus";
 
 fn follow(report: &dyn Fn(Option<Track>) -> bool) -> zbus::Result<()> {
     let bus = zbus::blocking::connection::Builder::session()?
@@ -56,7 +74,8 @@ fn follow(report: &dyn Fn(Option<Track>) -> bool) -> zbus::Result<()> {
     let dbus = DBusProxy::new(&bus)?;
     let owners = MatchRule::builder()
         .msg_type(Type::Signal)
-        .interface("org.freedesktop.DBus")?
+        .sender(BUS)?
+        .interface(BUS)?
         .member("NameOwnerChanged")?
         .arg0ns("org.mpris.MediaPlayer2")?
         .build();
@@ -71,27 +90,30 @@ fn follow(report: &dyn Fn(Option<Track>) -> bool) -> zbus::Result<()> {
     // Listening before the first look, so no change falls between the two.
     dbus.add_match_rule(owners)?;
     dbus.add_match_rule(changes)?;
+    let (inbox, heard) = mpsc::channel();
+    let watcher = Watcher { bus, inbox };
+    let forward = watcher.inbox.clone();
+    thread::spawn(move || {
+        for message in signals {
+            if forward.send(Heard::Signal(message)).is_err() {
+                return;
+            }
+        }
+    });
     // Players by their unique bus name, which their signals come from.
     let mut players: BTreeMap<String, Player> = BTreeMap::new();
     for name in dbus.list_names()? {
-        let name = name.to_string();
-        if !name.starts_with(PLAYER_PREFIX) {
-            continue;
-        }
-        if let Ok(owner) = dbus.get_name_owner(name.as_str().try_into()?) {
-            players.insert(owner.to_string(), ask(&bus, &owner, name));
+        if name.starts_with(PLAYER_PREFIX)
+            && let Ok(owner) = dbus.get_name_owner(name.as_ref())
+        {
+            watcher.appeared(&mut players, owner.to_string(), name.to_string());
         }
     }
-    let mut shown = playing(&players);
-    if !report(shown.clone()) {
-        return Ok(());
-    }
-    for message in signals {
-        let message = message?;
-        if message.message_type() != Type::Signal {
+    let mut shown = None;
+    for heard in heard {
+        if !watcher.take(&mut players, heard)? {
             continue;
         }
-        heard(&bus, &mut players, &message);
         let now = playing(&players);
         if now != shown {
             shown = now;
@@ -103,73 +125,116 @@ fn follow(report: &dyn Fn(Option<Track>) -> bool) -> zbus::Result<()> {
     Err(zbus::Error::Failure("the session bus closed".into()))
 }
 
-/// Takes in one signal. A change carries its new values, so only a player that comes or
-/// declines to send them is asked, and no other player's answer holds a change back.
-fn heard(bus: &Connection, players: &mut BTreeMap<String, Player>, message: &Message) {
-    let header = message.header();
-    match header.member().map(|m| m.as_str()) {
-        Some("NameOwnerChanged") => {
-            let Ok((name, old, new)) = message.body().deserialize::<(String, String, String)>()
-            else {
-                return;
-            };
-            if !name.starts_with(PLAYER_PREFIX) {
-                return;
-            }
-            players.remove(&old);
-            if !new.is_empty() {
-                let player = ask(bus, &new, name);
-                players.insert(new, player);
-            }
-        }
-        Some("PropertiesChanged") => {
-            let Some(player) = header
-                .sender()
-                .and_then(|sender| players.get_mut(sender.as_str()))
-            else {
-                return;
-            };
-            let Ok((_, mut changed, invalidated)) =
-                message
-                    .body()
-                    .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
-            else {
-                return;
-            };
-            if let Some(status) = changed.remove("PlaybackStatus") {
-                player.status = String::try_from(status).ok();
-            }
-            if let Some(metadata) = changed.remove("Metadata") {
-                player.metadata = HashMap::try_from(metadata).unwrap_or_default();
-            }
-            if !invalidated.is_empty() {
-                let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
-                let name = player.name.clone();
-                *player = ask(bus, &sender, name);
-            }
-        }
-        _ => {}
-    }
+struct Watcher {
+    bus: Connection,
+    inbox: Sender<Heard>,
 }
 
-/// Asks the player at `owner` for its status and track.
-fn ask(bus: &Connection, owner: &str, name: String) -> Player {
-    let proxy: Option<Proxy> = zbus::blocking::proxy::Builder::new(bus)
-        .destination(owner.to_string())
-        .and_then(|b| b.path(PLAYER_PATH))
-        .and_then(|b| b.interface(PLAYER_IFACE))
-        .map(|b| b.cache_properties(CacheProperties::No))
-        .and_then(|b| b.build())
-        .ok();
-    Player {
-        name,
-        status: proxy
-            .as_ref()
-            .and_then(|p| p.get_property("PlaybackStatus").ok()),
-        metadata: proxy
-            .as_ref()
-            .and_then(|p| p.get_property("Metadata").ok())
-            .unwrap_or_default(),
+impl Watcher {
+    /// Takes in one signal or answer; true when it may have changed the track. Nothing here
+    /// waits on a player: they are asked on threads of their own, so a slow one holds back
+    /// no other player's change.
+    fn take(&self, players: &mut BTreeMap<String, Player>, heard: Heard) -> zbus::Result<bool> {
+        let message = match heard {
+            Heard::Answer {
+                owner,
+                asked_at,
+                status,
+                metadata,
+            } => {
+                let Some(player) = players.get_mut(&owner).filter(|p| p.changes == asked_at) else {
+                    return Ok(false);
+                };
+                (player.status, player.metadata) = (status, metadata);
+                return Ok(true);
+            }
+            Heard::Signal(message) => message?,
+        };
+        let header = message.header();
+        let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
+        match header.member().map(|m| m.as_str()) {
+            // Only the bus says who owns a name; anyone could send this signal.
+            Some("NameOwnerChanged") if sender == BUS => {
+                let Ok((name, old, new)) = message.body().deserialize::<(String, String, String)>()
+                else {
+                    return Ok(false);
+                };
+                if !name.starts_with(PLAYER_PREFIX) {
+                    return Ok(false);
+                }
+                players.remove(&old);
+                if !new.is_empty() {
+                    self.appeared(players, new, name);
+                }
+                Ok(true)
+            }
+            // A player's own changes count only from the connection that owns its name.
+            Some("PropertiesChanged") => {
+                let Some(player) = players.get_mut(&sender) else {
+                    return Ok(false);
+                };
+                let Ok((_, mut changed, invalidated)) =
+                    message
+                        .body()
+                        .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
+                else {
+                    return Ok(false);
+                };
+                player.changes += 1;
+                if let Some(status) = changed.remove("PlaybackStatus") {
+                    player.status = String::try_from(status).ok();
+                }
+                if let Some(metadata) = changed.remove("Metadata") {
+                    player.metadata = HashMap::try_from(metadata).unwrap_or_default();
+                }
+                if !invalidated.is_empty() {
+                    self.ask(sender, player.changes);
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Notes a player whose name `owner` took, and asks it what it plays.
+    fn appeared(&self, players: &mut BTreeMap<String, Player>, owner: String, name: String) {
+        players.insert(
+            owner.clone(),
+            Player {
+                name,
+                status: None,
+                metadata: HashMap::new(),
+                changes: 0,
+            },
+        );
+        self.ask(owner, 0);
+    }
+
+    /// Asks the player at `owner` for its status and track, on a thread of its own.
+    fn ask(&self, owner: String, asked_at: u64) {
+        let (bus, inbox) = (self.bus.clone(), self.inbox.clone());
+        thread::spawn(move || {
+            let proxy: Option<Proxy> = zbus::blocking::proxy::Builder::new(&bus)
+                .destination(owner.clone())
+                .and_then(|b| b.path(PLAYER_PATH))
+                .and_then(|b| b.interface(PLAYER_IFACE))
+                .map(|b| b.cache_properties(CacheProperties::No))
+                .and_then(|b| b.build())
+                .ok();
+            let status = proxy
+                .as_ref()
+                .and_then(|p| p.get_property("PlaybackStatus").ok());
+            let metadata = proxy
+                .as_ref()
+                .and_then(|p| p.get_property("Metadata").ok())
+                .unwrap_or_default();
+            let _ = inbox.send(Heard::Answer {
+                owner,
+                asked_at,
+                status,
+                metadata,
+            });
+        });
     }
 }
 
