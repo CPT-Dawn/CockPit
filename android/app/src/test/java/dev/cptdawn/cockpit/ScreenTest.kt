@@ -69,7 +69,9 @@ class ScreenTest {
             val screen = Screen.LinkLost.after(LinkEvent.Line(file.readText()))
             assertTrue("${file.name} led to $screen", screen is Screen.UpdateApp)
         }
-        assertEquals(Screen.UpdateApp(2), Screen.LinkLost.after(LinkEvent.Line(example("future/unknown-version.json"))))
+        assertEquals(Screen.UpdateApp("2"), Screen.LinkLost.after(LinkEvent.Line(example("future/unknown-version.json"))))
+        assertEquals(Screen.UpdateApp("9223372036854775808"), Screen.LinkLost.after(LinkEvent.Line(example("future/huge-version.json"))))
+        assertEquals(Screen.UpdateApp("1.5"), Screen.LinkLost.after(LinkEvent.Line(example("future/fractional-version.json"))))
     }
 
     @Test
@@ -92,6 +94,13 @@ class ScreenTest {
         for (line in listOf("", "not json", "[1, 2]", "{}", """{"version": "1"}""", """{"version": 1, "generated_at": "yesterday", "system": {}}""", """{"version": 1, "generated_at": "2026-12-06T18:00:00Z"}""")) {
             assertEquals("after ${line.ifEmpty { "an empty line" }}", shown, shown.after(LinkEvent.Line(line)))
         }
+    }
+
+    @Test
+    fun versionOneWrittenAsADecimalIsStillVersionOne() {
+        val line = example("v1/full.json").replace("\"version\": 1,", "\"version\": 1.0,")
+
+        assertTrue("led to ${Screen.LinkLost.after(LinkEvent.Line(line))}", Screen.LinkLost.after(LinkEvent.Line(line)) is Screen.Readings)
     }
 
     @Test

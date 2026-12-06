@@ -150,6 +150,22 @@ impl Rig {
     }
 
     /// Waits until the Host has asked adb to reverse the tablet's port `count` times.
+    /// The pid of the fake `adb track-devices` the Host started, once it has started one.
+    pub fn tracker_pid(&self) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = fs::read_to_string(self.adb_dir().join("track-pid")).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse() {
+                return pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the Host never ran adb track-devices"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub fn wait_reverse_calls(&self, count: usize) -> Vec<String> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -189,6 +205,14 @@ impl Host {
                 Err(_) => panic!("Host never logged {needle:?}; it logged {:?}", self.seen),
             }
         }
+    }
+
+    /// Everything the Host has logged so far.
+    pub fn logged(&mut self) -> &[String] {
+        while let Ok(line) = self.log.try_recv() {
+            self.seen.push(line);
+        }
+        &self.seen
     }
 
     pub fn connect(&self) -> Client {
@@ -234,19 +258,14 @@ impl Client {
         let line = self
             .next_line(Duration::from_secs(5))
             .expect("no Snapshot within 5 s");
-        assert!(
-            line.ends_with('\n'),
-            "a Snapshot line must end with a newline"
-        );
-        let snapshot: Value =
-            serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
-        assert_valid(&snapshot);
-        snapshot
+        check_snapshot(&line)
     }
 
-    /// Reads and drops whatever arrives within `within`.
+    /// Reads whatever arrives within `within`, checking each line against the v1 schema.
     pub fn drain(&mut self, within: Duration) {
-        while self.next_line(within).is_some() {}
+        while let Some(line) = self.next_line(within) {
+            check_snapshot(&line);
+        }
     }
 
     /// Asserts that the Host sends nothing for `quiet`.
@@ -255,6 +274,18 @@ impl Client {
             panic!("the Host sent a Snapshot while the tablet was absent: {line}");
         }
     }
+}
+
+/// Parses one line from the Host and checks it against the v1 schema.
+pub fn check_snapshot(line: &str) -> Value {
+    assert!(
+        line.ends_with('\n'),
+        "a Snapshot line must end with a newline"
+    );
+    let snapshot: Value =
+        serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+    assert_valid(&snapshot);
+    snapshot
 }
 
 pub fn contract_dir() -> PathBuf {

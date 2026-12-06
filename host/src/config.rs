@@ -32,8 +32,14 @@ impl Config {
     pub fn load(path: &Path) -> Result<Config, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let config: Config =
-            toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Not the error's own Display: it quotes the offending line, which may hold the serial.
+        let config: Config = toml::from_str(&text).map_err(|e| {
+            let line = e
+                .span()
+                .map(|span| format!(" on line {}", text[..span.start].matches('\n').count() + 1))
+                .unwrap_or_default();
+            format!("{}{line}: {}", path.display(), e.message())
+        })?;
         if config.serial.trim().is_empty() {
             return Err(format!("{}: serial is empty", path.display()));
         }

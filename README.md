@@ -13,7 +13,18 @@ A desk display on a spare Android tablet: a Rust **Host** on the PC pushes **Sna
 
 1. Copy `packaging/host.example.toml` to `~/.config/cockpit/host.toml` and set the tablet's serial. The serial stays there, out of the repo.
 2. `bun run host:install` builds the Host and starts it as the `cockpit-host` user service.
-3. `bun run deploy` builds the release APK and installs it on the tablet by that serial. The first run makes the signing key in `~/.local/share/cockpit/` (mode 600); keep it, since the tablet accepts updates only with the same key.
+3. `bun run deploy` builds the release APK, signs it, and installs it on the tablet by that serial. The release key lives in 1Password (item `cockpit-signing-release` in the Dev vault, fields `keystore_base64` and `password`); `dots secrets pull` writes it to `.signing.local.json`, gitignored at mode 600, from the template in `.op/pull/`. The tablet accepts updates only with the same key, so it is made once and kept.
+
+### Making the release key (owner, once)
+
+```sh
+keytool -genkeypair -keystore "$XDG_RUNTIME_DIR/cockpit.p12" -storetype PKCS12 -alias cockpit \
+  -keyalg RSA -keysize 4096 -validity 36500 -dname CN=CockPit
+base64 -w0 "$XDG_RUNTIME_DIR/cockpit.p12"   # paste into the item's keystore_base64 field
+rm "$XDG_RUNTIME_DIR/cockpit.p12"
+```
+
+Store the keystore password in the item's `password` field, then run `dots secrets pull`.
 
 ## Check it
 

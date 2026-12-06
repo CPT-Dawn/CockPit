@@ -227,3 +227,96 @@ fn falls_back_to_the_home_config_dir_without_xdg_config_home() {
 
     app.next_snapshot();
 }
+
+#[test]
+fn never_names_the_tablet_in_its_log() {
+    let rig = Rig::new();
+    let mut host = rig.start();
+    std::fs::write(rig.adb_dir().join("reverse-fails"), "").unwrap();
+    rig.tablet_present();
+    rig.wait_reverse_calls(2);
+    rig.tablet_absent();
+    host.wait_log("tablet gone");
+
+    let logged = host.logged().to_vec();
+
+    assert!(
+        logged.iter().any(|l| l.contains("adb reverse")),
+        "the failure was not logged: {logged:?}"
+    );
+    assert!(
+        logged.iter().all(|l| !l.contains(SERIAL)),
+        "the log names the tablet: {logged:?}"
+    );
+}
+
+#[test]
+fn a_config_error_does_not_echo_the_serial() {
+    let rig = Rig::new();
+    rig.write_config(&format!("serial = \"{SERIAL}\" port = 1\n"));
+
+    let output = rig.command().output().unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("host.toml"),
+        "stderr should name the file: {stderr}"
+    );
+    assert!(
+        !stderr.contains(SERIAL),
+        "stderr names the tablet: {stderr}"
+    );
+}
+
+#[test]
+fn its_device_tracker_ends_with_it() {
+    let rig = Rig::new();
+    let mut host = rig.start();
+    let tracker = rig.tracker_pid();
+
+    host.child.kill().unwrap();
+    host.child.wait().unwrap();
+
+    let gone = (0..60).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        !std::path::Path::new(&format!("/proc/{tracker}")).exists()
+    });
+    assert!(gone, "adb track-devices (pid {tracker}) outlived the Host");
+}
+
+#[test]
+fn sends_nothing_when_the_tablet_leaves_during_a_tunnel_retry() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.connect();
+    std::fs::write(rig.adb_dir().join("reverse-fails"), "").unwrap();
+    std::fs::write(rig.adb_dir().join("reverse-delay"), "1.5").unwrap();
+    rig.tablet_present();
+    rig.wait_reverse_calls(2);
+
+    rig.tablet_absent();
+
+    app.assert_silent(Duration::from_secs(3));
+}
+
+#[test]
+fn measures_nothing_when_the_tablet_leaves_while_the_tunnel_opens() {
+    let rig = Rig::new();
+    let mut host = rig.start();
+    let mut app = host.connect();
+    std::fs::write(rig.adb_dir().join("reverse-delay"), "1.5").unwrap();
+    rig.tablet_present();
+    rig.wait_reverse_calls(1);
+
+    std::fs::remove_file(rig.root().join("proc/stat")).unwrap();
+    std::fs::remove_file(rig.root().join("proc/meminfo")).unwrap();
+    rig.tablet_absent();
+
+    app.assert_silent(Duration::from_secs(3));
+    let logged = host.logged().to_vec();
+    assert!(
+        logged.iter().all(|l| !l.contains("cannot read")),
+        "the Host measured while the tablet was gone: {logged:?}"
+    );
+}

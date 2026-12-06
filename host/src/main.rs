@@ -9,7 +9,7 @@ use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -72,49 +72,101 @@ fn run() -> Result<(), String> {
     adb::track(config.serial.clone(), tablet);
     drop(events);
 
-    let mut clients: Vec<TcpStream> = Vec::new();
-    // Some while the tablet is present: the meter, the next tick, and whether the tunnel is up.
-    let mut live: Option<(Meter, Instant, bool)> = None;
+    let mut host = Host {
+        serial: config.serial,
+        root: config.root,
+        port,
+        clients: Vec::new(),
+        live: None,
+        arrivals: 0,
+    };
     loop {
-        let event = match &live {
-            Some((_, next, _)) => {
-                inbox.recv_timeout(next.saturating_duration_since(Instant::now()))
-            }
+        let event = match &host.live {
+            Some(live) => inbox.recv_timeout(live.next.saturating_duration_since(Instant::now())),
             None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match event {
-            Ok(Event::Client(stream)) => {
+            Ok(event) => host.handle(event),
+            Err(RecvTimeoutError::Timeout) => host.tick(&inbox),
+            Err(RecvTimeoutError::Disconnected) => return Err("the adb watcher stopped".into()),
+        }
+    }
+}
+
+/// The tablet's presence, as the Host acts on it.
+struct Live {
+    /// None until the first tick after an arrival has opened the tunnel and taken a CPU sample.
+    meter: Option<Meter>,
+    next: Instant,
+    tunnel: bool,
+}
+
+struct Host {
+    serial: String,
+    root: PathBuf,
+    port: u16,
+    clients: Vec<TcpStream>,
+    /// Some while the tablet is present.
+    live: Option<Live>,
+    /// Counts arrivals, so a tick can tell that the tablet left and came back meanwhile.
+    arrivals: u64,
+}
+
+impl Host {
+    /// Takes in one event. Nothing here blocks, so presence is always current.
+    fn handle(&mut self, event: Event) {
+        match event {
+            Event::Client(stream) => {
                 let _ = stream.set_nodelay(true);
                 let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-                clients.push(stream);
+                self.clients.push(stream);
             }
-            Ok(Event::Tablet(true)) => {
+            Event::Tablet(true) => {
                 eprintln!("cockpit-host: tablet ready; opening the tunnel and measuring");
-                let tunnel = open_tunnel(&config.serial, port);
-                live = Some((Meter::start(&config.root), Instant::now() + TICK, tunnel));
+                self.arrivals += 1;
+                self.live = Some(Live {
+                    meter: None,
+                    next: Instant::now(),
+                    tunnel: false,
+                });
             }
-            Ok(Event::Tablet(false)) => {
-                if live.take().is_some() {
+            Event::Tablet(false) => {
+                if self.live.take().is_some() {
                     eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {
-                let Some((meter, next, tunnel)) = live.as_mut() else {
-                    continue;
-                };
-                if !*tunnel {
-                    *tunnel = open_tunnel(&config.serial, port);
-                }
+        }
+    }
+
+    /// The tick's work: opens the tunnel if it is not up, then measures and sends. adb can
+    /// take a while, so events that arrived meanwhile are taken in first, and nothing is
+    /// measured or sent once the tablet has gone.
+    fn tick(&mut self, inbox: &Receiver<Event>) {
+        let arrival = self.arrivals;
+        if let Some(live) = self.live.as_mut().filter(|live| !live.tunnel) {
+            live.tunnel = open_tunnel(&self.serial, self.port);
+        }
+        while let Ok(event) = inbox.try_recv() {
+            self.handle(event);
+        }
+        if self.arrivals != arrival {
+            return;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        match live.meter.as_mut() {
+            None => live.meter = Some(Meter::start(&self.root)),
+            Some(meter) => {
                 let snapshot = Snapshot {
                     version: 1,
                     generated_at: now_rfc3339(),
                     system: meter.read(),
                 };
-                send(&mut clients, &snapshot);
-                *next = (*next + TICK).max(Instant::now());
+                send(&mut self.clients, &snapshot);
             }
-            Err(RecvTimeoutError::Disconnected) => return Err("the adb watcher stopped".into()),
         }
+        live.next = (live.next + TICK).max(Instant::now());
     }
 }
 

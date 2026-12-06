@@ -1,6 +1,7 @@
 //! The tablet's presence, from `adb track-devices`, and the `adb reverse` tunnel.
 
 use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -41,12 +42,27 @@ pub fn track(serial: String, events: Sender<bool>) {
 
 /// Runs one `adb track-devices` until it ends. Returns Ok(false) once `on_list` asks to stop.
 fn track_once(serial: &str, on_list: &mut dyn FnMut(bool) -> bool) -> io::Result<bool> {
-    let mut child = Command::new("adb")
+    let mut command = Command::new("adb");
+    command
         .arg("track-devices")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    // The tracker must not outlive the Host, however the Host ends: the kernel stops it.
+    // SAFETY: the closure runs in the forked child before exec and only calls prctl and
+    // getppid, which are async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() == 1 {
+                return Err(io::Error::other("the Host ended before adb started"));
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let result = (|| loop {
         let Some(list) = read_message(&mut stdout)? else {
@@ -107,10 +123,12 @@ pub fn reverse(serial: &str, host_port: u16) -> Result<(), String> {
     if output.status.success() {
         Ok(())
     } else {
+        // adb names the device in its errors; the serial stays out of the journal.
+        let stderr = String::from_utf8_lossy(&output.stderr).replace(serial, "<tablet>");
         Err(format!(
             "adb reverse exited with {}: {}",
             output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr.trim()
         ))
     }
 }

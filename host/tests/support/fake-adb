@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fake adb for the Host's tests. It never talks to a device.
 # FAKE_ADB_DIR/devices holds the device list, one "SERIAL<TAB>STATE" line each;
-# every call is appended to FAKE_ADB_DIR/calls.
+# every call is appended to FAKE_ADB_DIR/calls. track-devices runs until it is killed,
+# like the real one, and leaves its pid in FAKE_ADB_DIR/track-pid.
 set -u
 export LC_ALL=C
 dir="${FAKE_ADB_DIR:?FAKE_ADB_DIR is not set}"
@@ -10,8 +11,9 @@ printf '%s\n' "$*" >> "$dir/calls"
 case "${1:-}" in
 track-devices)
   # Like adb's own CLI: each message is 4 hex digits of length, then the full list.
+  echo "$$" > "$dir/track-pid"
   last="__none__"
-  while kill -0 "$PPID" 2>/dev/null; do
+  while true; do
     [ -e "$dir/stop-tracking" ] && exit 1
     cur="$(cat "$dir/devices" 2>/dev/null || true)"
     if [ "$cur" != "$last" ]; then
@@ -24,7 +26,11 @@ track-devices)
   done
   ;;
 -s)
-  [ "${3:-}" = reverse ] && [ -e "$dir/reverse-fails" ] && { echo "error: fake reverse failure" >&2; exit 1; }
+  if [ "${3:-}" = reverse ]; then
+    [ -e "$dir/reverse-delay" ] && sleep "$(cat "$dir/reverse-delay")"
+    # Like adb, name the device in the error: the Host must not pass this on.
+    [ -e "$dir/reverse-fails" ] && { echo "adb: error: device '$2' not found" >&2; exit 1; }
+  fi
   exit 0
   ;;
 *)

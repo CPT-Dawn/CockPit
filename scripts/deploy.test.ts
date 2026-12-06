@@ -1,16 +1,38 @@
-// Runs the real deploy script in a throwaway copy of the repo, with a fake Gradle wrapper,
-// a fake adb on PATH and a temporary HOME. Nothing here reaches a device.
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+// Runs the real deploy script in a throwaway git repo with a fake Gradle wrapper, a fake adb
+// on PATH and a temporary HOME. The signing key stands in for what `dots secrets pull`
+// writes. Nothing here reaches a device.
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const SERIAL = "FAKE-TABLET-0001";
+const PASSWORD = "fake-store-password-0001";
+const SECRETS = ".signing.local.json";
 const fakes = join(import.meta.dir, "fakes");
+let keystoreBase64: string;
 let dir: string;
 let repo: string;
 let home: string;
 let log: string;
+
+function sh(cmd: string[], cwd: string) {
+  const result = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0) throw new Error(`${cmd.join(" ")}: ${result.stderr.toString()}`);
+}
+
+function git(cwd: string, ...args: string[]) {
+  sh(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", ...args], cwd);
+}
+
+beforeAll(() => {
+  const keyDir = mkdtempSync(join(tmpdir(), "cockpit-key-"));
+  const keystore = join(keyDir, "release.p12");
+  sh(["keytool", "-genkeypair", "-keystore", keystore, "-storetype", "PKCS12", "-alias", "cockpit", "-keyalg", "RSA",
+    "-keysize", "2048", "-validity", "1", "-dname", "CN=CockPit test", "-storepass", PASSWORD, "-keypass", PASSWORD], keyDir);
+  keystoreBase64 = readFileSync(keystore).toString("base64");
+  rmSync(keyDir, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "cockpit-deploy-"));
@@ -21,6 +43,11 @@ beforeEach(() => {
   cpSync(join(import.meta.dir, "deploy.ts"), join(repo, "scripts/deploy.ts"));
   cpSync(join(fakes, "gradlew"), join(repo, "android/gradlew"));
   cpSync(join(fakes, "adb"), join(dir, "bin/adb"));
+  writeFileSync(join(repo, ".gitignore"), `/${SECRETS}\n/android/app/build/\n`);
+  git(repo, "init", "-q");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "init");
+  writeSecrets(repo);
   writeConfig(`serial = "${SERIAL}"\nport = 47800\n`);
 });
 
@@ -31,23 +58,25 @@ function writeConfig(text: string) {
   writeFileSync(join(home, ".config/cockpit/host.toml"), text);
 }
 
-function deploy() {
+/** What `dots secrets pull` leaves in the checkout: gitignored, mode 600. */
+function writeSecrets(checkout: string) {
+  const path = join(checkout, SECRETS);
+  writeFileSync(path, JSON.stringify({ keystore_base64: keystoreBase64, password: PASSWORD }), { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+
+function deploy(checkout = repo, env: Record<string, string> = {}) {
   const keytool = Bun.which("keytool");
   if (!keytool) throw new Error("the deploy test needs keytool (a JDK) on PATH");
-  const result = Bun.spawnSync([process.execPath, join(repo, "scripts/deploy.ts")], {
-    cwd: repo,
-    env: {
-      HOME: home,
-      PATH: [join(dir, "bin"), join(keytool, ".."), "/usr/bin", "/bin"].join(":"),
-      FAKE_LOG: log,
-    },
+  const result = Bun.spawnSync([process.execPath, join(checkout, "scripts/deploy.ts")], {
+    cwd: checkout,
+    env: { HOME: home, PATH: [join(dir, "bin"), "/usr/bin", "/bin"].join(":"), FAKE_LOG: log, ...env },
   });
   return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() };
 }
 
 const lines = (name: string) => (existsSync(join(log, name)) ? readFileSync(join(log, name), "utf8").trim().split("\n") : []);
-const keyDir = () => join(home, ".local/share/cockpit");
-const mode = (path: string) => statSync(path).mode & 0o777;
+const gradleSaw = (key: string) => lines("gradle").find((l) => l.startsWith(`${key}=`))?.slice(key.length + 1);
 
 test("builds the release APK and installs it on the tablet named in the Host's config", () => {
   const run = deploy();
@@ -61,38 +90,57 @@ test("builds the release APK and installs it on the tablet named in the Host's c
   ]);
 });
 
-test("makes a signing key outside the repo at mode 600 and hands it to Gradle", () => {
+test("signs with the pulled key from a private copy outside the repo that it removes afterwards", () => {
   const run = deploy();
 
   expect(run.code, run.output).toBe(0);
-  const gradle = lines("gradle");
-  expect(gradle).toContain(`keystore=${join(keyDir(), "release.p12")}`);
-  expect(gradle).toContain("keystore_exists=yes");
-  expect(gradle).toContain("password_set=yes");
-  expect(mode(keyDir())).toBe(0o700);
-  for (const name of readdirSync(keyDir())) expect(mode(join(keyDir(), name))).toBe(0o600);
+  const keystore = gradleSaw("keystore")!;
+  expect(gradleSaw("keystore_exists")).toBe("yes");
+  expect(gradleSaw("password_set")).toBe("yes");
+  expect(keystore.startsWith(dir)).toBe(false);
+  expect(existsSync(keystore)).toBe(false);
 });
 
-test("keeps the same key from one deploy to the next", () => {
-  expect(deploy().code).toBe(0);
-  const before = readFileSync(join(keyDir(), "release.p12"));
+test("uses the key pulled into the main checkout when run from a worktree", () => {
+  const worktree = join(dir, "worktree");
+  git(repo, "worktree", "add", "-q", worktree);
+
+  const run = deploy(worktree);
+
+  expect(run.code, run.output).toBe(0);
+  expect(gradleSaw("keystore_exists")).toBe("yes");
+  expect(lines("adb")[0]).toBe(`-s ${SERIAL} install -r ${join(worktree, "android/app/build/outputs/apk/release/app-release.apk")}`);
+});
+
+test("asks for dots secrets pull when the key has not been pulled", () => {
+  rmSync(join(repo, SECRETS));
 
   const run = deploy();
 
-  expect(run.code, run.output).toBe(0);
-  expect(readFileSync(join(keyDir(), "release.p12")).equals(before)).toBe(true);
+  expect(run.code).not.toBe(0);
+  expect(run.output).toContain("dots secrets pull");
+  expect(lines("gradle")).toEqual([]);
+  expect(lines("adb")).toEqual([]);
 });
 
-test("refuses a key whose files others can read", () => {
-  expect(deploy().code).toBe(0);
-  chmodSync(join(keyDir(), "release.p12"), 0o644);
-  rmSync(join(log, "adb"));
+test("refuses a pulled key that others can read", () => {
+  chmodSync(join(repo, SECRETS), 0o644);
 
   const run = deploy();
 
   expect(run.code).not.toBe(0);
   expect(run.output).toContain("600");
-  expect(lines("adb")).toEqual([]);
+  expect(lines("gradle")).toEqual([]);
+});
+
+test("refuses a pulled key that git would commit", () => {
+  writeFileSync(join(repo, ".gitignore"), "/android/app/build/\n");
+
+  const run = deploy();
+
+  expect(run.code).not.toBe(0);
+  expect(run.output).toContain("gitignore");
+  expect(lines("gradle")).toEqual([]);
 });
 
 test("stops before building when the Host's config names no tablet", () => {
@@ -106,19 +154,26 @@ test("stops before building when the Host's config names no tablet", () => {
   expect(lines("adb")).toEqual([]);
 });
 
+test("keeps the serial out of its output even when adb names it in an error", () => {
+  const run = deploy(repo, { FAKE_ADB_FAIL: "1" });
+
+  expect(run.code).not.toBe(0);
+  expect(run.output).toContain("not found");
+  expect(run.output).not.toContain(SERIAL);
+});
+
 test("leaves neither the serial nor the key in the repo or its output", () => {
   const run = deploy();
 
   expect(run.code, run.output).toBe(0);
-  const password = readFileSync(join(keyDir(), "release.pass"), "utf8").trim();
   expect(run.output).not.toContain(SERIAL);
-  expect(run.output).not.toContain(password);
-  for (const path of filesUnder(repo)) {
+  expect(run.output).not.toContain(PASSWORD);
+  for (const path of filesUnder(repo).filter((p) => !p.includes("/.git/") && !p.endsWith(SECRETS))) {
     const text = readFileSync(path, "utf8");
     expect(text.includes(SERIAL), path).toBe(false);
-    expect(text.includes(password), path).toBe(false);
+    expect(text.includes(PASSWORD), path).toBe(false);
+    expect(/\.(p12|jks|keystore)$/.test(path), path).toBe(false);
   }
-  expect(filesUnder(repo).some((p) => /\.(p12|jks|keystore)$/.test(p))).toBe(false);
 });
 
 function filesUnder(root: string): string[] {

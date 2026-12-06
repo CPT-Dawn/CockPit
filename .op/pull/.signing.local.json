@@ -1,0 +1,4 @@
+{
+  "keystore_base64": "{{ op://Dev/cockpit-signing-release/keystore_base64 }}",
+  "password": "{{ op://Dev/cockpit-signing-release/password }}"
+}

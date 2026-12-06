@@ -19,8 +19,8 @@ sealed interface Screen {
     /** The latest v1 Snapshot. A reading the Host left out is null. */
     data class Readings(val time: Instant, val cpuLoadPercent: Double?, val ram: Ram?) : Screen
 
-    /** The Host speaks a Snapshot version this app does not know. */
-    data class UpdateApp(val version: Long) : Screen
+    /** The Host speaks a Snapshot version this app does not know, written as it came. */
+    data class UpdateApp(val version: String) : Screen
 }
 
 data class Ram(val totalBytes: Long, val usedBytes: Long, val availableBytes: Long)
@@ -52,8 +52,9 @@ private fun read(line: String): Screen? {
     } catch (_: IllegalArgumentException) {
         null
     } ?: return null
-    val version = snapshot.number("version")?.longOrNull ?: return null
-    if (version != SNAPSHOT_VERSION) return Screen.UpdateApp(version)
+    // Any number is a version, however large or odd; only version 1 is read further.
+    val version = snapshot.number("version") ?: return null
+    if (version.doubleOrNull != SNAPSHOT_VERSION.toDouble()) return Screen.UpdateApp(version.content)
     val time = snapshot.text("generated_at")?.let(::instantOrNull) ?: return null
     val system = snapshot["system"] as? JsonObject ?: return null
     val cpu = system["cpu"] as? JsonObject

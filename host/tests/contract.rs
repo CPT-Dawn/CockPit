@@ -59,7 +59,7 @@ fn every_future_example_has_another_version_and_fails_the_v1_schema() {
     let validator = schema();
     for (path, doc) in &found {
         assert!(
-            doc["version"].as_u64().is_some_and(|v| v != 1),
+            doc["version"].is_number() && doc["version"] != 1,
             "{} must carry a version other than 1",
             path.display()
         );

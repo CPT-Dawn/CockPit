@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// The release key lives outside git (bun run deploy keeps it under ~/.local/share/cockpit at
-// mode 600) and reaches Gradle only through these variables. Without them the APK is unsigned.
+// The release key lives in 1Password; bun run deploy hands Gradle a private copy through these
+// variables and deletes it afterwards. Without them the release APK is unsigned.
 val releaseKeystore: String? = System.getenv("COCKPIT_KEYSTORE")
 
 android {
