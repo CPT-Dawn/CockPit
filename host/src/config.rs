@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::gpu::GpuSource;
+
 /// The port the app listens on inside the tablet. `adb reverse` forwards it to the Host's port.
 pub const TABLET_PORT: u16 = 47800;
 
@@ -18,6 +20,12 @@ pub struct Config {
     /// The directory that holds `proc/` and `sys/`; `/` on a real PC.
     #[serde(default = "default_root")]
     pub root: PathBuf,
+    /// NVIDIA's management library, when the system's own (`libnvidia-ml.so`) is not wanted.
+    #[serde(default)]
+    pub nvml_library: Option<PathBuf>,
+    /// For tests: read GPU readings from this JSON file instead of NVML.
+    #[serde(default)]
+    pub fake_gpu: Option<PathBuf>,
 }
 
 fn default_port() -> u16 {
@@ -44,6 +52,13 @@ impl Config {
             return Err(format!("{}: serial is empty", path.display()));
         }
         Ok(config)
+    }
+
+    pub fn gpu(&self) -> GpuSource {
+        match &self.fake_gpu {
+            Some(path) => GpuSource::Fake(path.clone()),
+            None => GpuSource::Nvml(self.nvml_library.clone()),
+        }
     }
 
     /// `$XDG_CONFIG_HOME/cockpit/host.toml`, falling back to `$HOME/.config/cockpit/host.toml`.

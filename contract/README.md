@@ -14,9 +14,14 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 - Readers ignore fields they do not know, so v1 may gain optional fields without a new version. A change that would mislead an old reader (a field removed, renamed, or given a new meaning) is a new version.
 - A reader shows "update the app" for any version it does not know.
 
+## Readings
+
+- `system` holds the PC's readings; the schema describes each. Every reading is optional: the Host leaves out what it cannot read, and a PC without an NVIDIA GPU sends no `gpu`.
+- The CPU's loads (`cpu.load_percent`, `cpu.core_load_percent`) and the disk and network rates (`*_bytes_per_second`) compare two of the Host's samples, so the first Snapshot after the Host starts measuring may lack them, and so does a Snapshot in which a counter went backwards or a link or device appeared or vanished by name since the last. The Host matches links and devices by name only: a link replaced by another of the same name whose counters happen to be higher gives one wrong rate. The GPU's `load_percent` comes from the GPU itself.
+
 ## Examples
 
-- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `unknown-fields.json` carries fields v1 does not define.
+- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines. `unknown-fields.json` carries fields v1 does not define.
 - `examples/future/`: every file carries another version, fails the v1 schema, and makes the app ask for an update.
 
 `host/tests/contract.rs` checks the examples against the schema; `android/app/src/test/.../ScreenTest.kt` feeds each one to the app's state function; the Host's tests check every Snapshot it sends against the schema.

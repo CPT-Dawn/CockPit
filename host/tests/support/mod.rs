@@ -19,11 +19,62 @@ pub const LAB_PHONE: &str = "FAKE-LAB-PHONE-0042";
 pub const TABLET_PORT: u16 = 47800;
 
 pub const MEMINFO: &str = "MemTotal:       32565920 kB\nMemFree:         1048576 kB\nMemAvailable:   12300000 kB\nBuffers:          204800 kB\nCached:          8000000 kB\n";
-pub const STAT_A: &str =
-    "cpu  1000 0 500 8000 500 0 0 0 0 0\ncpu0 1000 0 500 8000 500 0 0 0 0 0\nintr 1\nctxt 2\n";
-/// 200 jiffies after STAT_A, 50 of them idle: 75 % load.
-pub const STAT_B: &str =
-    "cpu  1100 0 550 8020 530 0 0 0 0 0\ncpu0 1100 0 550 8020 530 0 0 0 0 0\nintr 1\nctxt 2\n";
+pub const STAT_A: &str = "cpu  1000 0 500 8000 500 0 0 0 0 0\ncpu0 600 0 300 3500 100 0 0 0 0 0\ncpu1 400 0 200 4500 400 0 0 0 0 0\nintr 1\nctxt 2\n";
+/// 200 jiffies after STAT_A, 50 of them idle: 75 % load. cpu0 spent all its 100 busy (100 %),
+/// cpu1 half of its 100 (50 %).
+pub const STAT_B: &str = "cpu  1100 0 550 8020 530 0 0 0 0 0\ncpu0 680 0 320 3500 100 0 0 0 0 0\ncpu1 420 0 230 4520 430 0 0 0 0 0\nintr 1\nctxt 2\n";
+
+/// 31582.54 s up; the second number (idle time over all cores) is never read.
+pub const UPTIME_A: &str = "31582.54 590181.84\n";
+/// Two seconds after UPTIME_A.
+pub const UPTIME_B: &str = "31584.54 590200.00\n";
+
+/// Two physical links (wired and Wi-Fi) and two virtual ones (loopback and docker0).
+pub const NET_DEV_A: &str = concat!(
+    "Inter-|   Receive                                                |  Transmit\n",
+    " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n",
+    "    lo:    5000      50    0    0    0     0          0         0     5000      50    0    0    0     0       0          0\n",
+    "enp1s0: 1000000    1000    0    0    0     0          0         0   200000     800    0    0    0     0       0          0\n",
+    " wlan0:   50000     100    0    0    0     0          0         0    10000      90    0    0    0     0       0          0\n",
+    "docker0: 7000000    7000    0    0    0     0          0         0  7000000    7000    0    0    0     0       0          0\n",
+);
+/// UPTIME_B's two seconds after NET_DEV_A: the physical links took in 4 MB and sent 600 kB,
+/// 2 MB/s down and 300 kB/s up; the virtual ones moved far more, which must not count.
+pub const NET_DEV_B: &str = concat!(
+    "Inter-|   Receive                                                |  Transmit\n",
+    " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n",
+    "    lo: 9000000      90    0    0    0     0          0         0  9000000      90    0    0    0     0       0          0\n",
+    "enp1s0: 4000000    3000    0    0    0     0          0         0   600000    1800    0    0    0     0       0          0\n",
+    " wlan0: 1050000     900    0    0    0     0          0         0   210000     190    0    0    0     0       0          0\n",
+    "docker0:99000000    9000    0    0    0     0          0         0 99000000    9000    0    0    0     0       0          0\n",
+);
+
+/// Three disk filesystems (one under a name with a space, which the kernel escapes), the root
+/// partition mounted a second time at /home, and pseudo filesystems that are not disks.
+pub const MOUNTS: &str = "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+/dev/nvme0n1p2 / ext4 rw,relatime 0 0
+tmpfs /tmp tmpfs rw,nosuid,nodev 0 0
+/dev/nvme0n1p1 /boot vfat rw,relatime 0 0
+/dev/nvme0n1p2 /home ext4 rw,relatime 0 0
+/dev/sda1 /mnt/My\\040Disk ext4 rw,relatime 0 0
+overlay /var/lib/docker/overlay2/x/merged overlay rw 0 0
+";
+pub const DISKSTATS_A: &str = "   7       0 loop0 10 0 800 1 0 0 0 0 0 1 1 0 0 0 0 0 0
+ 259       0 nvme0n1 1000 0 100000 50 2000 0 200000 80 0 100 130 0 0 0 0 0 0
+ 259       1 nvme0n1p1 10 0 1000 1 0 0 0 0 0 1 1 0 0 0 0 0 0
+ 259       2 nvme0n1p2 990 0 99000 49 2000 0 200000 80 0 99 129 0 0 0 0 0 0
+   8       0 sda 50 0 5000 5 50 0 6000 5 0 10 10 0 0 0 0 0 0
+   8       1 sda1 50 0 5000 5 50 0 6000 5 0 10 10 0 0 0 0 0 0
+";
+/// UPTIME_B's two seconds after DISKSTATS_A: nvme0n1p2 read 4000 sectors of 512 bytes (1 MB/s)
+/// and wrote 8000 (2 MB/s); sda1 wrote 1000 (256 kB/s) and read nothing; nvme0n1p1 sat still.
+pub const DISKSTATS_B: &str = "   7       0 loop0 99 0 9900 1 0 0 0 0 0 1 1 0 0 0 0 0 0
+ 259       0 nvme0n1 1100 0 104000 60 2400 0 208000 90 0 120 150 0 0 0 0 0 0
+ 259       1 nvme0n1p1 10 0 1000 1 0 0 0 0 0 1 1 0 0 0 0 0 0
+ 259       2 nvme0n1p2 1090 0 103000 59 2400 0 208000 90 0 119 149 0 0 0 0 0 0
+   8       0 sda 50 0 5000 5 60 0 7000 6 0 11 11 0 0 0 0 0 0
+   8       1 sda1 50 0 5000 5 60 0 7000 6 0 11 11 0 0 0 0 0 0
+";
 
 pub struct Rig {
     pub dir: TempDir,
@@ -38,13 +89,25 @@ impl Rig {
         fs::create_dir_all(rig.bin()).unwrap();
         rig.write_proc("stat", STAT_A);
         rig.write_proc("meminfo", MEMINFO);
+        rig.write_proc("uptime", UPTIME_A);
+        rig.write_proc("net/dev", NET_DEV_A);
+        rig.write_proc("mounts", MOUNTS);
+        rig.write_proc("diskstats", DISKSTATS_A);
+        for mount_point in ["boot", "home", "mnt/My Disk"] {
+            fs::create_dir_all(rig.root().join(mount_point)).unwrap();
+        }
+        for virtual_link in ["lo", "docker0"] {
+            fs::create_dir_all(
+                rig.root()
+                    .join("sys/devices/virtual/net")
+                    .join(virtual_link),
+            )
+            .unwrap();
+        }
         let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake-adb");
         fs::copy(fake, rig.bin().join("adb")).unwrap();
         rig.set_devices(&[]);
-        rig.write_config(&format!(
-            "serial = \"{SERIAL}\"\nport = 0\nroot = \"{}\"\n",
-            rig.root().display()
-        ));
+        rig.write_config(&rig.base_config());
         rig
     }
 
@@ -61,14 +124,67 @@ impl Rig {
         self.dir.path().join("host.toml")
     }
 
+    /// The rig's config: its serial, any free port, the fake tree, and an NVML library that does
+    /// not exist, so no test reads the real GPU of the PC it runs on.
+    pub fn base_config(&self) -> String {
+        format!(
+            "serial = \"{SERIAL}\"\nport = 0\nroot = \"{}\"\nnvml_library = \"{}\"\n",
+            self.root().display(),
+            self.dir.path().join("no-libnvidia-ml.so.1").display()
+        )
+    }
+
+    pub fn gpu_file(&self) -> PathBuf {
+        self.dir.path().join("gpu.json")
+    }
+
+    /// Points the Host at the fake GPU reader, which reads `gpu_file` each time it measures.
+    pub fn use_fake_gpu(&self) {
+        self.write_config(&format!(
+            "{}fake_gpu = \"{}\"\n",
+            self.base_config(),
+            self.gpu_file().display()
+        ));
+    }
+
+    pub fn write_gpu(&self, json: &str) {
+        let tmp = self.dir.path().join(".gpu.json.tmp");
+        fs::write(&tmp, json).unwrap();
+        fs::rename(tmp, self.gpu_file()).unwrap();
+    }
+
     pub fn write_config(&self, text: &str) {
         fs::write(self.config(), text).unwrap();
     }
 
-    pub fn write_proc(&self, name: &str, text: &str) {
-        let tmp = self.root().join("proc").join(format!(".{name}.tmp"));
+    /// Writes one file of a fake hwmon chip, such as ("hwmon3", "temp1_input", "41000").
+    pub fn write_hwmon(&self, chip: &str, name: &str, text: &str) {
+        let dir = self.root().join("sys/class/hwmon").join(chip);
+        fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join(format!(".{name}.tmp"));
         fs::write(&tmp, text).unwrap();
-        fs::rename(tmp, self.root().join("proc").join(name)).unwrap();
+        fs::rename(tmp, dir.join(name)).unwrap();
+    }
+
+    pub fn write_proc(&self, name: &str, text: &str) {
+        self.write_proc_bytes(name, text.as_bytes());
+    }
+
+    pub fn write_proc_bytes(&self, name: &str, text: &[u8]) {
+        let path = self.root().join("proc").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, text).unwrap();
+        fs::rename(tmp, path).unwrap();
+    }
+
+    /// Writes the second sample of counters, then moves the clock on two seconds. The Host
+    /// reads the clock before the counters, so it never pairs new counters with the old time.
+    pub fn advance(&self, counters: &[(&str, &str)]) {
+        for (name, text) in counters {
+            self.write_proc(name, text);
+        }
+        self.write_proc("uptime", UPTIME_B);
     }
 
     /// Replaces what the fake adb server lists, as (serial, state) pairs.
@@ -286,6 +402,21 @@ pub fn check_snapshot(line: &str) -> Value {
         serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
     assert_valid(&snapshot);
     snapshot
+}
+
+/// The size and free space of the filesystem that holds `path`, as statvfs reports them:
+/// (total, free to anyone, free to unprivileged users), in bytes.
+pub fn statvfs(path: &Path) -> (u64, u64, u64) {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::statvfs(c_path.as_ptr(), &mut stats) }, 0);
+    let unit = stats.f_frsize as u64;
+    (
+        stats.f_blocks as u64 * unit,
+        stats.f_bfree as u64 * unit,
+        stats.f_bavail as u64 * unit,
+    )
 }
 
 pub fn contract_dir() -> PathBuf {

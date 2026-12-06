@@ -3,6 +3,7 @@ package dev.cptdawn.cockpit
 import java.time.Instant
 import java.time.format.DateTimeParseException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
@@ -16,14 +17,44 @@ sealed interface Screen {
     /** No link to the Host, or none yet: the screen stays black. */
     data object LinkLost : Screen
 
-    /** The latest v1 Snapshot. A reading the Host left out is null. */
-    data class Readings(val time: Instant, val cpuLoadPercent: Double?, val ram: Ram?) : Screen
+    /**
+     * The latest v1 Snapshot. A reading the Host left out is null, and so is a rate the Host
+     * cannot give yet because it has only one sample.
+     */
+    data class Readings(
+        val time: Instant,
+        val cpuLoadPercent: Double?,
+        val ram: Ram?,
+        /** Each logical core's load, in the Host's order. */
+        val coreLoadPercent: List<Double>? = null,
+        val cpuTemperatureCelsius: Double? = null,
+        /** Null on a PC without an NVIDIA GPU. */
+        val gpu: Gpu? = null,
+        val disks: List<Disk>? = null,
+        val network: Network? = null,
+        val uptimeSeconds: Long? = null,
+    ) : Screen
 
     /** The Host speaks a Snapshot version this app does not know, written as it came. */
     data class UpdateApp(val version: String) : Screen
 }
 
 data class Ram(val totalBytes: Long, val usedBytes: Long, val availableBytes: Long)
+
+data class Gpu(val loadPercent: Double?, val vramUsedBytes: Long?, val vramTotalBytes: Long?, val temperatureCelsius: Double?)
+
+/** One filesystem; its rates are the I/O of the device under it. */
+data class Disk(
+    val mountPoint: String,
+    val totalBytes: Long,
+    val usedBytes: Long,
+    val availableBytes: Long,
+    val readBytesPerSecond: Double?,
+    val writeBytesPerSecond: Double?,
+)
+
+/** All physical links together. */
+data class Network(val receiveBytesPerSecond: Double?, val transmitBytesPerSecond: Double?)
 
 /** What happens on the link to the Host. */
 sealed interface LinkEvent {
@@ -64,7 +95,49 @@ private fun read(line: String): Screen? {
         val available = ram.number("available_bytes")?.longOrNull
         if (total != null && used != null && available != null) Ram(total, used, available) else null
     }
-    return Screen.Readings(time, cpu?.number("load_percent")?.doubleOrNull, ram)
+    val gpu = (system["gpu"] as? JsonObject)?.let { gpu ->
+        Gpu(
+            loadPercent = gpu.number("load_percent")?.doubleOrNull,
+            vramUsedBytes = gpu.number("vram_used_bytes")?.longOrNull,
+            vramTotalBytes = gpu.number("vram_total_bytes")?.longOrNull,
+            temperatureCelsius = gpu.number("temperature_celsius")?.doubleOrNull,
+        )
+    }
+    val network = (system["network"] as? JsonObject)?.let { network ->
+        Network(
+            receiveBytesPerSecond = network.number("receive_bytes_per_second")?.doubleOrNull,
+            transmitBytesPerSecond = network.number("transmit_bytes_per_second")?.doubleOrNull,
+        )
+    }
+    return Screen.Readings(
+        time = time,
+        cpuLoadPercent = cpu?.number("load_percent")?.doubleOrNull,
+        ram = ram,
+        coreLoadPercent = cpu?.numbers("core_load_percent"),
+        cpuTemperatureCelsius = cpu?.number("temperature_celsius")?.doubleOrNull,
+        gpu = gpu,
+        disks = (system["disks"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let(::disk) },
+        network = network,
+        uptimeSeconds = system.number("uptime_seconds")?.longOrNull,
+    )
+}
+
+/** A disk the Host listed, or null when it lacks its mount point or a size. */
+private fun disk(disk: JsonObject): Disk? {
+    return Disk(
+        mountPoint = disk.text("mount_point") ?: return null,
+        totalBytes = disk.number("total_bytes")?.longOrNull ?: return null,
+        usedBytes = disk.number("used_bytes")?.longOrNull ?: return null,
+        availableBytes = disk.number("available_bytes")?.longOrNull ?: return null,
+        readBytesPerSecond = disk.number("read_bytes_per_second")?.doubleOrNull,
+        writeBytesPerSecond = disk.number("write_bytes_per_second")?.doubleOrNull,
+    )
+}
+
+/** A list of numbers, or null when the field is missing or any item is not a number. */
+private fun JsonObject.numbers(key: String): List<Double>? {
+    val items = this[key] as? JsonArray ?: return null
+    return items.map { item -> (item as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull ?: return null }
 }
 
 private fun JsonObject.number(key: String): JsonPrimitive? = (this[key] as? JsonPrimitive)?.takeUnless { it.isString }
