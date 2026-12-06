@@ -447,12 +447,14 @@ fn counts_a_device_mounted_under_two_names_once() {
     std::fs::write(dev.join("dm-0"), "").unwrap();
     std::os::unix::fs::symlink("../dm-0", dev.join("mapper/home")).unwrap();
     std::os::unix::fs::symlink("../../dm-0", dev.join("disk/by-uuid/0f1e")).unwrap();
-    for dir in ["a", "b", "c"] {
+    std::fs::create_dir_all(dev.join("disk/by-label")).unwrap();
+    std::os::unix::fs::symlink("../../dm-0", dev.join("disk/by-label/Work Disk")).unwrap();
+    for dir in ["a", "b", "c", "d"] {
         std::fs::create_dir_all(rig.root().join(dir)).unwrap();
     }
     rig.write_proc(
         "mounts",
-        "/dev/mapper/home /a ext4 rw 0 0\n/dev/dm-0 /b ext4 rw 0 0\n/dev/disk/by-uuid/0f1e /c ext4 rw 0 0\n",
+        "/dev/mapper/home /a ext4 rw 0 0\n/dev/dm-0 /b ext4 rw 0 0\n/dev/disk/by-uuid/0f1e /c ext4 rw 0 0\n/dev/disk/by-label/Work\\040Disk /d ext4 rw 0 0\n",
     );
     let host = rig.start();
     let mut app = host.connect();

@@ -61,13 +61,16 @@ const val ROW_GAP = 0.3f
 private const val MAX_LINE_DP = 28f
 
 /**
- * The text size, in dp, that fits the clock and `count` lines into `heightDp`: the largest
- * up to 28 dp, so a PC with many disks gets smaller text rather than readings cut off.
+ * The text size, in dp, that fits the clock and `count` lines into the screen: the largest up
+ * to 28 dp at which every row fits `heightDp` and the widest line, `widestEm` times its text
+ * size wide, fits `widthDp`. Many disks or a long mount point get smaller text, never a
+ * reading cut off.
  */
-fun lineSizeDp(heightDp: Float, count: Int): Float {
-    val fits = heightDp / ((count + CLOCK_LINES) * LINE_HEIGHT + ROW_GAP * count)
-    // Rounded down to a tenth, so float error never tips the rows over the edge.
-    return minOf(MAX_LINE_DP, floor(fits * 10) / 10).coerceAtLeast(0f)
+fun lineSizeDp(heightDp: Float, widthDp: Float, count: Int, widestEm: Float): Float {
+    val tall = heightDp / ((count + CLOCK_LINES) * LINE_HEIGHT + ROW_GAP * count)
+    val wide = if (widestEm > 0f) widthDp / widestEm else MAX_LINE_DP
+    // Rounded down to a hundredth, so float error never tips the rows over the edge.
+    return floor(minOf(MAX_LINE_DP, tall, wide) * 100) / 100
 }
 
 private fun percent(value: Double?): String = value?.let { "%.0f %%".format(Locale.ROOT, it) } ?: "--"

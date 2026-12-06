@@ -62,17 +62,22 @@ class LinesTest {
     }
 
     @Test
-    fun theLinesAlwaysFitTheScreensHeight() {
-        for (count in 1..40) {
-            for (height in listOf(120f, 300f, 480f, 600f, 800f)) {
-                val size = lineSizeDp(height, count)
-                // The clock is two lines tall, every line is 1.25 times its size, and gaps of 0.3
-                // times it separate the rows.
-                val used = (count + 2) * 1.25f * size + 0.3f * size * count
-                assertTrue("$count lines at $size dp take $used of $height dp", used <= height)
+    fun theLinesAlwaysFitTheScreensHeightAndWidth() {
+        for (count in listOf(1, 2, 9, 20, 40, 200, 4_000)) {
+            for (height in listOf(120f, 300f, 600f, 800f)) {
+                for (widestEm in listOf(5f, 30f, 60f, 300f)) {
+                    val size = lineSizeDp(height, 1_280f, count, widestEm)
+                    // The clock is two lines tall, every line is 1.25 times its size, and gaps of
+                    // 0.3 times it separate the rows; the widest line is widestEm sizes wide.
+                    val tall = (count + 2) * 1.25f * size + 0.3f * size * count
+                    assertTrue("$count lines at $size dp take $tall of $height dp", tall <= height)
+                    assertTrue("a line $widestEm em wide at $size dp overflows 1280 dp", widestEm * size <= 1_280f)
+                    assertTrue("$count lines of $widestEm em in $height dp vanish", size > 0f)
+                }
             }
         }
-        assertEquals(28f, lineSizeDp(600f, 9))
+        assertEquals(28f, lineSizeDp(600f, 1_280f, 9, 30f))
+        assertEquals(12.8f, lineSizeDp(600f, 1_280f, 9, 100f))
     }
 
     @Test

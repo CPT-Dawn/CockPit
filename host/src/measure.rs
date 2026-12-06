@@ -239,7 +239,8 @@ impl Meter {
             let (Some(source), Some(mount_point)) = (fields.next(), fields.next()) else {
                 continue;
             };
-            let source = String::from_utf8_lossy(source);
+            // Both fields carry the kernel's octal escapes (a label with a space, say).
+            let source = String::from_utf8_lossy(&unescape_mount(source)).into_owned();
             if !source.starts_with("/dev/") || source.starts_with("/dev/loop") {
                 continue;
             }
