@@ -390,6 +390,31 @@ fn a_status_signal_before_the_first_answer_keeps_the_track_it_brings() {
     );
 }
 
+/// Reads every Snapshot until one shows `wanted`, for at most `SOON`, and returns the title of
+/// each one read, so a stale track that showed only for a moment is still seen.
+fn titles_until(app: &mut Client, wanted: &str) -> Vec<Option<String>> {
+    let deadline = std::time::Instant::now() + SOON;
+    let mut seen = Vec::new();
+    loop {
+        let snapshot = app.next_snapshot();
+        seen.push(title(&snapshot).map(str::to_string));
+        if title(&snapshot) == Some(wanted) {
+            return seen;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no {wanted} within {SOON:?}; saw {seen:?}"
+        );
+    }
+}
+
+/// Asserts that each of the next few Snapshots shows `expected`.
+fn assert_stays(app: &mut Client, expected: &str) {
+    for _ in 0..3 {
+        assert_eq!(title(&app.next_snapshot()), Some(expected));
+    }
+}
+
 #[test]
 fn an_answer_from_before_a_player_took_its_name_again_does_not_overwrite_the_track() {
     let rig = Rig::new();
@@ -397,7 +422,6 @@ fn an_answer_from_before_a_player_took_its_name_again_does_not_overwrite_the_tra
     let host = rig.start_on(&bus);
     let mut app = host.connect();
     rig.tablet_present();
-
     let (music, says, held) = hand_player(&bus);
     music.request_name(NAME).unwrap();
     let first_question = held.recv_timeout(SOON).unwrap();
@@ -411,12 +435,48 @@ fn an_answer_from_before_a_player_took_its_name_again_does_not_overwrite_the_tra
         .reply(&first_question.header(), &metadata_titled("Old Song"))
         .unwrap();
 
-    app.snapshot_where(SOON, |s| title(s) == Some("New Song"));
-    std::thread::sleep(Duration::from_millis(300));
-    app.drain(Duration::from_millis(50));
-    for _ in 0..2 {
-        assert_eq!(title(&app.next_snapshot()), Some("New Song"));
-    }
+    let seen = titles_until(&mut app, "New Song");
+    assert!(
+        !seen.contains(&Some("Old Song".to_string())),
+        "the old answer showed: {seen:?}"
+    );
+    assert_stays(&mut app, "New Song");
+}
+
+#[test]
+fn an_answer_from_before_a_newer_signalled_track_does_not_overwrite_it() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let host = rig.start_on(&bus);
+    let mut app = host.connect();
+    rig.tablet_present();
+    let (music, says, held) = hand_player(&bus);
+    music.request_name(NAME).unwrap();
+    let first_question = held.recv_timeout(SOON).unwrap();
+
+    // While the Host waits on the old track, the player takes its name again and says what it
+    // now plays.
+    music.release_name(NAME).unwrap();
+    says.lock().unwrap().1 = "New Song";
+    music.request_name(NAME).unwrap();
+    let mut now = HashMap::new();
+    now.insert("PlaybackStatus".to_string(), Variant::from("Playing"));
+    now.insert("Metadata".to_string(), metadata_titled("New Song"));
+    music
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            &("org.mpris.MediaPlayer2.Player", now, Vec::<String>::new()),
+        )
+        .unwrap();
+    titles_until(&mut app, "New Song");
+
+    music
+        .reply(&first_question.header(), &metadata_titled("Old Song"))
+        .unwrap();
+    assert_stays(&mut app, "New Song");
 }
 
 /// Asserts that the Snapshot after a change, given a moment to arrive, shows `expected`.
