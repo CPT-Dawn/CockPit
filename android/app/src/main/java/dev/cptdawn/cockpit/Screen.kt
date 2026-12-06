@@ -44,11 +44,17 @@ sealed interface Screen {
         val feed: BarFeed? = null,
         /** When the Host generated the Snapshot. [time] starts there and runs on with the Host's clock. */
         val generatedAt: Instant = time,
-        /** What the CockPit calls out. The contract carries none yet (#9 adds them), so it is empty: all clear. */
+        /** What the Host calls out, critical first; empty is all clear. See [called] for all of them. */
         val alerts: List<Alert> = emptyList(),
         /** Whether someone is at the PC; a Host that sends none counts as active. */
         val presence: Presence = Presence.ACTIVE,
-    ) : Screen
+        /** What the tablet calls out about itself (its battery); see [withTablet]. */
+        val tabletAlerts: List<Alert> = emptyList(),
+    ) : Screen {
+        /** Everything called out, the Host's and the tablet's own: critical first, else in order. */
+        val called: List<Alert>
+            get() = (alerts + tabletAlerts).sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
+    }
 
     /** The Host speaks a Snapshot version this app does not know, written as it came. */
     data class UpdateApp(val version: String) : Screen
@@ -98,8 +104,14 @@ val Screen.view: View
 
 data class Ram(val totalBytes: Long, val usedBytes: Long, val availableBytes: Long)
 
-/** A reading called out in its [tone]: see the glossary's Alert. */
-data class Alert(val tone: Tone, val text: String)
+/**
+ * A reading called out in its [tone]: see the glossary's Alert. [source] names what raised it
+ * and stays the same while it lasts, so its pill keeps its place and arrives only once.
+ */
+data class Alert(val tone: Tone, val text: String, val source: String = text)
+
+/** The screen with the tablet's own [alerts] in place of the ones it had: only readings show them. */
+fun Screen.withTablet(alerts: List<Alert>): Screen = if (this is Screen.Readings) copy(tabletAlerts = alerts) else this
 
 data class Gpu(val loadPercent: Double?, val vramUsedBytes: Long?, val vramTotalBytes: Long?, val temperatureCelsius: Double?)
 
@@ -137,7 +149,7 @@ fun Screen.after(event: LinkEvent): Screen =
     when (event) {
         LinkEvent.Connected -> this
         LinkEvent.Lost -> Screen.LinkLost
-        is LinkEvent.Line -> read(event.text) ?: this
+        is LinkEvent.Line -> read(event.text)?.let { next -> if (this is Screen.Readings) next.withTablet(tabletAlerts) else next } ?: this
     }
 
 private fun read(line: String): Screen? {
@@ -185,12 +197,20 @@ private fun read(line: String): Screen? {
         utcOffset = snapshot.number("utc_offset_seconds")?.intOrNull?.let { runCatching { ZoneOffset.ofTotalSeconds(it) }.getOrNull() },
         track = (snapshot["track"] as? JsonObject)?.let(::track),
         feed = (snapshot["bar_feed"] as? JsonObject)?.let(::barFeed),
+        alerts = (snapshot["alerts"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let(::alert) }.orEmpty(),
         presence = when (snapshot.text("presence")) {
             "idle" -> Presence.IDLE
             "locked" -> Presence.LOCKED
             else -> Presence.ACTIVE
         },
     )
+}
+
+/** An alert the Host sent, or null without its text. A tone the app does not know reads as a warning. */
+private fun alert(alert: JsonObject): Alert? {
+    val text = alert.text("text") ?: return null
+    val tone = if (alert.text("tone") == "critical") Tone.CRITICAL else Tone.WARN
+    return Alert(tone, text, alert.text("source") ?: text)
 }
 
 /** A disk the Host listed, or null when it lacks its mount point or a size. */

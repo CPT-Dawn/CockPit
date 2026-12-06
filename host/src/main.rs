@@ -2,6 +2,7 @@
 //! and sends each Snapshot as one line of JSON to the app, through `adb reverse`.
 
 mod adb;
+mod alerts;
 mod config;
 mod feed;
 mod gpu;
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+use alerts::{Alert, Judge, Tone};
 use config::Config;
 use gpu::GpuSource;
 use measure::{Meter, System};
@@ -32,6 +34,8 @@ const TICK: Duration = Duration::from_secs(1);
 const PRESENCE_GRACE: Duration = Duration::from_secs(15);
 /// How long the Host sleeps in Standby with nothing due; any event wakes it sooner.
 const STANDBY_REST: Duration = Duration::from_secs(3600);
+/// How often the Host measures in Standby, so an alert that arises or clears reaches the app.
+const STANDBY_WATCH: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Serialize)]
@@ -47,6 +51,8 @@ struct Snapshot<'a> {
     /// The PC's local time zone at `generated_at`, so the clock reads as the PC's.
     #[serde(skip_serializing_if = "Option::is_none")]
     utc_offset_seconds: Option<libc::c_long>,
+    /// What the CockPit calls out, critical first.
+    alerts: &'a [Alert],
 }
 
 /// Whether someone is at the PC, as the Snapshot names it.
@@ -148,6 +154,8 @@ fn run() -> Result<(), String> {
         started: Instant::now(),
         sleeping: false,
         news: true,
+        judge: Judge::new(config.alerts),
+        called: Vec::new(),
     };
     loop {
         let event = match &host.live {
@@ -208,6 +216,9 @@ struct Host {
     /// Something the app shows in Standby has changed since the last Snapshot. In Standby the
     /// Host sends to every app only then, and to an app that just connected its first.
     news: bool,
+    judge: Judge,
+    /// The alerts (source and tone) the apps last heard of: one that arises or clears is news.
+    called: Vec<(String, Tone)>,
 }
 
 /// A connected app.
@@ -387,30 +398,40 @@ impl Host {
                 let _ = events.send(Event::Feed { started, result });
             });
         }
-        // In Standby only news goes to every app; an app that just connected gets its first.
-        let everyone = !standby || self.news;
         let fresh = self.apps.iter().any(|app| app.fresh);
         match live.meter.as_mut() {
             None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
-            Some(_) if !known || !(everyone || fresh) => {}
+            Some(_) if !known => {}
             Some(meter) => {
-                if everyone {
-                    self.news = false;
+                // Measured in Standby too, where an alert that arises or clears is news.
+                let system = meter.read();
+                let alerts = self.judge.judge(&system, self.feed.last.as_deref());
+                if alerts::called(&alerts) != self.called {
+                    self.news = true;
                 }
-                let now = jiff::Timestamp::now();
-                let snapshot = Snapshot {
-                    version: 1,
-                    generated_at: rfc3339(now),
-                    presence,
-                    utc_offset_seconds: utc_offset_seconds(now),
-                    system: meter.read(),
-                    bar_feed: self.feed.last.as_deref().map(|feed| BarFeed {
-                        stale: self.feed.stale,
-                        feed,
-                    }),
-                    track: self.track.as_ref(),
-                };
-                send(&mut self.apps, &snapshot, everyone);
+                // In Standby only news goes to every app; an app that just connected gets its first.
+                let everyone = !standby || self.news;
+                if everyone || fresh {
+                    if everyone {
+                        self.news = false;
+                        self.called = alerts::called(&alerts);
+                    }
+                    let now = jiff::Timestamp::now();
+                    let snapshot = Snapshot {
+                        version: 1,
+                        generated_at: rfc3339(now),
+                        presence,
+                        utc_offset_seconds: utc_offset_seconds(now),
+                        system,
+                        bar_feed: self.feed.last.as_deref().map(|feed| BarFeed {
+                            stale: self.feed.stale,
+                            feed,
+                        }),
+                        track: self.track.as_ref(),
+                        alerts: &alerts,
+                    };
+                    send(&mut self.apps, &snapshot, everyone);
+                }
             }
         }
         let now = Instant::now();
@@ -423,11 +444,14 @@ impl Host {
             // Each second while in use; in Standby, once more to open the tunnel or, with the
             // first sample just taken, to send the first Snapshot.
             (live.next + TICK).max(now)
-        } else if self.feed.running {
-            // The run's end wakes the Host.
-            now + STANDBY_REST
         } else {
-            self.feed.next.unwrap_or(now)
+            // The feed's next run, or its end, which wakes the Host; and a look for alerts.
+            let feed = if self.feed.running {
+                now + STANDBY_REST
+            } else {
+                self.feed.next.unwrap_or(now)
+            };
+            feed.min(now + STANDBY_WATCH)
         };
     }
 }

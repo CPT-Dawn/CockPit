@@ -211,6 +211,32 @@
           "type": "object"
         }
       }
+    },
+    "alerts": {
+      "description": "What the CockPit calls out: each reading past a threshold in the Host's config, and each bar-feed glance or row with the critical tone. Critical first, then warn; within a tone in the order they arose. Hosts before it sent none, which a reader takes as none.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source",
+          "tone",
+          "text"
+        ],
+        "properties": {
+          "source": {
+            "description": "What raised it, the same while it lasts (except that feed items sharing a name are told apart by their place, so a later one takes an earlier one's name when that leaves the feed): cpu, gpu, ram, disk:<mount point>, glance:<id> or feed:<section id>:<row label>, each part with % and : escaped as %25 and %3A; the second item of the same name gets :2 after it, the third :3, counted over every item, alerting or not.",
+            "type": "string"
+          },
+          "tone": {
+            "description": "The Host sends warn and critical; a reader shows a tone it does not know as warn.",
+            "type": "string"
+          },
+          "text": {
+            "description": "What the alert says, ready to show, such as \"CPU 96 °C\".",
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::alerts::Thresholds;
 use crate::gpu::GpuSource;
 
 /// The port the app listens on inside the tablet. `adb reverse` forwards it to the Host's port.
@@ -32,6 +33,9 @@ pub struct Config {
     /// How many minutes without input make the PC idle, which puts the CockPit in Standby.
     #[serde(default = "default_idle_minutes")]
     pub idle_minutes: u64,
+    /// When the Host calls out a reading; see `Thresholds` for the defaults.
+    #[serde(default)]
+    pub alerts: Thresholds,
 }
 
 fn default_idle_minutes() -> u64 {
@@ -74,6 +78,10 @@ impl Config {
                 path.display()
             ));
         }
+        config
+            .alerts
+            .check()
+            .map_err(|e| format!("{}: [alerts] {e}", path.display()))?;
         Ok(config)
     }
 

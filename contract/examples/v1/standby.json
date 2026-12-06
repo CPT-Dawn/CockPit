@@ -161,5 +161,16 @@
         }
       ]
     }
-  }
+  },
+  "alerts": [
+    {
+      "source": "glance:agy",
+      "tone": "critical",
+      "text": "agy 99%"
+    },
+    {
+      "source": "feed:ci:runners",
+      "tone": "critical",
+      "text": "CI runners 9/10 busy"
+    }  ]
 }

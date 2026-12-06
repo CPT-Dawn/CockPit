@@ -7,7 +7,7 @@
     "provision": "bun scripts/provision.ts",
     "host:install": "bun scripts/install-host.ts",
     "gate": "bun run gate:host && bun run gate:contract && bun run gate:app && bun run gate:scripts",
-    "gate:host": "cd host && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --bins --test host --test feed --test track --test presence",
+    "gate:host": "cd host && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --bins --test host --test feed --test track --test presence --test alerts",
     "gate:contract": "cd host && cargo test --locked --test contract",
     "gate:app": "cd android && ./gradlew --console=plain :app:testDebugUnitTest",
     "gate:scripts": "bun test scripts"
