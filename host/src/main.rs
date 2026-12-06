@@ -26,6 +26,8 @@ use measure::{Meter, System};
 use track::Track;
 
 const TICK: Duration = Duration::from_secs(1);
+/// How long the Host sleeps in Standby with nothing due; any event wakes it sooner.
+const STANDBY_REST: Duration = Duration::from_secs(3600);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Serialize)]
@@ -124,6 +126,7 @@ fn run() -> Result<(), String> {
         live: None,
         arrivals: 0,
         idle: false,
+        news: true,
     };
     loop {
         let event = match &host.live {
@@ -171,7 +174,11 @@ struct Host {
     live: Option<Live>,
     /// Counts arrivals, so a tick can tell that the tablet left and came back meanwhile.
     arrivals: u64,
+    /// Whether Wayland says the seat has gone without input for the idle time.
     idle: bool,
+    /// Something the app shows in Standby has changed since the last Snapshot, or an app
+    /// connected that has none yet. In Standby the Host sends only then.
+    news: bool,
 }
 
 impl Host {
@@ -182,6 +189,7 @@ impl Host {
                 let _ = stream.set_nodelay(true);
                 let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
                 self.clients.push(stream);
+                self.tell();
             }
             Event::Tablet(true) => {
                 eprintln!("cockpit-host: tablet ready; opening the tunnel and measuring");
@@ -191,24 +199,45 @@ impl Host {
                     next: Instant::now(),
                     tunnel: false,
                 });
+                self.news = true;
             }
             Event::Feed { started, result } => {
                 self.feed.running = false;
                 // Counted from when the run really started, however late its thread got to it.
                 self.feed.next = Some(started + feed::INTERVAL);
-                match result {
+                let (last, stale) = (
+                    self.feed.last.as_deref().map(RawValue::get),
+                    self.feed.stale,
+                );
+                let changed = match result {
                     Ok(feed) => {
+                        let changed = stale || last != Some(feed.get());
                         self.feed.last = Some(feed);
                         self.feed.stale = false;
+                        changed
                     }
                     Err(e) => {
-                        self.feed.stale = self.feed.last.is_some();
                         eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
+                        self.feed.stale = last.is_some();
+                        self.feed.stale != stale
                     }
+                };
+                if changed {
+                    self.tell();
                 }
             }
-            Event::Track(track) => self.track = track,
-            Event::Idle(idle) => self.idle = idle,
+            Event::Track(track) => {
+                if track != self.track {
+                    self.track = track;
+                    self.tell();
+                }
+            }
+            Event::Idle(idle) => {
+                if idle != self.idle {
+                    self.idle = idle;
+                    self.tell();
+                }
+            }
             Event::Tablet(false) => {
                 if self.live.take().is_some() {
                     eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
@@ -217,9 +246,27 @@ impl Host {
         }
     }
 
-    /// The tick's work: opens the tunnel if it is not up, then measures and sends. adb can
-    /// take a while, so events that arrived meanwhile are taken in first, and nothing is
-    /// measured or sent once the tablet has gone.
+    fn presence(&self) -> Presence {
+        if self.idle {
+            Presence::Idle
+        } else {
+            Presence::Active
+        }
+    }
+
+    /// Notes news for the app and brings the next tick forward to now, so the app hears it at
+    /// once, in Standby too, where nothing else would send it.
+    fn tell(&mut self) {
+        self.news = true;
+        if let Some(live) = self.live.as_mut() {
+            live.next = live.next.min(Instant::now());
+        }
+    }
+
+    /// The tick's work: opens the tunnel if it is not up, then measures and sends: each second
+    /// while the PC is in use, only on news in Standby. adb can take a while, so events that
+    /// arrived meanwhile are taken in first, and nothing is measured or sent once the tablet
+    /// has gone.
     fn tick(&mut self, inbox: &Receiver<Event>) {
         let arrival = self.arrivals;
         if let Some(live) = self.live.as_mut().filter(|live| !live.tunnel) {
@@ -231,6 +278,8 @@ impl Host {
         if self.arrivals != arrival {
             return;
         }
+        let presence = self.presence();
+        let standby = presence != Presence::Active;
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -245,16 +294,14 @@ impl Host {
         }
         match live.meter.as_mut() {
             None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
+            Some(_) if standby && !self.news => {}
             Some(meter) => {
+                self.news = false;
                 let now = jiff::Timestamp::now();
                 let snapshot = Snapshot {
                     version: 1,
                     generated_at: rfc3339(now),
-                    presence: if self.idle {
-                        Presence::Idle
-                    } else {
-                        Presence::Active
-                    },
+                    presence,
                     utc_offset_seconds: utc_offset_seconds(now),
                     system: meter.read(),
                     bar_feed: self.feed.last.as_deref().map(|feed| BarFeed {
@@ -266,7 +313,17 @@ impl Host {
                 send(&mut self.clients, &snapshot);
             }
         }
-        live.next = (live.next + TICK).max(Instant::now());
+        let now = Instant::now();
+        live.next = if !standby || !live.tunnel || self.news {
+            // Each second while in use; in Standby, once more to open the tunnel or, with the
+            // first sample just taken, to send the first Snapshot.
+            (live.next + TICK).max(now)
+        } else if self.feed.running {
+            // The run's end wakes the Host.
+            now + STANDBY_REST
+        } else {
+            self.feed.next.unwrap_or(now)
+        };
     }
 }
 

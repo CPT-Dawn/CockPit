@@ -53,3 +53,44 @@ fn asks_wayland_for_idle_after_the_minutes_its_config_names() {
     let _host = rig.start_on_wayland();
     assert_eq!(compositor.wait_notifications(1), vec![7 * 60 * 1000]);
 }
+
+/// Puts the PC in Standby through the fake compositor and returns the first idle Snapshot.
+fn go_idle(compositor: &Compositor, app: &mut Client) -> serde_json::Value {
+    compositor.wait_notifications(1);
+    compositor.idle();
+    app.snapshot_where(SOON, |s| presence(s) == "idle")
+}
+
+#[test]
+fn sends_nothing_while_idle_until_presence_changes() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let host = rig.start_on_wayland();
+    let mut app = host.connect();
+    go_idle(&compositor, &mut app);
+    app.assert_silent(Duration::from_secs(3));
+    compositor.resume();
+    let back = app
+        .next_line(Duration::from_millis(500))
+        .expect("no Snapshot right after the PC woke from idle");
+    assert_eq!(presence(&check_snapshot(&back)), "active");
+    // Active again: about one a second.
+    app.next_snapshot();
+    app.next_snapshot();
+}
+
+#[test]
+fn an_app_that_connects_while_idle_gets_a_snapshot_at_once() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let host = rig.start_on_wayland();
+    let mut first = host.connect();
+    go_idle(&compositor, &mut first);
+    let mut second = host.connect();
+    let line = second
+        .next_line(Duration::from_millis(500))
+        .expect("no Snapshot for an app that connected during Standby");
+    assert_eq!(presence(&check_snapshot(&line)), "idle");
+}
