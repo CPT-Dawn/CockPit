@@ -309,3 +309,86 @@ fn counts_the_pc_active_when_the_compositor_goes_and_asks_again_when_it_is_back(
     compositor.idle();
     app.snapshot_where(SOON, |s| presence(s) == "idle");
 }
+
+#[test]
+fn follows_the_users_display_session_when_it_moves() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.connect();
+    app.next_snapshot();
+    logind.set_display(OTHER_SESSION_PATH);
+    // The Host takes a new sleep lock once it follows the new session.
+    logind.wait_inhibitors(2);
+    logind.lock_other_session();
+    app.snapshot_where(SOON, |s| presence(s) == "locked");
+}
+
+#[test]
+fn blacks_out_before_sleep_even_without_a_display_session() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let logind = Logind::start_with(
+        &rig,
+        Setup {
+            display: "/",
+            ..Setup::default()
+        },
+    );
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.connect();
+    assert_eq!(presence(&app.next_snapshot()), "active");
+    logind.prepare_for_sleep(true);
+    logind.wait_released(0);
+    app.assert_closed(Duration::from_millis(100));
+}
+
+#[test]
+fn wakes_up_when_logind_goes_away_while_the_pc_was_about_to_sleep() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let mut logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.connect();
+    app.next_snapshot();
+    logind.prepare_for_sleep(true);
+    app.assert_closed(SOON);
+    let mut again = host.connect();
+    // Its word that the PC woke will never come: the Host must not stay dark for want of it.
+    logind.quit();
+    again.snapshot_where(SOON, |s| presence(s) == "active");
+}
+
+#[test]
+fn sends_nothing_before_it_knows_whether_the_session_is_locked() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let logind = Logind::start_with(
+        &rig,
+        Setup {
+            locked: true,
+            // Slower than the Host's first Snapshot, a second after it found the tablet.
+            delay: Duration::from_millis(1800),
+            ..Setup::default()
+        },
+    );
+    let host = rig.start_on_logind(&logind);
+    let mut app = host.connect();
+    assert_eq!(presence(&app.next_snapshot()), "locked");
+}
+
+#[test]
+fn an_app_that_connects_while_idle_does_not_wake_the_others() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let host = rig.start_on_wayland();
+    let mut first = host.connect();
+    go_idle(&compositor, &mut first);
+    let mut second = host.connect();
+    second
+        .next_line(Duration::from_millis(500))
+        .expect("no Snapshot for an app that connected during Standby");
+    first.assert_silent(Duration::from_secs(2));
+}

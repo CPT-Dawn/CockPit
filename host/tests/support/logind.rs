@@ -66,27 +66,34 @@ impl Manager {
     async fn prepare_for_sleep(emitter: &SignalEmitter<'_>, start: bool) -> zbus::Result<()>;
 }
 
-struct User;
+struct User {
+    /// The user's display session, or "/" when the user has none.
+    display: &'static str,
+}
 
 #[zbus::interface(name = "org.freedesktop.login1.User")]
 impl User {
     #[zbus(property)]
     fn display(&self) -> (String, OwnedObjectPath) {
-        (
-            "32".into(),
-            OwnedObjectPath::try_from(SESSION_PATH).unwrap(),
-        )
+        let id = match self.display {
+            "/" => "",
+            path => path.rsplit('/').next().unwrap_or_default(),
+        };
+        (id.into(), OwnedObjectPath::try_from(self.display).unwrap())
     }
 }
 
 struct Session {
     locked_hint: bool,
+    /// How long it takes to answer for LockedHint.
+    delay: Duration,
 }
 
 #[zbus::interface(name = "org.freedesktop.login1.Session")]
 impl Session {
     #[zbus(property)]
     fn locked_hint(&self) -> bool {
+        thread::sleep(self.delay);
         self.locked_hint
     }
 
@@ -97,19 +104,49 @@ impl Session {
     async fn unlock(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
+/// How the fake logind starts.
+pub struct Setup {
+    /// The graphical session's LockedHint.
+    pub locked: bool,
+    /// How long the session takes to answer for its LockedHint.
+    pub delay: Duration,
+    /// The user's display session, or "/" for none.
+    pub display: &'static str,
+}
+
+impl Default for Setup {
+    fn default() -> Setup {
+        Setup {
+            locked: false,
+            delay: Duration::ZERO,
+            display: SESSION_PATH,
+        }
+    }
+}
+
 pub struct Logind {
     pub bus: Bus,
-    connection: Connection,
+    connection: Option<Connection>,
     inhibitors: Arc<Mutex<Vec<Inhibitor>>>,
 }
 
 impl Logind {
     pub fn start(rig: &Rig) -> Logind {
-        Logind::start_locked(rig, false)
+        Logind::start_with(rig, Setup::default())
     }
 
     /// A logind whose session's LockedHint is `locked` from the start.
     pub fn start_locked(rig: &Rig, locked: bool) -> Logind {
+        Logind::start_with(
+            rig,
+            Setup {
+                locked,
+                ..Setup::default()
+            },
+        )
+    }
+
+    pub fn start_with(rig: &Rig, setup: Setup) -> Logind {
         let bus = Bus::start_at(rig, "system-bus");
         let inhibitors = Arc::new(Mutex::new(Vec::new()));
         let connection = zbus::blocking::connection::Builder::address(bus.address.as_str())
@@ -123,29 +160,68 @@ impl Logind {
                 },
             )
             .unwrap()
-            .serve_at(USER_PATH, User)
+            .serve_at(
+                USER_PATH,
+                User {
+                    display: setup.display,
+                },
+            )
             .unwrap()
             .serve_at(
                 SESSION_PATH,
                 Session {
-                    locked_hint: locked,
+                    locked_hint: setup.locked,
+                    delay: setup.delay,
                 },
             )
             .unwrap()
-            .serve_at(OTHER_SESSION_PATH, Session { locked_hint: false })
+            .serve_at(
+                OTHER_SESSION_PATH,
+                Session {
+                    locked_hint: false,
+                    delay: Duration::ZERO,
+                },
+            )
             .unwrap()
             .build()
             .unwrap();
         Logind {
             bus,
-            connection,
+            connection: Some(connection),
             inhibitors,
         }
     }
 
+    fn connection(&self) -> &Connection {
+        self.connection.as_ref().expect("logind has quit")
+    }
+
+    /// Ends logind's connection to the bus, as a logind that crashes or restarts does.
+    pub fn quit(&mut self) {
+        self.connection = None;
+    }
+
+    /// Makes `path` the user's display session and tells the bus, as logind does when the user
+    /// starts another graphical session.
+    pub fn set_display(&self, path: &'static str) {
+        let iface = self
+            .connection()
+            .object_server()
+            .interface::<_, User>(USER_PATH)
+            .unwrap();
+        iface.get_mut().display = path;
+        zbus::block_on(async {
+            iface
+                .get()
+                .display_changed(iface.signal_emitter())
+                .await
+                .unwrap();
+        });
+    }
+
     fn emit(&self, path: &str, signal: &str) {
         let iface = self
-            .connection
+            .connection()
             .object_server()
             .interface::<_, Session>(path)
             .unwrap();
@@ -174,7 +250,7 @@ impl Logind {
     /// Sets the graphical session's LockedHint, as a screen locker does, and tells the bus.
     pub fn set_locked_hint(&self, locked: bool) {
         let iface = self
-            .connection
+            .connection()
             .object_server()
             .interface::<_, Session>(SESSION_PATH)
             .unwrap();
@@ -191,7 +267,7 @@ impl Logind {
     /// Says the PC is about to sleep (true) or has woken (false).
     pub fn prepare_for_sleep(&self, start: bool) {
         let iface = self
-            .connection
+            .connection()
             .object_server()
             .interface::<_, Manager>(MANAGER_PATH)
             .unwrap();
