@@ -29,6 +29,8 @@ enum Order {
     Resume,
     /// Restarts the compositor, which ends every client's connection.
     DropClients,
+    /// Stops answering, as a hung compositor does: clients still connect, nothing replies.
+    Freeze,
 }
 
 pub struct Compositor {
@@ -82,6 +84,10 @@ impl Compositor {
         self.orders.send(Order::Resume).unwrap();
     }
 
+    pub fn freeze(&self) {
+        self.orders.send(Order::Freeze).unwrap();
+    }
+
     pub fn drop_clients(&self) {
         self.orders.send(Order::DropClients).unwrap();
     }
@@ -129,7 +135,20 @@ fn serve(socket: ListeningSocket, mut state: State, inbox: Receiver<Order>, stop
         handle.create_global::<State, ExtIdleNotifierV1, ()>(1, ());
         state.notifications.clear();
         let mut restart = false;
+        let mut frozen = false;
         while !restart && !stop.load(Ordering::SeqCst) {
+            while let Ok(order) = inbox.try_recv() {
+                match order {
+                    Order::Idle => state.notifications.iter().for_each(|n| n.idled()),
+                    Order::Resume => state.notifications.iter().for_each(|n| n.resumed()),
+                    Order::DropClients => restart = true,
+                    Order::Freeze => frozen = true,
+                }
+            }
+            if frozen {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
             while let Ok(Some(stream)) = socket.accept() {
                 handle
                     .clone()
@@ -137,13 +156,6 @@ fn serve(socket: ListeningSocket, mut state: State, inbox: Receiver<Order>, stop
                     .unwrap();
             }
             let _ = display.dispatch_clients(&mut state);
-            while let Ok(order) = inbox.try_recv() {
-                match order {
-                    Order::Idle => state.notifications.iter().for_each(|n| n.idled()),
-                    Order::Resume => state.notifications.iter().for_each(|n| n.resumed()),
-                    Order::DropClients => restart = true,
-                }
-            }
             let _ = display.flush_clients();
             thread::sleep(Duration::from_millis(10));
         }

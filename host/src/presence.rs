@@ -12,7 +12,7 @@ use zbus::blocking::{Connection as Bus, MessageIterator, Proxy};
 use zbus::message::Type;
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue};
-use zbus::{MatchRule, Message};
+use zbus::{MatchRule, Message, OwnedMatchRule};
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
@@ -196,9 +196,7 @@ pub fn watch_logind(report: impl Fn(Login) -> bool + Send + 'static) {
         let mut last_error = String::new();
         loop {
             let error = match follow_logind(&mut told) {
-                Ok(Follow::Stop) => return,
-                // The display session moved: look again at once.
-                Ok(Follow::Again) => continue,
+                Ok(()) => return,
                 Err(e) => e.to_string(),
             };
             // Its word that the PC woke, or unlocked, may never come now.
@@ -252,12 +250,76 @@ impl Told<'_> {
     }
 }
 
-enum Follow {
-    Stop,
-    Again,
+/// The user's display session as the watcher follows it, with the bus rules that bring its news.
+struct Desk {
+    /// None while the user has no display session: then nothing locks.
+    session: Option<(OwnedObjectPath, Proxy<'static>)>,
+    rules: Vec<OwnedMatchRule>,
 }
 
-fn follow_logind(told: &mut Told) -> zbus::Result<Follow> {
+impl Desk {
+    /// Finds the user's display session and listens to it; the rules come before any look, so
+    /// no change falls between the two.
+    fn find(bus: &Bus, dbus: &DBusProxy, user: &Proxy) -> zbus::Result<Desk> {
+        let (_, display): (String, OwnedObjectPath) = user.get_property("Display")?;
+        // "/" when the user has no display session.
+        if display.as_str() == "/" {
+            return Ok(Desk {
+                session: None,
+                rules: Vec::new(),
+            });
+        }
+        let rules: Vec<OwnedMatchRule> = vec![
+            MatchRule::builder()
+                .msg_type(Type::Signal)
+                .sender(LOGIN1)?
+                .path(display.clone())?
+                .interface(SESSION_IFACE)?
+                .build()
+                .into(),
+            properties_rule(display.as_str(), SESSION_IFACE)?
+                .to_owned()
+                .into(),
+        ];
+        for rule in &rules {
+            dbus.add_match_rule((**rule).clone())?;
+        }
+        let proxy = zbus::blocking::proxy::Builder::new(bus)
+            .destination(LOGIN1)?
+            .path(display.clone())?
+            .interface(SESSION_IFACE)?
+            .cache_properties(CacheProperties::No)
+            .build()?;
+        Ok(Desk {
+            session: Some((display, proxy)),
+            rules,
+        })
+    }
+
+    fn path(&self) -> &str {
+        self.session
+            .as_ref()
+            .map(|(path, _)| path.as_str())
+            .unwrap_or("/")
+    }
+
+    /// Whether the session is locked: never without one.
+    fn locked_hint(&self) -> zbus::Result<bool> {
+        match &self.session {
+            Some((_, proxy)) => proxy.get_property("LockedHint"),
+            None => Ok(false),
+        }
+    }
+
+    /// Stops listening to this session.
+    fn leave(self, dbus: &DBusProxy) {
+        for rule in self.rules {
+            let _ = dbus.remove_match_rule((*rule).clone());
+        }
+    }
+}
+
+fn follow_logind(told: &mut Told) -> zbus::Result<()> {
     let bus = zbus::blocking::connection::Builder::system()?
         .method_timeout(ANSWER)
         .build()?;
@@ -268,7 +330,8 @@ fn follow_logind(told: &mut Told) -> zbus::Result<Follow> {
     // A user service is in no session of its own: the user's display session is the desk's.
     // SAFETY: getuid cannot fail and touches no memory.
     let uid = unsafe { libc::getuid() };
-    let user: OwnedObjectPath = manager.call("GetUser", &(uid,))?;
+    let user_path: OwnedObjectPath = manager.call("GetUser", &(uid,))?;
+    let user = uncached(&bus, user_path.as_str(), USER_IFACE)?;
     let signals = MessageIterator::from(&bus);
     // Listening before each first look, so no change falls between the two.
     for rule in [
@@ -279,7 +342,7 @@ fn follow_logind(told: &mut Told) -> zbus::Result<Follow> {
             .interface(MANAGER_IFACE)?
             .member("PrepareForSleep")?
             .build(),
-        properties_rule(user.as_str(), USER_IFACE)?,
+        properties_rule(user_path.as_str(), USER_IFACE)?,
         MatchRule::builder()
             .msg_type(Type::Signal)
             .sender(DBUS)?
@@ -290,35 +353,15 @@ fn follow_logind(told: &mut Told) -> zbus::Result<Follow> {
     ] {
         dbus.add_match_rule(rule)?;
     }
-    let (_, display): (String, OwnedObjectPath) =
-        uncached(&bus, user.as_str(), USER_IFACE)?.get_property("Display")?;
-    // "/" when the user has no display session: then nothing locks, but the PC still sleeps.
-    let session = Some(display).filter(|path| path.as_str() != "/");
-    let session_proxy = match &session {
-        Some(session) => {
-            dbus.add_match_rule(
-                MatchRule::builder()
-                    .msg_type(Type::Signal)
-                    .sender(LOGIN1)?
-                    .path(session.as_str())?
-                    .interface(SESSION_IFACE)?
-                    .build(),
-            )?;
-            dbus.add_match_rule(properties_rule(session.as_str(), SESSION_IFACE)?)?;
-            Some(uncached(&bus, session.as_str(), SESSION_IFACE)?)
-        }
-        None => None,
-    };
-    let hint = match &session_proxy {
-        Some(proxy) => proxy.get_property::<bool>("LockedHint")?,
-        None => false,
-    };
-    if !told.locked(hint) {
-        return Ok(Follow::Stop);
+    let mut desk = Desk::find(&bus, &dbus, &user)?;
+    if !told.locked(desk.locked_hint()?) {
+        return Ok(());
     }
     let mut inhibitor = inhibit(&manager);
-    let session = session.as_ref().map(|s| s.as_str()).unwrap_or("/");
-    eprintln!("cockpit-host: following logind's lock and sleep for session {session}");
+    eprintln!(
+        "cockpit-host: following logind's lock and sleep for session {}",
+        desk.path()
+    );
     for message in signals {
         let message: Message = message?;
         let header = message.header();
@@ -352,21 +395,27 @@ fn follow_logind(told: &mut Told) -> zbus::Result<Follow> {
                     told.awake()
                 }
             }
-            (p, PROPERTIES_IFACE, "PropertiesChanged") if p == user.as_str() => {
-                if changes(&message, USER_IFACE, "Display").is_some() {
-                    return Ok(Follow::Again);
+            (p, PROPERTIES_IFACE, "PropertiesChanged") if p == user_path.as_str() => {
+                if changes(&message, USER_IFACE, "Display") == Change::None {
+                    continue;
                 }
-                true
+                // The desk moved to another session: follow it on this same connection, so no
+                // sleep news queued behind this signal is lost and the delay lock stays held.
+                let moved = Desk::find(&bus, &dbus, &user)?;
+                std::mem::replace(&mut desk, moved).leave(&dbus);
+                eprintln!(
+                    "cockpit-host: following logind's lock for session {}",
+                    desk.path()
+                );
+                told.locked(desk.locked_hint()?)
             }
-            (p, SESSION_IFACE, "Lock") if p == session => told.locked(true),
-            (p, SESSION_IFACE, "Unlock") if p == session => told.locked(false),
-            (p, PROPERTIES_IFACE, "PropertiesChanged") if p == session => {
+            (p, SESSION_IFACE, "Lock") if p == desk.path() => told.locked(true),
+            (p, SESSION_IFACE, "Unlock") if p == desk.path() => told.locked(false),
+            (p, PROPERTIES_IFACE, "PropertiesChanged") if p == desk.path() => {
                 let hint = match changes(&message, SESSION_IFACE, "LockedHint") {
-                    Some(Some(value)) => bool::try_from(value).ok(),
-                    Some(None) => session_proxy
-                        .as_ref()
-                        .and_then(|proxy| proxy.get_property::<bool>("LockedHint").ok()),
-                    None => None,
+                    Change::To(value) => bool::try_from(value).ok(),
+                    Change::Unsaid => desk.locked_hint().ok(),
+                    Change::None => None,
                 };
                 match hint {
                     Some(hint) => told.locked(hint),
@@ -376,7 +425,7 @@ fn follow_logind(told: &mut Told) -> zbus::Result<Follow> {
             _ => true,
         };
         if !keep_on {
-            return Ok(Follow::Stop);
+            return Ok(());
         }
     }
     Err(zbus::Error::Failure("the system bus closed".into()))
@@ -394,20 +443,33 @@ fn properties_rule<'a>(path: &'a str, interface: &'a str) -> zbus::Result<MatchR
         .build())
 }
 
-/// Whether a PropertiesChanged `message` for `interface` touches `property`: Some with its new
-/// value, or Some(None) when it only says the value changed; None when it leaves it alone.
-fn changes(message: &Message, interface: &str, property: &str) -> Option<Option<OwnedValue>> {
-    let (iface, mut changed, invalidated) = message
-        .body()
-        .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
-        .ok()?;
+/// What a PropertiesChanged signal says of one property.
+#[derive(Debug, PartialEq)]
+enum Change {
+    /// It leaves the property alone.
+    None,
+    /// The property changed to this value.
+    To(OwnedValue),
+    /// The property changed; ask for its value.
+    Unsaid,
+}
+
+/// What a PropertiesChanged `message` for `interface` says of `property`.
+fn changes(message: &Message, interface: &str, property: &str) -> Change {
+    let Ok((iface, mut changed, invalidated)) =
+        message
+            .body()
+            .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
+    else {
+        return Change::None;
+    };
     if iface != interface {
-        return None;
+        return Change::None;
     }
     match changed.remove(property) {
-        Some(value) => Some(Some(value)),
-        None if invalidated.iter().any(|name| name == property) => Some(None),
-        None => None,
+        Some(value) => Change::To(value),
+        None if invalidated.iter().any(|name| name == property) => Change::Unsaid,
+        None => Change::None,
     }
 }
 

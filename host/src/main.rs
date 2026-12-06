@@ -28,7 +28,8 @@ use track::Track;
 
 const TICK: Duration = Duration::from_secs(1);
 /// How long the Host waits for a presence source's first word before it sends without it.
-const PRESENCE_GRACE: Duration = Duration::from_secs(5);
+/// Longer than logind's questions take together at the most, so only a hung source is waited out.
+const PRESENCE_GRACE: Duration = Duration::from_secs(15);
 /// How long the Host sleeps in Standby with nothing due; any event wakes it sooner.
 const STANDBY_REST: Duration = Duration::from_secs(3600);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -413,9 +414,14 @@ impl Host {
             }
         }
         let now = Instant::now();
-        live.next = if !standby || !live.tunnel || self.news || !known {
-            // Each second while in use; in Standby, once more to open the tunnel, to send the
-            // first Snapshot once a sample is taken and the presence known.
+        live.next = if !known {
+            // Each second, and at the latest when the Host stops waiting for presence.
+            (live.next + TICK)
+                .min(self.started + PRESENCE_GRACE)
+                .max(now)
+        } else if !standby || !live.tunnel || self.news {
+            // Each second while in use; in Standby, once more to open the tunnel or, with the
+            // first sample just taken, to send the first Snapshot.
             (live.next + TICK).max(now)
         } else if self.feed.running {
             // The run's end wakes the Host.

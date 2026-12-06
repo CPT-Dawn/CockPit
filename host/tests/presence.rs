@@ -315,12 +315,11 @@ fn follows_the_users_display_session_when_it_moves() {
     let rig = Rig::new();
     rig.tablet_present();
     let logind = Logind::start(&rig);
-    let host = start_on_logind(&rig, &logind);
+    let mut host = start_on_logind(&rig, &logind);
     let mut app = host.connect();
     app.next_snapshot();
     logind.set_display(OTHER_SESSION_PATH);
-    // The Host takes a new sleep lock once it follows the new session.
-    logind.wait_inhibitors(2);
+    host.wait_log(&format!("for session {OTHER_SESSION_PATH}"));
     logind.lock_other_session();
     app.snapshot_where(SOON, |s| presence(s) == "locked");
 }
@@ -368,14 +367,18 @@ fn sends_nothing_before_it_knows_whether_the_session_is_locked() {
         &rig,
         Setup {
             locked: true,
-            // Slower than the Host's first Snapshot, a second after it found the tablet.
-            delay: Duration::from_millis(1800),
+            // Each answer within the Host's patience, all three together far slower than the
+            // first Snapshot would come, a second after the Host found the tablet.
+            delay: Duration::from_millis(2500),
             ..Setup::default()
         },
     );
     let host = rig.start_on_logind(&logind);
     let mut app = host.connect();
-    assert_eq!(presence(&app.next_snapshot()), "locked");
+    let line = app
+        .next_line(Duration::from_secs(12))
+        .expect("no Snapshot once logind had answered");
+    assert_eq!(presence(&check_snapshot(&line)), "locked");
 }
 
 #[test]
@@ -391,4 +394,55 @@ fn an_app_that_connects_while_idle_does_not_wake_the_others() {
         .next_line(Duration::from_millis(500))
         .expect("no Snapshot for an app that connected during Standby");
     first.assert_silent(Duration::from_secs(2));
+}
+
+#[test]
+fn closes_the_link_before_sleep_when_the_display_session_has_just_moved() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.connect();
+    app.next_snapshot();
+    logind.set_display(OTHER_SESSION_PATH);
+    logind.prepare_for_sleep(true);
+    logind.wait_released(0);
+    app.assert_closed(Duration::from_millis(100));
+}
+
+#[test]
+fn wakes_when_the_display_session_moves_while_the_pc_sleeps() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.connect();
+    app.next_snapshot();
+    logind.prepare_for_sleep(true);
+    app.assert_closed(SOON);
+    let mut again = host.connect();
+    logind.set_display(OTHER_SESSION_PATH);
+    logind.prepare_for_sleep(false);
+    again.snapshot_where(SOON, |s| presence(s) == "active");
+}
+
+#[test]
+fn sends_without_a_silent_presence_source_once_its_patience_runs_out() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    // A compositor that takes the connection and never answers.
+    let compositor = rig.compositor();
+    compositor.freeze();
+    let host = rig.start_on_wayland();
+    let started = std::time::Instant::now();
+    let mut app = host.connect();
+    let line = app
+        .next_line(Duration::from_secs(20))
+        .expect("no Snapshot while a presence source stayed silent");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(14) && waited <= Duration::from_millis(15_500),
+        "the first Snapshot came after {waited:?}, not at the 15 s limit"
+    );
+    assert_eq!(presence(&check_snapshot(&line)), "active");
 }

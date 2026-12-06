@@ -44,11 +44,14 @@ impl Inhibitor {
 
 struct Manager {
     inhibitors: Arc<Mutex<Vec<Inhibitor>>>,
+    /// How long it takes to answer GetUser.
+    delay: Duration,
 }
 
 #[zbus::interface(name = "org.freedesktop.login1.Manager")]
 impl Manager {
     fn get_user(&self, _uid: u32) -> OwnedObjectPath {
+        thread::sleep(self.delay);
         OwnedObjectPath::try_from(USER_PATH).unwrap()
     }
 
@@ -69,12 +72,15 @@ impl Manager {
 struct User {
     /// The user's display session, or "/" when the user has none.
     display: &'static str,
+    /// How long it takes to answer for Display.
+    delay: Duration,
 }
 
 #[zbus::interface(name = "org.freedesktop.login1.User")]
 impl User {
     #[zbus(property)]
     fn display(&self) -> (String, OwnedObjectPath) {
+        thread::sleep(self.delay);
         let id = match self.display {
             "/" => "",
             path => path.rsplit('/').next().unwrap_or_default(),
@@ -108,7 +114,7 @@ impl Session {
 pub struct Setup {
     /// The graphical session's LockedHint.
     pub locked: bool,
-    /// How long the session takes to answer for its LockedHint.
+    /// How long logind takes to answer each question about the user and the session.
     pub delay: Duration,
     /// The user's display session, or "/" for none.
     pub display: &'static str,
@@ -157,6 +163,7 @@ impl Logind {
                 MANAGER_PATH,
                 Manager {
                     inhibitors: inhibitors.clone(),
+                    delay: setup.delay,
                 },
             )
             .unwrap()
@@ -164,6 +171,7 @@ impl Logind {
                 USER_PATH,
                 User {
                     display: setup.display,
+                    delay: setup.delay,
                 },
             )
             .unwrap()
