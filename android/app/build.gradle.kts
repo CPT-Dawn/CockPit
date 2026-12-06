@@ -52,6 +52,8 @@ android {
     }
 
     testOptions {
+        // The layout audit lays the full view out on the JVM, with its bundled fonts.
+        unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.systemProperty("cockpit.contract", rootProject.file("../contract").absolutePath)
         }
@@ -66,4 +68,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

@@ -47,6 +47,9 @@ class TelemetryTest {
         telemetry.step(1f)
         val settled = telemetry.cpu.glide.value
         assertEquals(0.375f, settled, 0.01f)
+        assertEquals("every glide moves with the frames", 71.5f, telemetry.cpuTemperature.glide.value, 2f)
+        assertEquals(20_752_302_080f / 33_347_502_080f, telemetry.ram.glide.value, 0.02f)
+        assertEquals(0.625f, telemetry.cores[0].value, 0.02f)
         val next = first.copy(generatedAt = first.generatedAt.plusSeconds(1), time = first.time.plusSeconds(1), cpuLoadPercent = 80.0)
         telemetry.heard(next)
         assertEquals(0.8f, telemetry.cpu.glide.target)

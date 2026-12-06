@@ -1,0 +1,126 @@
+package dev.cptdawn.cockpit
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.junit4.createComposeRule
+import dev.cptdawn.cockpit.panel.FullView
+import dev.cptdawn.cockpit.panel.LayoutAudit
+import dev.cptdawn.cockpit.panel.LocalAudit
+import dev.cptdawn.cockpit.panel.feedColumns
+import java.io.File
+import java.time.Instant
+import java.time.ZoneOffset
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** The full view lays out every reading whole: none cut short, none outside its panel or the screen. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w1280dp-h800dp-land-mdpi")
+class FullViewTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val contract = File(System.getProperty("cockpit.contract") ?: "../../contract")
+
+    private fun readings(path: String) =
+        Screen.LinkLost.after(LinkEvent.Line(File(contract, "examples/$path").readText())) as Screen.Readings
+
+    /** Lays [readings] out in the full view and returns every text it shows, after checking each fits. */
+    private fun shown(readings: Screen.Readings): List<String> {
+        val audit = LayoutAudit()
+        val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
+        // The panel's frame loop never ends, so the test clock moves only when told.
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(LocalAudit provides audit) { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertEquals(emptyList<String>(), audit.problems())
+        return audit.texts()
+    }
+
+    @Test
+    fun everyReadingOfAFullSnapshotShowsWhole() {
+        val texts = shown(readings("v1/full.json"))
+        val expected = listOf(
+            // The clock and date in the PC's zone (+05:30), and the uptime.
+            "23:30", ":01", "Sunday 6 December 2026", "8 h 46 min",
+            // The reactor: load, core count, temperature.
+            "38%", "4 CORES", "72 °C",
+            // The GPU: load, temperature, VRAM.
+            "23%", "52 °C", "2.0 / 8.0",
+            // RAM used of total, and available.
+            "19.3", " / 31.1 GiB", "11.7 GiB",
+            // Network down and up; disk read and write, in total and per disk.
+            "2.0", " MB/s", "300", " kB/s", "1.0", "/", "/boot", "0", " B/s",
+            // The track.
+            "NOW PLAYING", "Song A", "Artist One, Artist Two  ·  Album A",
+            // No alerts yet: all clear.
+            "ALL CLEAR",
+            // The bar feed: every section and row.
+            "CLAUDE", "5h", "3%", "weekly", "32%", "FACTORY", "lead-a", "waiting: ci OWNER/REPO#1198", "lead-b", "working", "queue", "empty", "CI", "runners", "9/10 busy",
+        )
+        assertEquals(emptyList<String>(), expected.filterNot { it in texts })
+    }
+
+    @Test
+    fun aBusyPcWithTwentyFourCoresManyDisksAlertsAndALongFeedStillFits() {
+        val base = readings("v1/full.json")
+        val until = base.time.plusSeconds(2 * 3_600 + 35 * 60)
+        fun meter(label: String, value: Double, text: String, tone: Tone = Tone.OK) = Row.Meter(label, value, text, tone, until)
+        fun text(label: String, text: String, tone: Tone = Tone.BUSY) = Row.Text(label, text, tone)
+        val feed = BarFeed(
+            stale = true,
+            chips = emptyList(),
+            sections = listOf(
+                Section("Claude", listOf(meter("5h", 0.29, "29%"), meter("weekly", 0.36, "36%"))),
+                Section("Codex", listOf(meter("5h", 0.67, "67%"), meter("weekly", 0.35, "35%"), text("plan", "plus", Tone.MUTED), text("reset credits", "none", Tone.MUTED))),
+                Section(
+                    "agy",
+                    listOf(
+                        text("Gemini Models", "5h 0% · weekly 0%", Tone.MUTED), meter("5h", 0.0, "0%"), meter("weekly", 0.0, "0%"),
+                        text("Claude and GPT models", "5h 85% · weekly 99%", Tone.MUTED), meter("5h", 0.85, "85%", Tone.WARN), meter("weekly", 0.99, "99%", Tone.CRITICAL),
+                    ),
+                    staleSince = base.time,
+                ),
+                Section("Factory", List(12) { text(if (it < 3) "batch1$it" else "wait", "lead-batch1$it on ci OWNER/REPOSITORY#12$it", Tone.MUTED) }),
+                Section("Lab", List(12) { text("phone slot $it (QPBY)", "leased to factory-sweep2-t11$it") }),
+                Section("CI", listOf(meter("runners", 0.4, "4/10 busy, 1 offline, 5 missing", Tone.WARN)) + List(7) { text("REPOSITORY#12$it", "pending") }),
+            ),
+        )
+        val busy = base.copy(
+            cpuLoadPercent = 100.0,
+            coreLoadPercent = List(24) { (it * 37 % 101).toDouble() },
+            cpuTemperatureCelsius = 96.0,
+            gpu = Gpu(100.0, 8_000_000_000, 8_585_740_288, 91.0),
+            ram = Ram(33_347_502_080, 32_000_000_000, 1_300_000_000),
+            network = Network(940_000_000.0, 2_100_000_000.0),
+            disks = List(7) { Disk("/mnt/archive-$it", 1_000_000_000_000, 920_000_000_000, 80_000_000_000, 999_000_000.0, 2_100_000_000.0) },
+            uptimeSeconds = 99 * 86_400 + 23 * 3_600,
+            track = Track("Weightless (Ambient Transmissions Vol. 2)", listOf("Marconi Union", "Just Mustard"), "Weightless (Ambient Transmissions)", playing = false),
+            alerts = listOf(Alert(Tone.WARN, "CPU 96 °C"), Alert(Tone.CRITICAL, "agy weekly 99 %"), Alert(Tone.WARN, "Tablet 46 °C"), Alert(Tone.WARN, "RAM 1.3 GB")),
+            feed = feed,
+        )
+        val texts = shown(busy)
+        assertTrue("the reactor counts every core: ${texts.filter { it.endsWith("CORES") }}", "24 CORES" in texts)
+        assertTrue("disks past the room left say how many more", "+3 more" in texts)
+    }
+
+    @Test
+    fun theFeedSplitsIntoColumnsWhereTheTallestIsShortest() {
+        fun section(title: String, rows: Int) = Section(title, List(rows) { Row.Text("r$it", "x", Tone.OK) })
+        val sections = listOf(section("Claude", 2), section("Codex", 4), section("agy", 6), section("Factory", 12), section("Lab", 12), section("CI", 8))
+        assertEquals(
+            listOf(listOf("Claude", "Codex", "agy"), listOf("Factory"), listOf("Lab"), listOf("CI")),
+            feedColumns(sections, 4).map { column -> column.map { it.title } },
+        )
+        assertEquals(listOf(listOf("Claude"), listOf("CI")), feedColumns(listOf(section("Claude", 2), section("CI", 1)), 4).map { column -> column.map { it.title } })
+    }
+}

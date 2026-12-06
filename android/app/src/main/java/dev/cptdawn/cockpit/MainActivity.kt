@@ -9,7 +9,11 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import android.widget.FrameLayout
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.ComposeView
+import dev.cptdawn.cockpit.panel.LocalPass
+import dev.cptdawn.cockpit.panel.Pass
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,11 +29,17 @@ class MainActivity : ComponentActivity() {
     /** The Host's time: the tablet's own clock may never have been set, so it is never read. */
     private val clock = HostClock()
 
+    /** The readings' recent history and motion, kept across link drops so the graphs resume. */
+    private val telemetry = Telemetry()
+
     private val link = Link { event ->
         val heardAt = SystemClock.elapsedRealtime()
         runOnUiThread {
             screen = screen.after(event)
-            (screen as? Screen.Readings)?.let { clock.heard(it.generatedAt, heardAt) }
+            (screen as? Screen.Readings)?.let {
+                clock.heard(it.generatedAt, heardAt)
+                telemetry.heard(it)
+            }
         }
     }
 
@@ -53,7 +63,23 @@ class MainActivity : ComponentActivity() {
         window.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
             if (visibility and View.SYSTEM_UI_FLAG_FULLSCREEN == 0) kiosk.systemBarsShown()
         }
-        setContent { CockPit(screen) }
+        // The still view keeps its pixels in a hardware layer; the live view on top draws what moves.
+        val still = ComposeView(this).apply {
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(screen, telemetry) } }
+        }
+        val live = ComposeView(this).apply {
+            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(screen, telemetry) } }
+        }
+        val stillFrame = FrameLayout(this).apply {
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            addView(still)
+        }
+        setContentView(FrameLayout(this).apply {
+            addView(stillFrame)
+            addView(live)
+        })
+        still.post { (still.getChildAt(0) as? View)?.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
     }
 
     override fun onStart() {

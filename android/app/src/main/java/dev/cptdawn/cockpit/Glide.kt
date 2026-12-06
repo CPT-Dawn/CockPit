@@ -33,6 +33,9 @@ class Glide(private val dampingRatio: Float = 1f, private val stiffness: Float =
     private var goal = initial
     private var wait = 0f
 
+    /** True until the glide has come to rest on its target. */
+    val moving: Boolean get() = value != target || velocity != 0f
+
     /** Heads for [target], after [delaySeconds] (a ripple's stagger); the value moves only as frames step it. */
     fun aim(target: Float, delaySeconds: Float = 0f) {
         this.target = target
