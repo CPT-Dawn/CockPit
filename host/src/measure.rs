@@ -190,11 +190,7 @@ impl Meter {
             .map(|before| now.at.seconds_since(before.at));
         let before = match elapsed {
             Some(seconds) if seconds > 0.0 => self.baseline.take().map(|b| (b, seconds)),
-            Some(_) => None,
-            None => {
-                self.baseline = None;
-                None
-            }
+            _ => None,
         };
         let rate = |pick: fn(&Baseline) -> &Option<Counters>, only: Option<&str>| {
             let (before, seconds) = before.as_ref()?;
