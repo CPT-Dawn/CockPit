@@ -20,6 +20,9 @@ const USER_PATH: &str = "/org/freedesktop/login1/user/_1000";
 pub const SESSION_PATH: &str = "/org/freedesktop/login1/session/_32";
 /// Another session of the same user, such as a text console, whose lock is not the desk's.
 pub const OTHER_SESSION_PATH: &str = "/org/freedesktop/login1/session/c1";
+/// A session logind names as the display but no longer serves, as when it ends at once: every
+/// question about it fails.
+pub const GONE_SESSION_PATH: &str = "/org/freedesktop/login1/session/c2";
 
 /// A delay or block lock a client took with Inhibit, held until the client closes its end.
 pub struct Inhibitor {

@@ -40,25 +40,44 @@ pub fn watch_idle(after: Duration, report: impl Fn(bool) -> bool + Send + 'stati
             told: None,
             stopped: false,
         };
-        let mut last_error = String::new();
-        loop {
-            let error = match follow_idle(timeout, &mut idle) {
-                Ok(()) => return,
-                Err(e) => e,
-            };
-            if !idle.tell(false) {
-                return;
-            }
-            if error != last_error {
-                eprintln!(
-                    "cockpit-host: no idle notices from Wayland: {error}; trying again every {}s",
-                    RETRY.as_secs()
-                );
-                last_error = error;
-            }
-            thread::sleep(RETRY);
-        }
+        keep_trying(
+            "idle notices from Wayland",
+            &mut idle,
+            |idle| follow_idle(timeout, idle),
+            // Until the compositor is back, someone is at the PC.
+            |idle| idle.tell(false),
+        );
     });
+}
+
+/// Follows a source with `follow` until it returns Ok, which it does once the Host has asked
+/// to stop. Each time it fails, `lost` tells the Host what the source can no longer say, and
+/// returns false when the Host asked to stop; then `follow` tries again after RETRY. A failure
+/// is logged once, until a different one comes.
+fn keep_trying<S>(
+    news: &str,
+    state: &mut S,
+    follow: impl Fn(&mut S) -> Result<(), String>,
+    lost: impl Fn(&mut S) -> bool,
+) {
+    let mut last_error = String::new();
+    loop {
+        let error = match follow(state) {
+            Ok(()) => return,
+            Err(e) => e,
+        };
+        if !lost(state) {
+            return;
+        }
+        if error != last_error {
+            eprintln!(
+                "cockpit-host: no {news}: {error}; trying again every {}s",
+                RETRY.as_secs()
+            );
+            last_error = error;
+        }
+        thread::sleep(RETRY);
+    }
 }
 
 struct Idle {
@@ -183,50 +202,50 @@ pub enum Login {
 }
 
 /// Calls `report` with each change logind announces for the user's display session and for the
-/// PC's sleep, on its own thread, until `report` returns false. Its first report, whether the
-/// session is locked, comes as soon as logind has answered, or failed to. It holds a sleep delay
-/// lock while the PC is awake, with or without a display session, and follows the user's display
-/// session as it moves. Without logind the PC counts as unlocked and awake; the Host tries again
-/// every 10 s.
-pub fn watch_logind(report: impl Fn(Login) -> bool + Send + 'static) {
+/// PC's sleep, until `report` returns false. Its first report, whether the session is locked,
+/// comes as soon as logind has answered, or failed to. It follows the user's display session as
+/// it moves, and holds a sleep delay lock while the PC is awake, with or without a display
+/// session. Lock and sleep each have a thread and a connection of their own, so nothing that
+/// goes wrong in following the session can cost the sleep news or the delay lock. Without
+/// logind the PC counts as unlocked and awake; the Host tries again every 10 s.
+pub fn watch_logind(report: impl Fn(Login) -> bool + Clone + Send + 'static) {
+    let lock = report.clone();
     thread::spawn(move || {
-        let mut told = Told {
-            report: &report,
+        let mut told = ToldLock {
+            report: lock,
             locked: None,
+        };
+        keep_trying(
+            "lock news from logind",
+            &mut told,
+            |told| follow_lock(told).map_err(|e| e.to_string()),
+            // Its word that the session unlocked may never come now.
+            |told| told.locked(false),
+        );
+    });
+    thread::spawn(move || {
+        let mut told = ToldSleep {
+            report,
             asleep: false,
         };
-        let mut last_error = String::new();
-        loop {
-            let error = match follow_logind(&mut told) {
-                Ok(()) => return,
-                Err(e) => e.to_string(),
-            };
-            // Its word that the PC woke, or unlocked, may never come now.
-            if !told.locked(false) || !told.awake() {
-                return;
-            }
-            if error != last_error {
-                eprintln!(
-                    "cockpit-host: no lock or sleep news from logind: {error}; trying again every {}s",
-                    RETRY.as_secs()
-                );
-                last_error = error;
-            }
-            thread::sleep(RETRY);
-        }
+        keep_trying(
+            "sleep news from logind",
+            &mut told,
+            |told| follow_sleep(told).map_err(|e| e.to_string()),
+            // Its word that the PC woke may never come now.
+            |told| told.awake(),
+        );
     });
 }
 
-/// What the Host has been told of logind's news.
-struct Told<'a> {
-    report: &'a dyn Fn(Login) -> bool,
+/// What the Host has been told of the session's lock.
+struct ToldLock<R> {
+    report: R,
     /// None before the first word.
     locked: Option<bool>,
-    /// Between a sleep reported and the wake that follows it.
-    asleep: bool,
 }
 
-impl Told<'_> {
+impl<R: Fn(Login) -> bool> ToldLock<R> {
     /// Tells the Host the lock state unless it already knows it; false when it asked to stop.
     fn locked(&mut self, now: bool) -> bool {
         if self.locked == Some(now) {
@@ -235,7 +254,16 @@ impl Told<'_> {
         self.locked = Some(now);
         (self.report)(Login::Locked(now))
     }
+}
 
+/// What the Host has been told of the PC's sleep.
+struct ToldSleep<R> {
+    report: R,
+    /// Between a sleep reported and the wake that follows it.
+    asleep: bool,
+}
+
+impl<R: Fn(Login) -> bool> ToldSleep<R> {
     /// Tells the Host the PC is about to sleep, handing it the delay lock.
     fn asleep(&mut self, delay: Option<OwnedFd>) -> bool {
         self.asleep = true;
@@ -250,6 +278,84 @@ impl Told<'_> {
         self.asleep = false;
         (self.report)(Login::Sleep(false, None))
     }
+}
+
+/// A connection to logind that hears the signals its rules ask for, from logind alone.
+struct Logind {
+    bus: Bus,
+    dbus: DBusProxy<'static>,
+    manager: Proxy<'static>,
+    /// The connection that owns logind's name: signals count only from it.
+    owner: String,
+    signals: MessageIterator,
+}
+
+impl Logind {
+    fn connect() -> zbus::Result<Logind> {
+        let bus = zbus::blocking::connection::Builder::system()?
+            .method_timeout(ANSWER)
+            .build()?;
+        let dbus = DBusProxy::new(&bus)?;
+        // Listening before each first look, so no change falls between the two.
+        let signals = MessageIterator::from(&bus);
+        dbus.add_match_rule(
+            MatchRule::builder()
+                .msg_type(Type::Signal)
+                .sender(DBUS)?
+                .interface(DBUS)?
+                .member("NameOwnerChanged")?
+                .arg(0, LOGIN1)?
+                .build(),
+        )?;
+        let owner = dbus.get_name_owner(LOGIN1.try_into()?)?.to_string();
+        let manager = Proxy::new(&bus, LOGIN1, MANAGER_PATH, MANAGER_IFACE)?;
+        Ok(Logind {
+            bus,
+            dbus,
+            manager,
+            owner,
+            signals,
+        })
+    }
+
+    /// Hears the signals `rule` matches from now on.
+    fn listen(&self, rule: MatchRule) -> zbus::Result<()> {
+        Ok(self.dbus.add_match_rule(rule)?)
+    }
+
+    /// The next signal from logind; an error once logind restarts or the bus closes.
+    fn next(&mut self) -> zbus::Result<Message> {
+        for message in self.signals.by_ref() {
+            let message = message?;
+            let header = message.header();
+            if header.message_type() != Type::Signal {
+                continue;
+            }
+            let (sender, _, _, member) = names(&header);
+            if sender == DBUS && member == "NameOwnerChanged" {
+                if let Ok((name, _, _)) = message.body().deserialize::<(String, String, String)>()
+                    && name == LOGIN1
+                {
+                    return Err(zbus::Error::Failure("logind restarted".into()));
+                }
+                continue;
+            }
+            if sender == self.owner {
+                return Ok(message);
+            }
+        }
+        Err(zbus::Error::Failure("the system bus closed".into()))
+    }
+}
+
+/// A signal's sender, path, interface and member, each empty when it has none.
+fn names<'h>(header: &'h zbus::message::Header) -> (&'h str, &'h str, &'h str, &'h str) {
+    (
+        header.sender().map(|s| s.as_str()).unwrap_or_default(),
+        header.path().map(|p| p.as_str()).unwrap_or_default(),
+        header.interface().map(|i| i.as_str()).unwrap_or_default(),
+        header.member().map(|m| m.as_str()).unwrap_or_default(),
+    )
 }
 
 /// The user's display session as the watcher follows it.
@@ -289,31 +395,17 @@ impl Desk {
     }
 }
 
-fn follow_logind(told: &mut Told) -> zbus::Result<()> {
-    let bus = zbus::blocking::connection::Builder::system()?
-        .method_timeout(ANSWER)
-        .build()?;
-    let dbus = DBusProxy::new(&bus)?;
-    // Signals count only from the connection that owns logind's name.
-    let logind = dbus.get_name_owner(LOGIN1.try_into()?)?.to_string();
-    let manager = Proxy::new(&bus, LOGIN1, MANAGER_PATH, MANAGER_IFACE)?;
+/// Follows the lock of the user's display session, wherever it moves.
+fn follow_lock(told: &mut ToldLock<impl Fn(Login) -> bool>) -> zbus::Result<()> {
+    let mut logind = Logind::connect()?;
     // A user service is in no session of its own: the user's display session is the desk's.
     // SAFETY: getuid cannot fail and touches no memory.
     let uid = unsafe { libc::getuid() };
-    let user_path: OwnedObjectPath = manager.call("GetUser", &(uid,))?;
-    let user = uncached(&bus, &user_path, USER_IFACE)?;
-    let signals = MessageIterator::from(&bus);
-    // Listening before each first look, so no change falls between the two.
+    let user_path: OwnedObjectPath = logind.manager.call("GetUser", &(uid,))?;
+    let user = uncached(&logind.bus, &user_path, USER_IFACE)?;
     for rule in [
-        MatchRule::builder()
-            .msg_type(Type::Signal)
-            .sender(LOGIN1)?
-            .path(MANAGER_PATH)?
-            .interface(MANAGER_IFACE)?
-            .member("PrepareForSleep")?
-            .build(),
         properties_rule(user_path.as_str(), USER_IFACE)?,
-        // Every session's, since the desk may move to one at any moment.
+        // Every session's, since the desk may move to any of them at any moment.
         MatchRule::builder()
             .msg_type(Type::Signal)
             .sender(LOGIN1)?
@@ -328,74 +420,35 @@ fn follow_logind(told: &mut Told) -> zbus::Result<()> {
             .member("PropertiesChanged")?
             .arg(0, SESSION_IFACE)?
             .build(),
-        MatchRule::builder()
-            .msg_type(Type::Signal)
-            .sender(DBUS)?
-            .interface(DBUS)?
-            .member("NameOwnerChanged")?
-            .arg(0, LOGIN1)?
-            .build(),
     ] {
-        dbus.add_match_rule(rule)?;
+        logind.listen(rule)?;
     }
-    let mut desk = Desk::find(&bus, &user)?;
+    let mut desk = Desk::find(&logind.bus, &user)?;
     if !told.locked(desk.locked_hint()?) {
         return Ok(());
     }
-    let mut inhibitor = inhibit(&manager);
     eprintln!(
-        "cockpit-host: following logind's lock and sleep for session {}",
+        "cockpit-host: following logind's lock for session {}",
         desk.path()
     );
-    for message in signals {
-        let message: Message = message?;
+    loop {
+        let message = logind.next()?;
         let header = message.header();
-        if header.message_type() != Type::Signal {
-            continue;
-        }
-        let sender = header.sender().map(|s| s.as_str()).unwrap_or_default();
-        let path = header.path().map(|p| p.as_str()).unwrap_or_default();
-        let interface = header.interface().map(|i| i.as_str()).unwrap_or_default();
-        let member = header.member().map(|m| m.as_str()).unwrap_or_default();
-        if sender == DBUS && member == "NameOwnerChanged" {
-            if let Ok((name, _, _)) = message.body().deserialize::<(String, String, String)>()
-                && name == LOGIN1
-            {
-                return Err(zbus::Error::Failure("logind restarted".into()));
-            }
-            continue;
-        }
-        if sender != logind {
-            continue;
-        }
-        let keep_on = match (path, interface, member) {
-            (MANAGER_PATH, MANAGER_IFACE, "PrepareForSleep") => {
-                let Ok(start) = message.body().deserialize::<bool>() else {
-                    continue;
-                };
-                if start {
-                    told.asleep(inhibitor.take())
-                } else {
-                    inhibitor = inhibit(&manager);
-                    told.awake()
-                }
-            }
-            (p, PROPERTIES_IFACE, "PropertiesChanged") if p == user_path.as_str() => {
+        let keep_on = match names(&header) {
+            (_, p, PROPERTIES_IFACE, "PropertiesChanged") if p == user_path.as_str() => {
                 if changes(&message, USER_IFACE, "Display") == Change::None {
                     continue;
                 }
-                // The desk moved to another session: follow it on this same connection, so no
-                // sleep news queued behind this signal is lost and the delay lock stays held.
-                desk = Desk::find(&bus, &user)?;
+                desk = Desk::find(&logind.bus, &user)?;
                 eprintln!(
                     "cockpit-host: following logind's lock for session {}",
                     desk.path()
                 );
                 told.locked(desk.locked_hint()?)
             }
-            (p, SESSION_IFACE, "Lock") if p == desk.path() => told.locked(true),
-            (p, SESSION_IFACE, "Unlock") if p == desk.path() => told.locked(false),
-            (p, PROPERTIES_IFACE, "PropertiesChanged") if p == desk.path() => {
+            (_, p, SESSION_IFACE, "Lock") if p == desk.path() => told.locked(true),
+            (_, p, SESSION_IFACE, "Unlock") if p == desk.path() => told.locked(false),
+            (_, p, PROPERTIES_IFACE, "PropertiesChanged") if p == desk.path() => {
                 let hint = match changes(&message, SESSION_IFACE, "LockedHint") {
                     Change::To(value) => bool::try_from(value).ok(),
                     Change::Unsaid => desk.locked_hint().ok(),
@@ -412,7 +465,42 @@ fn follow_logind(told: &mut Told) -> zbus::Result<()> {
             return Ok(());
         }
     }
-    Err(zbus::Error::Failure("the system bus closed".into()))
+}
+
+/// Follows the PC's sleep, holding a delay lock on it while the PC is awake.
+fn follow_sleep(told: &mut ToldSleep<impl Fn(Login) -> bool>) -> zbus::Result<()> {
+    let mut logind = Logind::connect()?;
+    logind.listen(
+        MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender(LOGIN1)?
+            .path(MANAGER_PATH)?
+            .interface(MANAGER_IFACE)?
+            .member("PrepareForSleep")?
+            .build(),
+    )?;
+    let mut inhibitor = inhibit(&logind.manager);
+    eprintln!("cockpit-host: following logind's sleep");
+    loop {
+        let message = logind.next()?;
+        let header = message.header();
+        let (_, path, interface, member) = names(&header);
+        if (path, interface, member) != (MANAGER_PATH, MANAGER_IFACE, "PrepareForSleep") {
+            continue;
+        }
+        let Ok(start) = message.body().deserialize::<bool>() else {
+            continue;
+        };
+        let keep_on = if start {
+            told.asleep(inhibitor.take())
+        } else {
+            inhibitor = inhibit(&logind.manager);
+            told.awake()
+        };
+        if !keep_on {
+            return Ok(());
+        }
+    }
 }
 
 /// Matches logind's PropertiesChanged for `interface` on the object at `path`.

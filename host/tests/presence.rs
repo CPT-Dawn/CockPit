@@ -468,3 +468,18 @@ fn heeds_a_lock_that_comes_as_soon_as_the_display_session_moves() {
     logind.lock_other_session();
     app.snapshot_where(SOON, |s| presence(s) == "locked");
 }
+
+#[test]
+fn closes_the_link_before_sleep_when_the_moved_display_session_cannot_be_read() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.connect();
+    app.next_snapshot();
+    logind.set_display(GONE_SESSION_PATH);
+    logind.prepare_for_sleep(true);
+    logind.wait_released(0);
+    // By the time the PC may sleep, the link is already closed.
+    app.assert_closed(Duration::from_millis(100));
+}
