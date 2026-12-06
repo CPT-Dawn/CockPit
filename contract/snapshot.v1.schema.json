@@ -157,6 +157,10 @@
         }
       }
     },
+    "presence": {
+      "description": "Whether someone is at the PC: active, idle (no input for the Host's idle_minutes, from Wayland's ext-idle-notify) or locked (logind's lock). Locked wins over idle. While it is idle or locked the app shows Standby and the Host sends only on change. Hosts before it sent none; a reader takes a missing or unknown value as active.",
+      "enum": ["active", "idle", "locked"]
+    },
     "utc_offset_seconds": {
       "description": "The PC's local time zone at generated_at, in seconds east of UTC, so the clock and date read as the PC's. At most 18 hours either way, as java.time holds them; absent when the Host cannot tell or the zone lies further out, and the app then uses the tablet's zone.",
       "type": "integer",

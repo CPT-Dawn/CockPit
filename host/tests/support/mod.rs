@@ -12,6 +12,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
+
+mod compositor;
+mod logind;
+pub use compositor::*;
+pub use logind::*;
 pub const SERIAL: &str = "FAKE-TABLET-0001";
 pub const LAB_PHONE: &str = "FAKE-LAB-PHONE-0042";
 /// The port the app listens on inside the tablet; the contract fixes it.
@@ -279,6 +284,14 @@ impl Rig {
             .env("HOME", self.dir.path())
             .env("FAKE_ADB_DIR", self.adb_dir())
             .env("FAKE_FACTORY_DIR", self.factory_dir())
+            // Never the PC's own system bus: its logind would lock and sleep with the PC.
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!(
+                    "unix:path={}",
+                    self.dir.path().join("no-system-bus").display()
+                ),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -287,6 +300,39 @@ impl Rig {
 
     pub fn start(&self) -> Host {
         self.spawn(self.command())
+    }
+
+    /// The runtime directory the Host is given, where a fake compositor puts its socket.
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.dir.path().to_path_buf()
+    }
+
+    /// A fake Wayland compositor in the rig's runtime directory.
+    pub fn compositor(&self) -> Compositor {
+        Compositor::start(self.runtime_dir())
+    }
+
+    /// The Host with the rig's fake compositor as its Wayland display.
+    pub fn start_on_wayland(&self) -> Host {
+        self.start_on_desk(Some(()), None)
+    }
+
+    /// The Host with `logind`'s bus as its system bus.
+    pub fn start_on_logind(&self, logind: &Logind) -> Host {
+        self.start_on_desk(None, Some(logind))
+    }
+
+    /// The Host on the rig's fake compositor when `wayland` is Some, and on `logind`'s bus.
+    pub fn start_on_desk(&self, wayland: Option<()>, logind: Option<&Logind>) -> Host {
+        let mut cmd = self.command();
+        if wayland.is_some() {
+            cmd.env("XDG_RUNTIME_DIR", self.runtime_dir())
+                .env("WAYLAND_DISPLAY", WAYLAND_DISPLAY);
+        }
+        if let Some(logind) = logind {
+            cmd.env("DBUS_SYSTEM_BUS_ADDRESS", &logind.bus.address);
+        }
+        self.spawn(cmd)
     }
 
     /// The Host with `bus` as its D-Bus session bus.
@@ -361,11 +407,16 @@ pub struct Bus {
 
 impl Bus {
     pub fn start(rig: &Rig) -> Bus {
+        Bus::start_at(rig, "bus")
+    }
+
+    /// A private bus listening at `name` in the rig's directory.
+    pub fn start_at(rig: &Rig, name: &str) -> Bus {
         let mut child = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .arg(format!(
                 "--address=unix:path={}",
-                rig.dir.path().join("bus").display()
+                rig.dir.path().join(name).display()
             ))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -495,6 +546,37 @@ impl Client {
     pub fn drain(&mut self, within: Duration) {
         while let Some(line) = self.next_line(within) {
             check_snapshot(&line);
+        }
+    }
+
+    /// Asserts that the Host has closed the connection, or does within `within`, sending no
+    /// more Snapshots first.
+    pub fn assert_closed(&mut self, within: Duration) {
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(within))
+            .unwrap();
+        let mut line = String::new();
+        match self.reader.read_line(&mut line) {
+            Ok(0) => {}
+            Ok(_) => panic!("the Host sent a Snapshot instead of closing: {line}"),
+            Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+            Err(e) => panic!("the Host did not close the connection within {within:?}: {e}"),
+        }
+    }
+
+    /// Asserts that every Snapshot the Host sends for `quiet`, if any, satisfies `ok`.
+    pub fn assert_silent_or(&mut self, quiet: Duration, ok: impl Fn(&Value) -> bool) {
+        let deadline = Instant::now() + quiet;
+        while let Some(line) = self.next_line(deadline.saturating_duration_since(Instant::now())) {
+            let snapshot = check_snapshot(&line);
+            assert!(
+                ok(&snapshot),
+                "the Host sent an unwanted Snapshot: {snapshot}"
+            );
+            if Instant::now() >= deadline {
+                return;
+            }
         }
     }
 

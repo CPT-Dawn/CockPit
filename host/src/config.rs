@@ -29,7 +29,17 @@ pub struct Config {
     /// How long one `factory bar --json` may take before the Host ends it and marks the feed stale.
     #[serde(default = "default_feed_timeout")]
     pub feed_timeout_seconds: u64,
+    /// How many minutes without input make the PC idle, which puts the CockPit in Standby.
+    #[serde(default = "default_idle_minutes")]
+    pub idle_minutes: u64,
 }
+
+fn default_idle_minutes() -> u64 {
+    5
+}
+
+/// The longest idle threshold Wayland can take: its timeout is a 32-bit count of milliseconds.
+const MAX_IDLE_MINUTES: u64 = u32::MAX as u64 / 60_000;
 
 fn default_feed_timeout() -> u64 {
     30
@@ -58,7 +68,17 @@ impl Config {
         if config.serial.trim().is_empty() {
             return Err(format!("{}: serial is empty", path.display()));
         }
+        if !(1..=MAX_IDLE_MINUTES).contains(&config.idle_minutes) {
+            return Err(format!(
+                "{}: idle_minutes must be from 1 to {MAX_IDLE_MINUTES}",
+                path.display()
+            ));
+        }
         Ok(config)
+    }
+
+    pub fn idle_after(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.idle_minutes * 60)
     }
 
     pub fn gpu(&self) -> GpuSource {

@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -32,10 +33,24 @@ class MainActivity : ComponentActivity() {
     /** The readings' recent history and motion, kept across link drops so the graphs resume. */
     private val telemetry = Telemetry()
 
+    /** The window brightness the current view asked for; NaN before the first. */
+    private var brightness = Float.NaN
+
+    /** Shows [next], dimming the window for Standby and to the minimum when black. */
+    private fun show(next: Screen) {
+        screen = next
+        val own = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_BRIGHTNESS)
+        val wanted = next.view.brightness(own)
+        if (wanted != brightness) {
+            brightness = wanted
+            window.attributes = window.attributes.apply { screenBrightness = wanted }
+        }
+    }
+
     private val link = Link { event ->
         val heardAt = SystemClock.elapsedRealtime()
         runOnUiThread {
-            screen = screen.after(event)
+            show(screen.after(event))
             (screen as? Screen.Readings)?.let {
                 clock.heard(it.generatedAt, heardAt)
                 telemetry.heard(it)
@@ -60,6 +75,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        show(screen)
         window.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
             if (visibility and View.SYSTEM_UI_FLAG_FULLSCREEN == 0) kiosk.systemBarsShown()
         }
@@ -100,7 +116,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         link.stop()
         ticker.removeCallbacks(tick)
-        screen = Screen.LinkLost
+        show(Screen.LinkLost)
         super.onStop()
     }
 
@@ -116,4 +132,9 @@ class MainActivity : ComponentActivity() {
     override fun onKeyUp(keyCode: Int, event: KeyEvent) = true
 
     override fun onKeyLongPress(keyCode: Int, event: KeyEvent) = true
+
+    private companion object {
+        /** Android's default backlight setting, for a tablet that reports none. */
+        const val DEFAULT_BRIGHTNESS = 102
+    }
 }

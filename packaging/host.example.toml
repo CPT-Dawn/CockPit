@@ -15,3 +15,8 @@ port = 47800
 # How long one `factory bar --json` may run before the Host ends it and marks the feed stale.
 # The Host finds factory on its PATH and runs it at most every 30 s while the tablet is present.
 # feed_timeout_seconds = 30
+
+# How many minutes without keyboard or mouse input make the PC idle, which dims the tablet to
+# Standby. The Host learns it from the Wayland compositor (ext-idle-notify); locking the session
+# dims it at once.
+# idle_minutes = 5

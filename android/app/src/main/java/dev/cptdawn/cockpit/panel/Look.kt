@@ -76,6 +76,9 @@ object Type {
 /** True for a code point in the private-use planes, where Nerd Fonts keeps its glyphs. */
 private fun isGlyph(codePoint: Int): Boolean = codePoint in 0xE000..0xF8FF || codePoint >= 0xF0000
 
+/** Only the mono face's regular weight keeps Nerd Fonts' glyphs (see android/fonts/README.md). */
+private val GLYPH = SpanStyle(fontFamily = Faces.mono, fontWeight = FontWeight.Normal)
+
 /**
  * [text] with each Nerd Font glyph set in [Faces.mono], the one face that carries them, so a
  * factory label like "3/3 \uDB82\uDD89 0" draws its icons in whatever face the rest uses.
@@ -86,7 +89,7 @@ fun withGlyphs(text: String): AnnotatedString =
         while (i < text.length) {
             val codePoint = text.codePointAt(i)
             val length = Character.charCount(codePoint)
-            if (isGlyph(codePoint)) withStyle(SpanStyle(fontFamily = Faces.mono)) { append(text, i, i + length) } else append(text, i, i + length)
+            if (isGlyph(codePoint)) withStyle(GLYPH) { append(text, i, i + length) } else append(text, i, i + length)
             i += length
         }
     }

@@ -1,0 +1,165 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-06T18:00:01.250Z",
+  "presence": "locked",
+  "system": {
+    "cpu": {
+      "load_percent": 37.5,
+      "core_load_percent": [
+        62.5,
+        12,
+        100,
+        0
+      ],
+      "temperature_celsius": 71.5
+    },
+    "ram": {
+      "total_bytes": 33347502080,
+      "used_bytes": 20752302080,
+      "available_bytes": 12595200000
+    },
+    "gpu": {
+      "load_percent": 23,
+      "vram_used_bytes": 2147483648,
+      "vram_total_bytes": 8585740288,
+      "temperature_celsius": 52
+    },
+    "disks": [
+      {
+        "mount_point": "/",
+        "total_bytes": 1006632960000,
+        "used_bytes": 332188876800,
+        "available_bytes": 623242854400,
+        "read_bytes_per_second": 1024000,
+        "write_bytes_per_second": 2048000
+      },
+      {
+        "mount_point": "/boot",
+        "total_bytes": 1071624192,
+        "used_bytes": 150994944,
+        "available_bytes": 920629248,
+        "read_bytes_per_second": 0,
+        "write_bytes_per_second": 0
+      }
+    ],
+    "network": {
+      "receive_bytes_per_second": 2000000,
+      "transmit_bytes_per_second": 300000
+    },
+    "uptime_seconds": 31582
+  },
+  "utc_offset_seconds": 19800,
+  "track": {
+    "title": "Song A",
+    "artists": [
+      "Artist One",
+      "Artist Two"
+    ],
+    "album": "Album A",
+    "playing": true
+  },
+  "bar_feed": {
+    "stale": false,
+    "feed": {
+      "version": 1,
+      "generated": "2026-12-06T18:00:00.000Z",
+      "glance": [
+        {
+          "id": "claude",
+          "label": "󰚩",
+          "text": "32%",
+          "tone": "ok",
+          "tooltip": "Claude: 5h 3%, weekly 32%"
+        },
+        {
+          "id": "agy",
+          "label": "󰊭",
+          "text": "99%",
+          "tone": "critical"
+        },
+        {
+          "id": "factory",
+          "label": "󰈏",
+          "text": "2 working",
+          "tone": "busy"
+        },
+        {
+          "id": "ci",
+          "label": "󰅙",
+          "text": "1 failing",
+          "tone": "warn"
+        },
+        {
+          "id": "lab",
+          "label": "󰄜",
+          "text": "3/3 󰦉 0 󰆼 4",
+          "tone": "muted"
+        }
+      ],
+      "sections": [
+        {
+          "id": "claude",
+          "title": "Claude",
+          "rows": [
+            {
+              "kind": "meter",
+              "label": "5h",
+              "value": 0.03,
+              "text": "3%",
+              "tone": "ok",
+              "until": "2026-12-06T20:14:31.250Z"
+            },
+            {
+              "kind": "meter",
+              "label": "weekly",
+              "value": 0.32,
+              "text": "32%",
+              "tone": "ok",
+              "until": "2026-12-08T11:00:00.000Z"
+            }
+          ]
+        },
+        {
+          "id": "factory",
+          "title": "Factory",
+          "note": "2 leads",
+          "rows": [
+            {
+              "kind": "text",
+              "label": "lead-a",
+              "text": "waiting: ci OWNER/REPO#1198",
+              "tone": "muted",
+              "url": "https://github.com/OWNER/REPO/pull/1198"
+            },
+            {
+              "kind": "text",
+              "label": "lead-b",
+              "text": "working",
+              "tone": "busy"
+            },
+            {
+              "kind": "text",
+              "label": "queue",
+              "text": "empty"
+            }
+          ]
+        },
+        {
+          "id": "ci",
+          "title": "CI",
+          "error": "2 runners missing",
+          "stale_since": "2026-12-06T17:50:00.000Z",
+          "rows": [
+            {
+              "kind": "meter",
+              "label": "runners",
+              "value": 0.9,
+              "text": "9/10 busy",
+              "tone": "critical"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
