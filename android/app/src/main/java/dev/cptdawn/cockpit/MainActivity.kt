@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -38,7 +39,8 @@ class MainActivity : ComponentActivity() {
     /** Shows [next], dimming the window for Standby and to the minimum when black. */
     private fun show(next: Screen) {
         screen = next
-        val wanted = next.view.brightness
+        val own = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_BRIGHTNESS)
+        val wanted = next.view.brightness(own)
         if (wanted != brightness) {
             brightness = wanted
             window.attributes = window.attributes.apply { screenBrightness = wanted }
@@ -130,4 +132,9 @@ class MainActivity : ComponentActivity() {
     override fun onKeyUp(keyCode: Int, event: KeyEvent) = true
 
     override fun onKeyLongPress(keyCode: Int, event: KeyEvent) = true
+
+    private companion object {
+        /** Android's default backlight setting, for a tablet that reports none. */
+        const val DEFAULT_BRIGHTNESS = 102
+    }
 }

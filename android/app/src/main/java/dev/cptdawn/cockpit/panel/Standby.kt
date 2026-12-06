@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,9 +43,9 @@ const val STANDBY_FPS = 30
 /** Where Standby's blocks sit in the 1280x800 design space. */
 private object StandbyGrid {
     val status = Area(48f, 36f, 600f, 20f)
-    val clock = Area(140f, 128f, 1000f, 232f)
-    val glancesHeader = Area(72f, 438f, 1136f, 18f)
-    const val TILES_TOP = 466f
+    val clock = Area(140f, 116f, 1000f, 232f)
+    val glancesHeader = Area(72f, 420f, 1136f, 18f)
+    const val TILES_TOP = 450f
     const val TILE_WIDTH = 176f
     const val TILE_HEIGHT = 84f
     const val TILE_GAP = 16f
@@ -139,7 +140,7 @@ private fun StandbyClock(time: String, date: String) {
                     standbyClock,
                     with(density) { Modifier.size(big.width("00:00").toDp(), big.inkHeight.toDp()) }.then(auditedText(hm)),
                     color = Palette.text.copy(alpha = 0.92f),
-                    alpha = { i -> if (i == 2) 0.55f else 1f },
+                    alpha = { i -> if (i == 2) 0.6f else 1f },
                 )
                 val seconds = ":" + time.substring(6, 8)
                 val small = rememberGlyphs(standbySeconds)
@@ -160,21 +161,27 @@ private fun StandbyClock(time: String, date: String) {
 @Composable
 private fun GlancesHeader(stale: Boolean) {
     Block(StandbyGrid.glancesHeader) {
-        Spacer(
-            Modifier.fillMaxSize().still {
-                val line = Brush.horizontalGradient(listOf(Color.Transparent, Palette.outline.copy(alpha = 0.18f), Color.Transparent))
-                onDrawBehind { drawLine(line, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 1.dp.toPx()) }
-            },
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.still { onDrawBehind { drawRect(Palette.void) } }.padding(horizontal = 14.dp)) {
-                Row {
-                    Txt("FACTORY GLANCES", Type.label.copy(color = Palette.muted))
-                    if (stale) Txt("  ·  STALE", Type.label.copy(color = Palette.amber))
-                }
-            }
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Hairline(Modifier.weight(1f), fadesTo = Alignment.Start)
+            Spacer(Modifier.width(16.dp))
+            Txt("FACTORY GLANCES", Type.label.copy(color = Palette.muted))
+            if (stale) Txt("  ·  STALE", Type.label.copy(color = Palette.amber))
+            Spacer(Modifier.width(16.dp))
+            Hairline(Modifier.weight(1f), fadesTo = Alignment.End)
         }
     }
+}
+
+/** A 1 dp rule that fades out towards one end. */
+@Composable
+private fun Hairline(modifier: Modifier, fadesTo: Alignment.Horizontal) {
+    Spacer(
+        modifier.fillMaxHeight().still {
+            val lit = Palette.outline.copy(alpha = 0.2f)
+            val line = Brush.horizontalGradient(if (fadesTo == Alignment.Start) listOf(Color.Transparent, lit) else listOf(lit, Color.Transparent))
+            onDrawBehind { drawLine(line, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 1.dp.toPx()) }
+        },
+    )
 }
 
 /** One glance on its glass tile: its tone's dot and what it watches, then its glyph and text. */

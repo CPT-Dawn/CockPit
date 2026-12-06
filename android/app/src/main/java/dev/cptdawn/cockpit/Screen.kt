@@ -1,6 +1,7 @@
 package dev.cptdawn.cockpit
 
 import java.time.Instant
+import kotlin.math.roundToInt
 import java.time.ZoneOffset
 import java.time.format.DateTimeParseException
 import kotlinx.serialization.json.Json
@@ -56,20 +57,32 @@ sealed interface Screen {
 /** Whether someone is at the PC, as the Host learns it from Wayland and logind. */
 enum class Presence { ACTIVE, IDLE, LOCKED }
 
-/**
- * What the tablet shows, and the window's [brightness] for it: 0 to 1, or -1 for the tablet's
- * own setting (Android's BRIGHTNESS_OVERRIDE_NONE).
- */
-enum class View(val brightness: Float) {
-    FULL(-1f),
+/** What the tablet shows. */
+enum class View {
+    FULL,
 
     /** Clock, glances and alerts, dimmed, while the PC is idle or locked. */
-    STANDBY(0.1f),
+    STANDBY,
 
     /** No link to the Host (the PC asleep, off, or unplugged): black at minimum brightness. */
-    BLACK(0f),
-    UPDATE_APP(-1f),
+    BLACK,
+    UPDATE_APP,
 }
+
+/** The darkest Standby gets, of 255: still lit enough to read in a dark room. */
+private const val STANDBY_FLOOR = 2
+
+/**
+ * The window's brightness for this view, from 0 to 1, or -1 to leave the backlight to the
+ * tablet's own setting (Android's BRIGHTNESS_OVERRIDE_NONE). [own] is that setting, 0 to 255:
+ * Standby takes a third of it, so it always dims, however the owner set the tablet.
+ */
+fun View.brightness(own: Int): Float =
+    when (this) {
+        View.FULL, View.UPDATE_APP -> -1f
+        View.STANDBY -> (own / 3f).roundToInt().coerceAtLeast(STANDBY_FLOOR) / 255f
+        View.BLACK -> 0f
+    }
 
 /** The view for this screen: Standby while the PC is idle or locked, black without a link. */
 val Screen.view: View

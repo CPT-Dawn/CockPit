@@ -56,11 +56,23 @@ class ViewTest {
     }
 
     @Test
-    fun standbyIsDimAndBlackIsAtMinimumBrightness() {
-        // The full view keeps the tablet's own brightness: Android's BRIGHTNESS_OVERRIDE_NONE.
-        assertEquals(-1f, View.FULL.brightness)
-        assertEquals(-1f, View.UPDATE_APP.brightness)
-        assertEquals(0f, View.BLACK.brightness)
-        assertEquals(true, View.STANDBY.brightness > 0f && View.STANDBY.brightness <= 0.2f)
+    fun theFullViewKeepsTheTabletsOwnBrightness() {
+        // Android's BRIGHTNESS_OVERRIDE_NONE: the window leaves the backlight to the tablet's setting.
+        assertEquals(-1f, View.FULL.brightness(own = 102))
+        assertEquals(-1f, View.UPDATE_APP.brightness(own = 102))
+    }
+
+    @Test
+    fun standbyDimsToAThirdOfTheTabletsOwnBrightnessButStaysLit() {
+        assertEquals(34f / 255, View.STANDBY.brightness(own = 102), 0.0001f)
+        assertEquals(85f / 255, View.STANDBY.brightness(own = 255), 0.0001f)
+        // A tablet already at its dimmest still dims a little, never to dark.
+        assertEquals(3f / 255, View.STANDBY.brightness(own = 10), 0.0001f)
+        assertEquals(2f / 255, View.STANDBY.brightness(own = 1), 0.0001f)
+    }
+
+    @Test
+    fun blackIsAtMinimumBrightness() {
+        assertEquals(0f, View.BLACK.brightness(own = 102))
     }
 }
