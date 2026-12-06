@@ -40,7 +40,7 @@ beforeEach(() => {
   home = join(dir, "home");
   log = join(dir, "log");
   for (const d of [join(repo, "scripts"), join(repo, "android"), join(dir, "bin"), log, home]) mkdirSync(d, { recursive: true });
-  cpSync(join(import.meta.dir, "deploy.ts"), join(repo, "scripts/deploy.ts"));
+  for (const script of ["deploy.ts", "tablet.ts"]) cpSync(join(import.meta.dir, script), join(repo, "scripts", script));
   cpSync(join(fakes, "gradlew"), join(repo, "android/gradlew"));
   cpSync(join(fakes, "adb"), join(dir, "bin/adb"));
   writeFileSync(join(repo, ".gitignore"), `/${SECRETS}\n/android/app/build/\n`);
