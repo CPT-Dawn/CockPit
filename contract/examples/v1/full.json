@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-06T18:00:01.250Z",
+  "system": {
+    "cpu": {
+      "load_percent": 37.5
+    },
+    "ram": {
+      "total_bytes": 33347502080,
+      "used_bytes": 20752302080,
+      "available_bytes": 12595200000
+    }
+  }
+}

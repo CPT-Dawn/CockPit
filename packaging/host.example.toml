@@ -1,0 +1,8 @@
+# The CockPit Host's config. Copy it to ~/.config/cockpit/host.toml (mode 600) and set the
+# serial: `adb devices` lists it while the tablet is plugged in. It never goes into the repo.
+
+# The tablet's adb serial. The Host watches only this device and sends commands to no other.
+serial = "YOUR-TABLET-SERIAL"
+
+# The Host's localhost port. adb reverse carries the app's port 47800 on the tablet to it.
+port = 47800

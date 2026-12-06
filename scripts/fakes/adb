@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fake adb for the deploy test: records each call, never talks to a device.
+# With FAKE_ADB_FAIL set it fails the way adb does, naming the device.
+printf '%s\n' "$*" >> "${FAKE_LOG:?}/adb"
+if [ -n "${FAKE_ADB_FAIL:-}" ]; then
+  echo "adb: error: device '$2' not found" >&2
+  exit 1
+fi

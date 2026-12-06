@@ -1,1 +1,34 @@
 # CockPit
+
+A desk display on a spare Android tablet: a Rust **Host** on the PC pushes **Snapshots** over `adb reverse` to a Kotlin app that renders them. See `GLOSSARY.md` and `docs/adr/`.
+
+## Layout
+
+- `contract/`: the Snapshot schema and example documents both sides test against.
+- `host/`: the Host, a Rust binary run as a systemd user service (`packaging/cockpit-host.service`).
+- `android/`: the app, Kotlin and Jetpack Compose for Android 8.1 (API 27).
+- `scripts/`: `bun run deploy` and `bun run host:install`.
+
+## Run it
+
+1. Copy `packaging/host.example.toml` to `~/.config/cockpit/host.toml` and set the tablet's serial. The serial stays there, out of the repo.
+2. `bun run host:install` builds the Host and starts it as the `cockpit-host` user service.
+3. `bun run deploy` builds the release APK, signs it, and installs it on the tablet by that serial. The release key lives in 1Password (item `cockpit-signing-release` in the Dev vault, fields `keystore_base64` and `password`); `dots secrets pull` writes it to `.signing.local.json`, gitignored at mode 600, from the template in `.op/pull/`. The tablet accepts updates only with the same key, so it is made once and kept.
+
+### Making the release key (owner, once)
+
+Nothing below prints the key or its password: keytool asks for the password, and the encoded key goes to the clipboard.
+
+```sh
+keytool -genkeypair -keystore "$XDG_RUNTIME_DIR/cockpit.p12" -storetype PKCS12 -alias cockpit \
+  -keyalg RSA -keysize 4096 -validity 36500 -dname CN=CockPit
+base64 -w0 "$XDG_RUNTIME_DIR/cockpit.p12" | wl-copy   # paste into the item's keystore_base64 field
+wl-copy --clear
+rm "$XDG_RUNTIME_DIR/cockpit.p12"
+```
+
+Store the password you gave keytool in the item's `password` field, then run `dots secrets pull`.
+
+## Check it
+
+`bun run gate` runs what CI runs on every pull request; see "Done" in `AGENTS.md`.

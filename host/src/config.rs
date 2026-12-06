@@ -1,0 +1,62 @@
+//! The Host's TOML config, read from `~/.config/cockpit/host.toml` unless `--config` names another file.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// The port the app listens on inside the tablet. `adb reverse` forwards it to the Host's port.
+pub const TABLET_PORT: u16 = 47800;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// The tablet's adb serial. Only this device is ever watched or sent commands.
+    pub serial: String,
+    /// The Host's localhost port; 0 lets the system pick one.
+    #[serde(default = "default_port")]
+    pub port: u16,
+    /// The directory that holds `proc/` and `sys/`; `/` on a real PC.
+    #[serde(default = "default_root")]
+    pub root: PathBuf,
+}
+
+fn default_port() -> u16 {
+    TABLET_PORT
+}
+
+fn default_root() -> PathBuf {
+    PathBuf::from("/")
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Config, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        // Not the error's own Display: it quotes the offending line, which may hold the serial.
+        let config: Config = toml::from_str(&text).map_err(|e| {
+            let line = e
+                .span()
+                .map(|span| format!(" on line {}", text[..span.start].matches('\n').count() + 1))
+                .unwrap_or_default();
+            format!("{}{line}: {}", path.display(), e.message())
+        })?;
+        if config.serial.trim().is_empty() {
+            return Err(format!("{}: serial is empty", path.display()));
+        }
+        Ok(config)
+    }
+
+    /// `$XDG_CONFIG_HOME/cockpit/host.toml`, falling back to `$HOME/.config/cockpit/host.toml`.
+    pub fn default_path() -> Result<PathBuf, String> {
+        let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => {
+                let home = std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
+                PathBuf::from(home).join(".config")
+            }
+        };
+        Ok(base.join("cockpit").join("host.toml"))
+    }
+}
