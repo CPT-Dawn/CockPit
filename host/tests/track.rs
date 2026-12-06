@@ -3,9 +3,12 @@
 mod support;
 
 use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use zbus::Message;
 use zbus::blocking::Connection;
 use zbus::zvariant::Value as Variant;
 
@@ -19,17 +22,18 @@ struct Player {
     title: &'static str,
     artists: Vec<&'static str>,
     album: Option<&'static str>,
-    /// Answers every question late, as a hung player does.
-    slow: bool,
+    /// How long it takes to answer each question; a hung player takes longer than the Host waits.
+    delay: Duration,
 }
 
 impl Player {
     fn answer(&self) {
-        if self.slow {
-            std::thread::sleep(Duration::from_secs(3));
-        }
+        std::thread::sleep(self.delay);
     }
 }
+
+/// Longer than the Host waits for an answer.
+const HUNG: Duration = Duration::from_secs(3);
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
 impl Player {
@@ -107,7 +111,7 @@ fn song_a() -> Player {
         title: "Song A",
         artists: vec!["Artist One", "Artist Two"],
         album: Some("Album A"),
-        slow: false,
+        delay: Duration::ZERO,
     }
 }
 
@@ -187,7 +191,7 @@ fn a_slow_player_does_not_hold_back_another_players_change() {
         .interface::<_, Player>(PLAYER_PATH)
         .unwrap()
         .get_mut()
-        .slow = true;
+        .delay = HUNG;
 
     // A player that says its track changed without saying to what must be asked, slowly.
     hung.emit_signal(
@@ -211,12 +215,208 @@ fn a_slow_player_does_not_hold_back_another_players_change() {
         "late",
         Player {
             status: "Paused",
-            slow: true,
+            delay: HUNG,
             ..song_a()
         },
     );
     change(&music, |p| p.title = "Song C");
     assert_next_title(&mut app, "Song C");
+}
+
+/// Tells the bus the player's track changed without saying to what, so it must be asked.
+fn invalidate(connection: &Connection) {
+    connection
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            &(
+                "org.mpris.MediaPlayer2.Player",
+                HashMap::<String, Variant>::new(),
+                vec!["Metadata"],
+            ),
+        )
+        .unwrap();
+}
+
+/// The number of threads the process `pid` runs.
+fn threads(pid: u32) -> usize {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Threads:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn a_player_that_keeps_invalidating_is_asked_one_question_at_a_time() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(
+        &bus,
+        "fake",
+        Player {
+            delay: Duration::from_millis(100),
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.connect();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
+    let pid = host.child.id();
+    let before = threads(pid);
+
+    let flood = std::thread::scope(|scope| {
+        let flooding = scope.spawn(|| {
+            for _ in 0..1000 {
+                invalidate(&music);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // The last word: a new track, told only as another invalidation.
+            music
+                .object_server()
+                .interface::<_, Player>(PLAYER_PATH)
+                .unwrap()
+                .get_mut()
+                .title = "Song Z";
+            invalidate(&music);
+        });
+        let mut most = before;
+        while !flooding.is_finished() {
+            most = most.max(threads(pid));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        most
+    });
+
+    // One question in flight, with room for the Host's own short-lived threads; a thread per
+    // invalidation would be hundreds.
+    assert!(
+        flood <= before + 4,
+        "the Host went from {before} threads to {flood} under a flood of invalidations"
+    );
+    app.snapshot_where(SOON, |s| title(s) == Some("Song Z"));
+}
+
+/// A player's Metadata, as the Host reads it, with only a title.
+fn metadata_titled(title: &str) -> Variant<'static> {
+    let mut metadata = HashMap::new();
+    metadata.insert("xesam:title".to_string(), Variant::from(title.to_string()));
+    Variant::from(metadata)
+}
+
+const NAME: &str = "org.mpris.MediaPlayer2.fake";
+
+/// What a hand-answered player says when asked: its status, then its title.
+type Says = Arc<Mutex<(&'static str, &'static str)>>;
+
+/// A player that answers by hand, on a plain connection that holds no name yet: it holds back
+/// its first track's answer, which it hands over to be replied to, and answers every other
+/// question at once with what the test has it say.
+fn hand_player(bus: &Bus) -> (Connection, Says, Receiver<Message>) {
+    let music = Connection::session_at(bus);
+    let calls = zbus::blocking::MessageIterator::from(&music);
+    let says: Says = Arc::new(Mutex::new(("Playing", "Old Song")));
+    let (held_tx, held) = mpsc::channel();
+    let (answering, said) = (music.clone(), says.clone());
+    std::thread::spawn(move || {
+        let mut held_tx = Some(held_tx);
+        for call in calls.flatten() {
+            let header = call.header();
+            if header.member().map(|m| m.as_str()) != Some("Get") {
+                continue;
+            }
+            let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
+                continue;
+            };
+            let answer = match property.as_str() {
+                "PlaybackStatus" => Variant::from(said.lock().unwrap().0),
+                _ => match held_tx.take() {
+                    Some(tx) => {
+                        let _ = tx.send(call.clone());
+                        continue;
+                    }
+                    None => metadata_titled(said.lock().unwrap().1),
+                },
+            };
+            let _ = answering.reply(&header, &answer);
+        }
+    });
+    (music, says, held)
+}
+
+#[test]
+fn a_status_signal_before_the_first_answer_keeps_the_track_it_brings() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let host = rig.start_on(&bus);
+    let mut app = host.connect();
+    rig.tablet_present();
+    let (music, says, held) = hand_player(&bus);
+    music.request_name(NAME).unwrap();
+    let first_question = held.recv_timeout(SOON).unwrap();
+
+    // The player pauses while the Host waits on its track.
+    says.lock().unwrap().0 = "Paused";
+    let mut paused = HashMap::new();
+    paused.insert("PlaybackStatus".to_string(), Variant::from("Paused"));
+    music
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            &(
+                "org.mpris.MediaPlayer2.Player",
+                paused,
+                Vec::<String>::new(),
+            ),
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    music
+        .reply(&first_question.header(), &metadata_titled("Old Song"))
+        .unwrap();
+
+    let snapshot = app.snapshot_where(SOON, |s| s.get("track").is_some());
+    assert_eq!(
+        snapshot["track"],
+        json!({"title": "Old Song", "playing": false})
+    );
+}
+
+#[test]
+fn an_answer_from_before_a_player_took_its_name_again_does_not_overwrite_the_track() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let host = rig.start_on(&bus);
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    let (music, says, held) = hand_player(&bus);
+    music.request_name(NAME).unwrap();
+    let first_question = held.recv_timeout(SOON).unwrap();
+
+    // While the Host waits on the old track, the player drops its name, moves on and takes it again.
+    music.release_name(NAME).unwrap();
+    says.lock().unwrap().1 = "New Song";
+    music.request_name(NAME).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    music
+        .reply(&first_question.header(), &metadata_titled("Old Song"))
+        .unwrap();
+
+    app.snapshot_where(SOON, |s| title(s) == Some("New Song"));
+    std::thread::sleep(Duration::from_millis(300));
+    app.drain(Duration::from_millis(50));
+    for _ in 0..2 {
+        assert_eq!(title(&app.next_snapshot()), Some("New Song"));
+    }
 }
 
 /// Asserts that the Snapshot after a change, given a moment to arrive, shows `expected`.

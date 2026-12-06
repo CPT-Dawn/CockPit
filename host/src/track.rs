@@ -48,8 +48,10 @@ struct Player {
     name: String,
     status: Option<String>,
     metadata: HashMap<String, OwnedValue>,
-    /// Counts the changes the player has signalled, so an answer older than one is dropped.
-    changes: u64,
+    /// When `status` and `metadata` were last set, by the watcher's clock: an answer to a
+    /// question asked before then is older than what they hold.
+    status_at: u64,
+    metadata_at: u64,
 }
 
 /// What reaches the watcher: a signal, or a player's answer to being asked.
@@ -57,7 +59,7 @@ enum Heard {
     Signal(zbus::Result<Message>),
     Answer {
         owner: String,
-        /// The player's `changes` when it was asked.
+        /// The watcher's clock when the player was asked.
         asked_at: u64,
         status: Option<String>,
         metadata: HashMap<String, OwnedValue>,
@@ -91,7 +93,12 @@ fn follow(report: &dyn Fn(Option<Track>) -> bool) -> zbus::Result<()> {
     dbus.add_match_rule(owners)?;
     dbus.add_match_rule(changes)?;
     let (inbox, heard) = mpsc::channel();
-    let watcher = Watcher { bus, inbox };
+    let mut watcher = Watcher {
+        bus,
+        inbox,
+        clock: 0,
+        questions: HashMap::new(),
+    };
     let forward = watcher.inbox.clone();
     thread::spawn(move || {
         for message in signals {
@@ -128,13 +135,19 @@ fn follow(report: &dyn Fn(Option<Track>) -> bool) -> zbus::Result<()> {
 struct Watcher {
     bus: Connection,
     inbox: Sender<Heard>,
+    /// Ticks once for each signal and each player that appears, so it orders what the watcher
+    /// learns against the questions it asks.
+    clock: u64,
+    /// The connections with a question in flight, each true when it changed again since.
+    /// A connection is asked one question at a time, however often it signals.
+    questions: HashMap<String, bool>,
 }
 
 impl Watcher {
     /// Takes in one signal or answer; true when it may have changed the track. Nothing here
     /// waits on a player: they are asked on threads of their own, so a slow one holds back
     /// no other player's change.
-    fn take(&self, players: &mut BTreeMap<String, Player>, heard: Heard) -> zbus::Result<bool> {
+    fn take(&mut self, players: &mut BTreeMap<String, Player>, heard: Heard) -> zbus::Result<bool> {
         let message = match heard {
             Heard::Answer {
                 owner,
@@ -142,14 +155,28 @@ impl Watcher {
                 status,
                 metadata,
             } => {
-                let Some(player) = players.get_mut(&owner).filter(|p| p.changes == asked_at) else {
+                let asked_again = self.questions.remove(&owner) == Some(true);
+                let Some(player) = players.get_mut(&owner) else {
                     return Ok(false);
                 };
-                (player.status, player.metadata) = (status, metadata);
-                return Ok(true);
+                // A signal or a new registration since the question says more than the answer.
+                let mut changed = false;
+                if player.status_at <= asked_at {
+                    player.status = status;
+                    changed = true;
+                }
+                if player.metadata_at <= asked_at {
+                    player.metadata = metadata;
+                    changed = true;
+                }
+                if asked_again {
+                    self.ask(owner);
+                }
+                return Ok(changed);
             }
             Heard::Signal(message) => message?,
         };
+        self.clock += 1;
         let header = message.header();
         let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
         match header.member().map(|m| m.as_str()) {
@@ -180,15 +207,16 @@ impl Watcher {
                 else {
                     return Ok(false);
                 };
-                player.changes += 1;
                 if let Some(status) = changed.remove("PlaybackStatus") {
                     player.status = String::try_from(status).ok();
+                    player.status_at = self.clock;
                 }
                 if let Some(metadata) = changed.remove("Metadata") {
                     player.metadata = HashMap::try_from(metadata).unwrap_or_default();
+                    player.metadata_at = self.clock;
                 }
                 if !invalidated.is_empty() {
-                    self.ask(sender, player.changes);
+                    self.ask(sender);
                 }
                 Ok(true)
             }
@@ -197,21 +225,30 @@ impl Watcher {
     }
 
     /// Notes a player whose name `owner` took, and asks it what it plays.
-    fn appeared(&self, players: &mut BTreeMap<String, Player>, owner: String, name: String) {
+    fn appeared(&mut self, players: &mut BTreeMap<String, Player>, owner: String, name: String) {
+        self.clock += 1;
         players.insert(
             owner.clone(),
             Player {
                 name,
                 status: None,
                 metadata: HashMap::new(),
-                changes: 0,
+                status_at: self.clock,
+                metadata_at: self.clock,
             },
         );
-        self.ask(owner, 0);
+        self.ask(owner);
     }
 
-    /// Asks the player at `owner` for its status and track, on a thread of its own.
-    fn ask(&self, owner: String, asked_at: u64) {
+    /// Asks the player at `owner` for its status and track, on a thread of its own, unless a
+    /// question to it is still in flight: then its answer brings one more question.
+    fn ask(&mut self, owner: String) {
+        if let Some(again) = self.questions.get_mut(&owner) {
+            *again = true;
+            return;
+        }
+        self.questions.insert(owner.clone(), false);
+        let asked_at = self.clock;
         let (bus, inbox) = (self.bus.clone(), self.inbox.clone());
         thread::spawn(move || {
             let proxy: Option<Proxy> = zbus::blocking::proxy::Builder::new(&bus)
