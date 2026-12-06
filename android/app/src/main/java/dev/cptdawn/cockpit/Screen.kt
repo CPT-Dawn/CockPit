@@ -69,8 +69,11 @@ enum class View {
     UPDATE_APP,
 }
 
-/** The darkest Standby gets, of 255: still lit enough to read in a dark room. */
+/** The darkest Standby gets, of 255, unless the tablet's own setting is darker still. */
 private const val STANDBY_FLOOR = 2
+
+/** A third of [own], but no darker than [STANDBY_FLOOR] and never as bright as [own] above its lowest step. */
+private fun standby(own: Int): Int = if (own <= 1) own else maxOf((own / 3f).roundToInt(), minOf(STANDBY_FLOOR, own - 1))
 
 /**
  * The window's brightness for this view, from 0 to 1, or -1 to leave the backlight to the
@@ -80,7 +83,7 @@ private const val STANDBY_FLOOR = 2
 fun View.brightness(own: Int): Float =
     when (this) {
         View.FULL, View.UPDATE_APP -> -1f
-        View.STANDBY -> (own / 3f).roundToInt().coerceAtLeast(STANDBY_FLOOR) / 255f
+        View.STANDBY -> standby(own.coerceIn(0, 255)) / 255f
         View.BLACK -> 0f
     }
 

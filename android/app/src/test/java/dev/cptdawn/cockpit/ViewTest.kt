@@ -66,9 +66,19 @@ class ViewTest {
     fun standbyDimsToAThirdOfTheTabletsOwnBrightnessButStaysLit() {
         assertEquals(34f / 255, View.STANDBY.brightness(own = 102), 0.0001f)
         assertEquals(85f / 255, View.STANDBY.brightness(own = 255), 0.0001f)
-        // A tablet already at its dimmest still dims a little, never to dark.
+        // A tablet already at its dimmest setting still dims a little, never to dark.
         assertEquals(3f / 255, View.STANDBY.brightness(own = 10), 0.0001f)
-        assertEquals(2f / 255, View.STANDBY.brightness(own = 1), 0.0001f)
+        assertEquals(2f / 255, View.STANDBY.brightness(own = 4), 0.0001f)
+    }
+
+    @Test
+    fun standbyIsNeverBrighterThanTheFullViewAndDimmerWhereverThereIsRoom() {
+        for (own in 0..255) {
+            val standby = View.STANDBY.brightness(own) * 255
+            assertEquals("at $own", true, standby <= own + 0.001f)
+            if (own >= 2) assertEquals("at $own", true, standby < own - 0.999f)
+            if (own >= 1) assertEquals("at $own", true, standby >= 0.999f)
+        }
     }
 
     @Test
