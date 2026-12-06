@@ -245,7 +245,9 @@ fn feed_alerts(feed: &RawValue) -> Vec<Alert> {
 /// Gives each item an alert source of its own: `<kind>:<part>:<part>`, each part with `%` and
 /// `:` escaped as `%25` and `%3A`, so no two parts can run together. An item that shares its
 /// parts with an earlier one (two rows labelled weekly) gets `:2`, `:3` after them, counted
-/// over every item of the kind, alerting or not.
+/// over every item of the kind, alerting or not. Items that share a name have nothing else to
+/// tell them apart by, so when an earlier one leaves, a later one takes its name (see the
+/// contract's README).
 #[derive(Default)]
 struct Names {
     seen: HashMap<String, usize>,

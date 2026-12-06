@@ -10,14 +10,13 @@ class BatteryTest {
         alerts(tenthsCelsius = Math.round(celsius * 10).toInt(), health = health).map { it.tone to it.text }
 
     @Test
-    fun aBatteryAbove45DegreesWarnsAndEasesOnly2DegreesBelow() {
+    fun aBatteryAbove45DegreesWarnsAndClearsOnceBackAt45() {
         val battery = Battery()
         assertEquals(emptyList<Pair<Tone, String>>(), battery.at(45.0))
         assertEquals(listOf(Tone.WARN to "Tablet battery 45.3 °C"), battery.at(45.3))
-        // Hovering at the line keeps the alert: no flicker.
-        assertEquals(listOf(Tone.WARN to "Tablet battery 43.5 °C"), battery.at(43.5))
-        assertEquals(emptyList<Pair<Tone, String>>(), battery.at(43.0))
-        assertEquals(emptyList<Pair<Tone, String>>(), battery.at(44.9))
+        assertEquals(listOf(Tone.WARN to "Tablet battery 46.0 °C"), battery.at(46.0))
+        assertEquals(emptyList<Pair<Tone, String>>(), battery.at(44.0))
+        assertEquals(emptyList<Pair<Tone, String>>(), battery.at(45.0))
     }
 
     @Test
