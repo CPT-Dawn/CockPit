@@ -161,13 +161,13 @@ fun Bridge(s: Sample, view: View) {
                     ArcGauge(s.gpuLoadPercent / 100, percent(s.gpuLoadPercent), "GPU", gpuTone(s), 148.dp, sub = celsius(s.gpuTempC))
                 }
                 Caption("${s.coreLoadPercent.size} cores")
-                CoreBars(s.coreLoadPercent, Modifier.fillMaxWidth().height(40.dp).padding(top = 4.dp))
-                Spacer(Modifier.height(10.dp))
-                CpuGpuGraph(s, 48)
-                Spacer(Modifier.height(10.dp))
+                CoreBars(s.coreLoadPercent, Modifier.fillMaxWidth().height(56.dp).padding(top = 4.dp))
+                Spacer(Modifier.height(12.dp))
+                CpuGpuGraph(s, 84)
+                Spacer(Modifier.height(12.dp))
                 Memory(s)
-                Spacer(Modifier.height(10.dp))
-                Network(s, 40)
+                Spacer(Modifier.height(12.dp))
+                Network(s, 64)
                 Spacer(Modifier.height(10.dp))
                 Disks(s)
                 Spacer(Modifier.weight(1f))
@@ -176,13 +176,17 @@ fun Bridge(s: Sample, view: View) {
         } else {
             Spacer(Modifier.width(352.dp))
         }
-        Column(Modifier.width(380.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
+        Column(Modifier.width(if (view == View.FULL) 380.dp else 520.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
+            if (view == View.STANDBY) Spacer(Modifier.weight(1f))
             Panel(Modifier.fillMaxWidth()) {
                 Clock(s.time, if (view == View.FULL) 92.sp else 120.sp, Modifier.fillMaxWidth(), center = true)
             }
             if (view == View.FULL && s.track != null) Panel(Modifier.fillMaxWidth(), "Playing") { TrackLine(s.track, wide = false) }
             Panel(Modifier.fillMaxWidth(), "Glances") { Glances(s.feed, 2, big = view == View.STANDBY) }
-            Panel(Modifier.fillMaxWidth().weight(1f), "Alerts", accent = Nebula.warn) { Alerts(s.alerts, big = view == View.STANDBY) }
+            Panel(Modifier.fillMaxWidth().then(if (view == View.FULL) Modifier.weight(1f) else Modifier), "Alerts", accent = Nebula.warn) {
+                Alerts(s.alerts, big = view == View.STANDBY)
+            }
+            if (view == View.STANDBY) Spacer(Modifier.weight(0.6f))
         }
         if (view == View.FULL) {
             Panel(Modifier.fillMaxSize(), "Factory") {
@@ -200,6 +204,7 @@ fun Bridge(s: Sample, view: View) {
 @Composable
 fun Horizon(s: Sample, view: View) {
     Column(Modifier.fillMaxSize().padding(edge), verticalArrangement = Arrangement.spacedBy(gap)) {
+        if (view == View.STANDBY) Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth().height(if (view == View.FULL) 136.dp else 300.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
             Panel(Modifier.width(if (view == View.FULL) 330.dp else 620.dp).fillMaxHeight()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Clock(s.time, if (view == View.FULL) 76.sp else 150.sp) }
@@ -221,7 +226,7 @@ fun Horizon(s: Sample, view: View) {
             }
         }
         if (view == View.FULL) {
-            Row(Modifier.fillMaxWidth().height(250.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            Row(Modifier.fillMaxWidth().height(238.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 Panel(Modifier.width(392.dp).fillMaxHeight(), "CPU") {
                     Row {
                         ArcGauge(s.cpuLoadPercent / 100, percent(s.cpuLoadPercent), "load", cpuTone(s), 150.dp, sub = celsius(s.cpuTempC))
@@ -255,6 +260,8 @@ fun Horizon(s: Sample, view: View) {
                 Panel(Modifier.weight(1f).fillMaxHeight()) { FeedColumn(s.feed, listOf("lab"), s.time) }
                 Panel(Modifier.weight(1f).fillMaxHeight()) { FeedColumn(s.feed, listOf("ci"), s.time) }
             }
+        } else {
+            Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -340,6 +347,12 @@ fun Console(s: Sample, view: View) {
                         Disks(s, mono = true)
                     }
                 }
+                Spacer(Modifier.weight(1f))
+                Caption("Alerts", Nebula.warn)
+                Spacer(Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    s.alerts.chunked(2).forEach { pair -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { pair.forEach { AlertPill(it) } } }
+                }
             }
         }
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
@@ -359,9 +372,6 @@ fun Console(s: Sample, view: View) {
                         FeedColumn(s.feed, quotas + work, s.time, Modifier.weight(1f), mono = true)
                         FeedColumn(s.feed, lab, s.time, Modifier.weight(1f), mono = true)
                     }
-                }
-                Panel(Modifier.fillMaxWidth(), accent = Nebula.warn) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { s.alerts.forEach { AlertPill(it) } }
                 }
             } else {
                 Panel(Modifier.fillMaxWidth(), "Alerts", accent = Nebula.warn) { Alerts(s.alerts, big = true) }

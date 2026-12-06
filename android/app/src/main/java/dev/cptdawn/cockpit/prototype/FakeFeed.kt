@@ -79,15 +79,15 @@ object FakeFeed {
     private fun wave(tick: Long, period: Double, phase: Double = 0.0): Double =
         sin(2 * PI * tick / period + phase) - sin(phase)
 
-    private fun cpu(tick: Long) = (37.5 + 14 * wave(tick, 47.0) + 6 * wave(tick, 13.0, 1.1)).coerceIn(0.0, 100.0)
+    private fun cpu(tick: Long) = (37.5 + 12 * wave(tick, 47.0) + 5 * wave(tick, 13.0, 1.1) + 9 * wave(tick, 211.0, 0.5)).coerceIn(0.0, 100.0)
 
     private fun gpu(tick: Long) = (22.0 + 18 * wave(tick, 71.0, 0.4)).coerceIn(0.0, 100.0)
 
     private fun ramUsed(tick: Long) = RAM_USED + (600_000_000 * wave(tick, 180.0, 0.7)).toLong()
 
-    private fun upload(tick: Long) = (180_000 + 140_000 * wave(tick, 23.0, 2.0)).coerceAtLeast(0.0)
+    private fun upload(tick: Long) = (180_000 + 50_000 * wave(tick, 23.0, 2.0) + 40_000 * wave(tick, 97.0, 1.0)).coerceAtLeast(0.0)
 
-    private fun download(tick: Long) = (2_400_000 + 2_000_000 * wave(tick, 37.0, 0.3)).coerceAtLeast(0.0)
+    private fun download(tick: Long) = (2_400_000 + 800_000 * wave(tick, 37.0, 0.3) + 500_000 * wave(tick, 151.0, 2.2)).coerceAtLeast(0.0)
 
     private fun history(tick: Long, reading: (Long) -> Double): History =
         (tick - HISTORY_POINTS + 1..tick).map(reading)
