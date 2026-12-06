@@ -2,6 +2,7 @@ package dev.cptdawn.cockpit
 
 import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,12 +31,16 @@ class ReadoutsTest {
     }
 
     @Test
-    fun aCountdownIsShortAndTicksSecondsInItsLastHour() {
+    fun aCountdownIsShortAndTicksEverySecondHoweverFarAway() {
         val now = Instant.parse("2026-12-06T18:00:00Z")
         assertEquals("29m 05s", countdown(now.plusSeconds(29 * 60 + 5), now))
-        assertEquals("2h 35m", countdown(now.plusSeconds(2 * 3_600 + 35 * 60 + 59), now))
-        assertEquals("1d 14h", countdown(now.plusSeconds(86_400 + 14 * 3_600), now))
+        assertEquals("2h 35m 59s", countdown(now.plusSeconds(2 * 3_600 + 35 * 60 + 59), now))
+        assertEquals("1d 14h 00m 00s", countdown(now.plusSeconds(86_400 + 14 * 3_600), now))
         assertEquals("now", countdown(now, now))
+        // The contract: the app counts down every second, an hour or a week away too.
+        for (away in listOf(59L, 3_600L + 1, 2 * 3_600 + 35 * 60 + 10L, 86_400L + 1, 6 * 86_400 + 23 * 3_600 + 59 * 60 + 59L)) {
+            assertNotEquals("$away s away", countdown(now.plusSeconds(away), now), countdown(now.plusSeconds(away - 1), now))
+        }
     }
 
     @Test
