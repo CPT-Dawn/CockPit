@@ -17,8 +17,6 @@ android {
         targetSdk = 27
         versionCode = 1
         versionName = "0.1.0"
-        // Throwaway (CockPit#6): COCKPIT_PROTOTYPES=1 bun run deploy builds the layout prototypes.
-        buildConfigField("boolean", "PROTOTYPES", (System.getenv("COCKPIT_PROTOTYPES") == "1").toString())
     }
 
     signingConfigs {
@@ -46,7 +44,6 @@ android {
 
     buildFeatures {
         compose = true
-        buildConfig = true
     }
 
     lint {
@@ -55,7 +52,6 @@ android {
     }
 
     testOptions {
-        unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.systemProperty("cockpit.contract", rootProject.file("../contract").absolutePath)
         }
@@ -70,8 +66,4 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
-    // Throwaway (CockPit#6): lays the prototypes out on the JVM to check every reading fits.
-    testImplementation("org.robolectric:robolectric:4.16")
-    testImplementation("androidx.compose.ui:ui-test-junit4")
-    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
