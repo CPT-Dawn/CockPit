@@ -1,11 +1,14 @@
 package dev.cptdawn.cockpit
 
 /**
- * The device-owner powers the kiosk needs. On the tablet DevicePolicyManager does the work
- * (see AdminReceiver); `bun run provision` makes the CockPit the device owner once.
+ * The tablet as the kiosk needs it: device-owner powers, lock task and the system UI.
+ * AndroidTablet is the real one; `bun run provision` makes the CockPit the device owner once.
  */
-interface DevicePolicy {
+interface Tablet {
     val isDeviceOwner: Boolean
+
+    /** In lock-task mode now. */
+    val isPinned: Boolean
 
     /** Lets these packages pin themselves with no prompt and no way out. */
     fun allowLockTask(packages: List<String>)
@@ -18,26 +21,51 @@ interface DevicePolicy {
     fun disableStatusBar()
 
     fun putGlobal(name: String, value: String)
+
+    /** Enters lock-task mode. */
+    fun pin()
+
+    fun hideSystemBars()
+
+    /** Closes the power menu, a pulled-down status bar and other system dialogs. */
+    fun closeSystemDialogs()
 }
 
-/** The tablet is only ever the CockPit: pinned, home, no system UI, awake while plugged in. */
-object Kiosk {
-    const val PACKAGE = "dev.cptdawn.cockpit"
-    const val ACTIVITY = "$PACKAGE.MainActivity"
+/**
+ * The tablet is only ever the CockPit: pinned, home, no system UI, awake while plugged in.
+ * On a device that is not provisioned (a dev phone) it is a plain full-screen app.
+ */
+class Kiosk(private val tablet: Tablet) {
+    /** The activity came to the front. Ownership is read each time: provision may land while it runs. */
+    fun resumed() {
+        tablet.hideSystemBars()
+        if (!tablet.isDeviceOwner) return
+        tablet.allowLockTask(listOf(PACKAGE))
+        tablet.makeHome(ACTIVITY)
+        tablet.disableKeyguard()
+        tablet.disableStatusBar()
+        tablet.putGlobal(STAY_ON_WHILE_PLUGGED_IN, ANY_PLUG)
+        if (!tablet.isPinned) tablet.pin()
+    }
 
-    // Settings.Global.STAY_ON_WHILE_PLUGGED_IN, and BatteryManager's AC | USB | wireless.
-    private const val STAY_ON_WHILE_PLUGGED_IN = "stay_on_while_plugged_in"
-    private const val ANY_PLUG = "7"
+    /** Android 8.1 lets an edge swipe show the bars for a moment; they go again at once. */
+    fun systemBarsShown() = tablet.hideSystemBars()
 
-    /** Applies the kiosk policy; true when the CockPit may now pin itself in lock-task mode. */
-    fun lockDown(policy: DevicePolicy): Boolean {
-        // On a phone that is not provisioned (a dev device) the CockPit is a plain app.
-        if (!policy.isDeviceOwner) return false
-        policy.allowLockTask(listOf(PACKAGE))
-        policy.makeHome(ACTIVITY)
-        policy.disableKeyguard()
-        policy.disableStatusBar()
-        policy.putGlobal(STAY_ON_WHILE_PLUGGED_IN, ANY_PLUG)
-        return true
+    /** Losing focus while pinned means system UI came up over the CockPit: close it. */
+    fun focusChanged(hasFocus: Boolean) {
+        if (hasFocus) {
+            tablet.hideSystemBars()
+        } else if (tablet.isDeviceOwner) {
+            tablet.closeSystemDialogs()
+        }
+    }
+
+    companion object {
+        const val PACKAGE = "dev.cptdawn.cockpit"
+        const val ACTIVITY = "$PACKAGE.MainActivity"
+
+        // Settings.Global.STAY_ON_WHILE_PLUGGED_IN, and BatteryManager's AC | USB | wireless.
+        private const val STAY_ON_WHILE_PLUGGED_IN = "stay_on_while_plugged_in"
+        private const val ANY_PLUG = "7"
     }
 }
