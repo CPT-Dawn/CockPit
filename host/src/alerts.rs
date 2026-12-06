@@ -14,10 +14,6 @@ const GIB: f64 = (1u64 << 30) as f64;
 /// How far a temperature must fall below a threshold before its alert eases, as the panel's
 /// own tones do: a reading that hovers at the line never flickers.
 const TEMPERATURE_BAND: f64 = 2.0;
-/// The same for a disk's fill, in percentage points.
-const DISK_BAND: f64 = 2.0;
-/// The same for available memory: it must climb this far above the threshold to clear.
-const RAM_BAND: f64 = 0.25 * GIB;
 
 /// The config's `[alerts]` table; each one left out keeps its default.
 #[derive(Debug, Deserialize)]
@@ -124,32 +120,25 @@ impl Judge {
                 now.push(alert("gpu", tone, format!("GPU {:.0} °C", celsius.round())));
             }
         }
+        // RAM and disks clear as soon as they are back within their threshold: the spec draws
+        // their lines exactly, and neither swings across it from one second to the next.
         if let Some(ram) = &system.ram {
             let available = ram.available_bytes as f64;
-            let below = t.ram_available_below_gb * GIB;
-            let band = if self.was("ram").is_some() {
-                RAM_BAND
-            } else {
-                0.0
-            };
-            if available < below + band {
+            if available < t.ram_available_below_gb * GIB {
                 let gb = available / GIB;
                 now.push(alert("ram", Tone::Warn, format!("RAM {gb:.1} GB free")));
             }
         }
+        let mut names = Names::default();
         for disk in system.disks.iter().flatten() {
+            // Named whether it alerts or not, so a disk's name never hangs on another's fill.
+            let source = names.name("disk", &[&disk.mount_point]);
             let room = disk.used_bytes + disk.available_bytes;
             if room == 0 {
                 continue;
             }
             let percent = 100.0 * disk.used_bytes as f64 / room as f64;
-            let source = format!("disk:{}", disk.mount_point);
-            let band = if self.was(&source).is_some() {
-                DISK_BAND
-            } else {
-                0.0
-            };
-            if percent > t.disk_full_above_percent - band {
+            if percent > t.disk_full_above_percent {
                 let text = format!("Disk {} {percent:.0} % full", disk.mount_point);
                 now.push(Alert {
                     source,
@@ -161,7 +150,6 @@ impl Judge {
         if let Some(feed) = feed {
             now.extend(feed_alerts(feed));
         }
-        distinct(&mut now);
 
         // Keep the order they arose in: the ones still here, then the new ones.
         self.active
@@ -229,43 +217,53 @@ fn feed_alerts(feed: &RawValue) -> Vec<Alert> {
     };
     let critical = |item: &Value| item["tone"] == "critical";
     let text = |item: &Value, key: &str| item[key].as_str().unwrap_or_default().to_string();
+    let mut names = Names::default();
     let mut alerts = Vec::new();
     for glance in feed["glance"].as_array().into_iter().flatten() {
+        let id = text(glance, "id");
+        // Every glance takes its name, critical or not, so the names stay put as tones change.
+        let source = names.name("glance", &[&id]);
         if critical(glance) {
-            let id = text(glance, "id");
-            alerts.push(alert(
-                &format!("feed:glance:{id}"),
-                Tone::Critical,
-                join(&[&id, &text(glance, "text")]),
-            ));
+            let shown = join(&[&id, &text(glance, "text")]);
+            alerts.push(alert(&source, Tone::Critical, shown));
         }
     }
     for section in feed["sections"].as_array().into_iter().flatten() {
         let (id, title) = (text(section, "id"), text(section, "title"));
         for row in section["rows"].as_array().into_iter().flatten() {
+            let label = text(row, "label");
+            let source = names.name("feed", &[&id, &label]);
             if critical(row) {
-                let label = text(row, "label");
-                alerts.push(alert(
-                    &format!("feed:{id}:{label}"),
-                    Tone::Critical,
-                    join(&[&title, &label, &text(row, "text")]),
-                ));
+                let shown = join(&[&title, &label, &text(row, "text")]);
+                alerts.push(alert(&source, Tone::Critical, shown));
             }
         }
     }
     alerts
 }
 
-/// Makes each source unique, as the app keys pills by it: the second of a source (two feed rows
-/// of one label, say) becomes `<source>#2`, the third `#3`, in order.
-fn distinct(alerts: &mut [Alert]) {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    for a in alerts.iter_mut() {
-        let count = seen.entry(a.source.clone()).or_default();
+/// Gives each item an alert source of its own: `<kind>:<part>:<part>`, each part with `%` and
+/// `:` escaped as `%25` and `%3A`, so no two parts can run together. An item that shares its
+/// parts with an earlier one (two rows labelled weekly) gets `:2`, `:3` after them, counted
+/// over every item of the kind, alerting or not.
+#[derive(Default)]
+struct Names {
+    seen: HashMap<String, usize>,
+}
+
+impl Names {
+    fn name(&mut self, kind: &str, parts: &[&str]) -> String {
+        let mut name = kind.to_string();
+        for part in parts {
+            name.push(':');
+            name.push_str(&part.replace('%', "%25").replace(':', "%3A"));
+        }
+        let count = self.seen.entry(name.clone()).or_default();
         *count += 1;
         if *count > 1 {
-            a.source = format!("{}#{count}", a.source);
+            name = format!("{name}:{count}");
         }
+        name
     }
 }
 

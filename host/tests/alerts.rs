@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -67,10 +68,9 @@ fn meminfo(available_kb: u64) -> String {
     )
 }
 
-/// The fake disks' fill as df counts it (used over used and available): they all sit on the
-/// test's own filesystem.
-fn disk_percent(rig: &Rig) -> f64 {
-    let (total, free, available) = statvfs(&rig.root());
+/// The fill of the filesystem that holds `path`, as df counts it (used over used and available).
+fn fill(path: &Path) -> f64 {
+    let (total, free, available) = statvfs(path);
     let used = total - free;
     100.0 * used as f64 / (used + available) as f64
 }
@@ -129,6 +129,8 @@ fn a_hot_gpu_warns_at_80_and_turns_critical_at_90() {
     until(&mut app, "gpu", some("warn", "GPU 81 °C"));
     gpu_at(&rig, 90.0);
     until(&mut app, "gpu", some("critical", "GPU 90 °C"));
+    gpu_at(&rig, 85.0);
+    until(&mut app, "gpu", some("warn", "GPU 85 °C"));
     gpu_at(&rig, 70.0);
     until(&mut app, "gpu", None);
 }
@@ -144,54 +146,67 @@ fn ram_warns_under_2_gb_available() {
     // 1.5 GiB available.
     rig.write_proc("meminfo", &meminfo(1_572_864));
     until(&mut app, "ram", some("warn", "RAM 1.5 GB free"));
-    // 4 GiB again.
-    rig.write_proc("meminfo", &meminfo(4_194_304));
+    // Back over 2 GiB, if only just: RAM clears at its line.
+    rig.write_proc("meminfo", &meminfo(2_202_010));
     until(&mut app, "ram", None);
 }
 
 #[test]
-fn a_disk_fuller_than_the_threshold_warns_and_one_below_it_does_not() {
+fn a_disk_warns_while_fuller_than_the_threshold_and_clears_once_it_is_not() {
+    // The fake tree's mount points are folders; a link to another filesystem gives one the
+    // other's fill. Of the filesystems at hand, take the fullest and the emptiest.
     let rig = Rig::new();
-    let percent = disk_percent(&rig);
-    // The fake disks are folders on the test's own filesystem: set the threshold around its fill.
-    rig.write_config(&format!(
-        "{}[alerts]\ndisk_full_above_percent = {}\n",
-        rig.base_config(),
-        (percent - 1.0).max(0.0)
-    ));
-    let host = rig.start();
-    let mut app = host.connect();
-    rig.tablet_present();
-
-    let snapshot = app.next_snapshot();
-    let (tone, text) = alert(&snapshot, "disk:/")
-        .unwrap_or_else(|| panic!("no alert for / at {percent} % in {snapshot}"));
-    assert_eq!(tone, "warn");
-    assert_eq!(text, format!("Disk / {:.0} % full", percent));
+    let candidates = [
+        rig.dir.path().to_path_buf(),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        PathBuf::from("/dev/shm"),
+        PathBuf::from("/"),
+    ];
+    let mut fills: Vec<(f64, PathBuf)> = candidates
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .map(|p| (fill(&p), p))
+        .collect();
+    fills.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let ((low, empty), (high, full)) = (fills[0].clone(), fills[fills.len() - 1].clone());
     assert!(
-        alert(&snapshot, "disk:/mnt/My Disk").is_some(),
-        "{snapshot}"
+        high - low > 0.5,
+        "no two filesystems here differ in fill: {fills:?}"
     );
-    drop(host);
-
-    let rig = Rig::new();
+    let disk = rig.root().join("mnt/My Disk");
+    std::fs::remove_dir(&disk).unwrap();
+    std::os::unix::fs::symlink(&full, &disk).unwrap();
+    // The other mounts sit on the emptiest filesystem too, so only this one alerts.
+    for other in ["boot", "home"] {
+        std::fs::remove_dir(rig.root().join(other)).unwrap();
+        std::os::unix::fs::symlink(&empty, rig.root().join(other)).unwrap();
+    }
+    std::os::unix::fs::symlink(&empty, rig.dir.path().join("empty")).unwrap();
+    let threshold = (low + high) / 2.0;
     rig.write_config(&format!(
-        "{}[alerts]\ndisk_full_above_percent = {}\n",
-        rig.base_config(),
-        (percent + 1.0).min(100.0)
+        "{}root = \"{}\"\n[alerts]\ndisk_full_above_percent = {threshold}\n",
+        rig.base_config()
+            .replace(&format!("root = \"{}\"\n", rig.root().display()), ""),
+        rig.root().display(),
     ));
     let host = rig.start();
     let mut app = host.connect();
     rig.tablet_present();
-    let snapshot = app.next_snapshot();
-    assert_eq!(
-        alerts(&snapshot)
-            .iter()
-            .filter(|(s, _, _)| s.starts_with("disk:"))
-            .count(),
-        0,
-        "{snapshot}"
-    );
+
+    let (tone, text) = until_some(&mut app, "disk:/mnt/My Disk");
+    assert_eq!(tone, "warn");
+    assert_eq!(text, format!("Disk /mnt/My Disk {:.0} % full", fill(&full)));
+
+    // The disk empties below the threshold: the same Host clears its alert.
+    std::fs::remove_file(&disk).unwrap();
+    std::os::unix::fs::symlink(&empty, &disk).unwrap();
+    until(&mut app, "disk:/mnt/My Disk", None);
+}
+
+/// Waits for a Snapshot with an alert from `source` and returns it as (tone, text).
+fn until_some(app: &mut Client, source: &str) -> (String, String) {
+    let snapshot = app.snapshot_where(SOON, |s| alert(s, source).is_some());
+    alert(&snapshot, source).unwrap()
 }
 
 #[test]
@@ -257,16 +272,12 @@ fn a_critical_bar_feed_glance_or_row_is_a_critical_alert() {
 
     let feed: Vec<_> = alerts(&snapshot)
         .into_iter()
-        .filter(|(s, _, _)| s.starts_with("feed:"))
+        .filter(|(s, _, _)| s.starts_with("feed:") || s.starts_with("glance:"))
         .collect();
     assert_eq!(
         feed,
         vec![
-            (
-                "feed:glance:agy".into(),
-                "critical".into(),
-                "agy 99%".into()
-            ),
+            ("glance:agy".into(), "critical".into(), "agy 99%".into()),
             (
                 "feed:ci:runners".into(),
                 "critical".into(),
@@ -301,39 +312,55 @@ fn in_standby_sends_an_alert_as_it_arises_and_as_it_clears() {
 }
 
 #[test]
-fn two_critical_rows_of_one_label_are_two_alerts_with_their_own_sources() {
+fn every_feed_alert_has_a_source_of_its_own_that_stays_while_it_lasts() {
     let rig = Rig::new();
     rig.use_fake_factory();
-    std::fs::write(
-        rig.factory_dir().join("feed.json"),
-        r#"{"version":1,"sections":[{"id":"agy","title":"agy","rows":[
-            {"kind":"meter","label":"weekly","value":0.99,"text":"99%","tone":"critical"},
-            {"kind":"meter","label":"weekly","value":0.98,"text":"98%","tone":"critical"}]}]}"#,
-    )
-    .unwrap();
+    let feed = |first_tone: &str| {
+        format!(
+            r#"{{"version":1,"sections":[{{"id":"agy","title":"agy","rows":[
+            {{"kind":"meter","label":"weekly","value":0.99,"text":"99%","tone":"{first_tone}"}},
+            {{"kind":"meter","label":"weekly","value":0.98,"text":"98%","tone":"critical"}},
+            {{"kind":"meter","label":"weekly:2","value":0.97,"text":"97%","tone":"critical"}}]}},
+            {{"id":"agy:weekly","title":"odd","rows":[
+            {{"kind":"text","label":"2","text":"x","tone":"critical"}}]}}]}}"#
+        )
+    };
+    std::fs::write(rig.factory_dir().join("feed.json"), feed("critical")).unwrap();
     let host = rig.start();
     let mut app = host.connect();
     rig.tablet_present();
 
     let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
-
-    let feed: Vec<_> = alerts(&snapshot)
-        .into_iter()
-        .filter(|(s, _, _)| s.starts_with("feed:"))
-        .collect();
+    let sources = |s: &Value| -> Vec<String> {
+        alerts(s)
+            .into_iter()
+            .map(|(source, _, _)| source)
+            .filter(|s| s.starts_with("feed:"))
+            .collect()
+    };
+    // Two rows of one label, a label that looks like a suffix, and a section id with a colon:
+    // four alerts, four sources.
     assert_eq!(
-        feed,
-        vec![
-            (
-                "feed:agy:weekly".into(),
-                "critical".into(),
-                "agy weekly 99%".into()
-            ),
-            (
-                "feed:agy:weekly#2".into(),
-                "critical".into(),
-                "agy weekly 98%".into()
-            ),
+        sources(&snapshot),
+        [
+            "feed:agy:weekly",
+            "feed:agy:weekly:2",
+            "feed:agy:weekly%3A2",
+            "feed:agy%3Aweekly:2"
+        ]
+    );
+
+    // The first row calms down; the second keeps its source.
+    std::fs::write(rig.factory_dir().join("feed.json"), feed("warn")).unwrap();
+    let calmer = app.snapshot_where(Duration::from_secs(60), |s| {
+        alert(s, "feed:agy:weekly").is_none() && s.get("bar_feed").is_some()
+    });
+    assert_eq!(
+        sources(&calmer),
+        [
+            "feed:agy:weekly:2",
+            "feed:agy:weekly%3A2",
+            "feed:agy%3Aweekly:2"
         ]
     );
 }

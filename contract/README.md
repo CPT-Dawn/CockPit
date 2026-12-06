@@ -39,9 +39,9 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 
 ## Alerts
 
-- `alerts` lists what the CockPit calls out, judged on each sample against the `[alerts]` table of the Host's config: the CPU's temperature from `cpu_warn_celsius` (warn, 90 by default) and `cpu_critical_celsius` (critical, 95); the GPU's from `gpu_warn_celsius` (80) and `gpu_critical_celsius` (90); RAM when less than `ram_available_below_gb` (2, in units of 2^30 bytes) is available; each disk more than `disk_full_above_percent` (90) full, counted as df does (used over used and available). Each eases only past a margin, as the panel's tones do, so a reading at the line never flickers: a temperature 2 °C below its threshold, a disk 2 points, RAM 0.25 GB above.
+- `alerts` lists what the CockPit calls out, judged on each sample against the `[alerts]` table of the Host's config: the CPU's temperature from `cpu_warn_celsius` (warn, 90 by default) and `cpu_critical_celsius` (critical, 95); the GPU's from `gpu_warn_celsius` (80) and `gpu_critical_celsius` (90); RAM when less than `ram_available_below_gb` (2, in units of 2^30 bytes) is available; each disk more than `disk_full_above_percent` (90) full, counted as df does (used over used and available). A temperature's alert eases only 2 °C below its threshold, as the panel's tones do, so a reading at the line never flickers; RAM and disks clear as soon as they are back within their threshold.
 - Each bar-feed glance and row whose tone is `critical` is a critical alert too, for as long as the feed (stale or not) carries it.
-- Critical alerts come first, then warnings; within a tone they keep the order they arose in, so the app's pills never reshuffle. `source` names what raised an alert and stays the same while it lasts.
+- Critical alerts come first, then warnings; within a tone they keep the order they arose in, so the app's pills never reshuffle. `source` names what raised an alert and stays the same while it lasts; the schema gives its forms.
 - The app adds the tablet's own alerts (its battery above 45 °C, or in poor health): the Host never sees them.
 
 ## The playing track

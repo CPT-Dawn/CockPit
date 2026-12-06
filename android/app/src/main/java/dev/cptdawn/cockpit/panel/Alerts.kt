@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Alert
+import dev.cptdawn.cockpit.Tone
 
 /** A pill's room besides its text: the glyph's inset on the left, the padding on the right. */
 const val PILL_CHROME = 26f + 12f
@@ -27,7 +28,8 @@ data class AlertLines(val lines: List<List<Int>>, val more: Int)
 /**
  * Packs pills of [widths] into at most [lines] lines of [room], [gap] apart, in order. When
  * they do not all fit, the last line gives up pills until a "+N more" pill of width [more]
- * fits beside the rest. A pill wider than a line takes a line of its own (and is ellipsised).
+ * fits beside the rest, every one of them if it must, so no alert is ever hidden uncounted.
+ * A pill wider than a line takes a line of its own (and is ellipsised).
  */
 fun alertLines(widths: List<Float>, room: Float, gap: Float, lines: Int, more: (Int) -> Float): AlertLines {
     val packed = mutableListOf<MutableList<Int>>()
@@ -47,7 +49,8 @@ fun alertLines(widths: List<Float>, room: Float, gap: Float, lines: Int, more: (
     val last = shown.last()
     fun left() = widths.size - shown.sumOf { it.size }
     fun width(line: List<Int>) = line.sumOf { widths[it].toDouble() }.toFloat() + gap * (line.size - 1).coerceAtLeast(0)
-    while (last.size > 1 && width(last) + gap + more(left() + 1) > room) last.removeAt(last.lastIndex)
+    // Whatever does not show is counted: the last line gives up pills, all of them if it must.
+    while (last.isNotEmpty() && width(last) + gap + more(left()) > room) last.removeAt(last.lastIndex)
     return AlertLines(shown, more = left())
 }
 
@@ -93,7 +96,11 @@ fun AlertStrip(alerts: List<Alert>, room: Float, lines: Int, gap: Float, alignme
                         AlertPill(alert, Arrival(since, sweep), maxWidth = room)
                     }
                 }
-                if (n == packed.lines.lastIndex && packed.more > 0) MorePill(packed.more)
+                if (n == packed.lines.lastIndex && packed.more > 0) {
+                    val shown = packed.lines.flatten().toSet()
+                    val worst = if (alerts.indices.any { it !in shown && alerts[it].tone == Tone.CRITICAL }) Tone.CRITICAL else Tone.WARN
+                    MorePill(packed.more, worst)
+                }
             }
         }
     }
@@ -101,10 +108,11 @@ fun AlertStrip(alerts: List<Alert>, room: Float, lines: Int, gap: Float, alignme
 
 private fun moreText(count: Int) = "+$count more"
 
+/** The count of the alerts that do not fit, in the tone of the worst of them. */
 @Composable
-private fun MorePill(count: Int) {
+private fun MorePill(count: Int, tone: Tone) {
     Row(Modifier.height(30.dp), verticalAlignment = Alignment.CenterVertically) {
-        Txt(moreText(count), Type.body.copy(color = Palette.muted))
+        Txt(moreText(count), Type.body.copy(color = tone.color()))
     }
 }
 

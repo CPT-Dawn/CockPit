@@ -22,6 +22,13 @@ class AlertStripTest {
     }
 
     @Test
+    fun aWidePillOnTheLastLineMakesWayForTheMoreSoNothingHidesUncounted() {
+        // The third pill fills the last line alone; it gives way to "+3 more".
+        val lines = alertLines(listOf(100f, 100f, 240f, 50f, 50f), room = 250f, gap = 10f, lines = 2, more = more)
+        assertEquals(AlertLines(listOf(listOf(0, 1), emptyList()), more = 3), lines)
+    }
+
+    @Test
     fun aPillWiderThanTheLineTakesALineOfItsOwn() {
         val lines = alertLines(listOf(400f, 50f), room = 250f, gap = 10f, lines = 3, more = more)
         assertEquals(AlertLines(listOf(listOf(0), listOf(1)), more = 0), lines)

@@ -21,8 +21,8 @@ port = 47800
 # dims it at once.
 # idle_minutes = 5
 
-# When the CockPit calls out a reading, shown here at their defaults. Each eases only past a
-# margin, so a reading at the line never flickers: temperatures 2 °C, a disk 2 points, RAM 0.25 GB.
+# When the CockPit calls out a reading, shown here at their defaults. A temperature's alert eases
+# only 2 °C below its threshold, so a reading at the line never flickers.
 # Every critical glance or row of the bar feed is an alert too.
 # [alerts]
 # cpu_warn_celsius = 90

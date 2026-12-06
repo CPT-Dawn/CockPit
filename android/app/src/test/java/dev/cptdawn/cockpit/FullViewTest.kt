@@ -180,4 +180,13 @@ class FullViewTest {
         // Critical first: both critical alerts are among those shown.
         assertTrue("GPU 91 °C" in texts && "agy weekly 99%" in texts)
     }
+    @Test
+    fun criticalAlertsPastTheRoomAreAlwaysCounted() {
+        val alerts = List(9) { Alert(Tone.CRITICAL, "agy weekly 99% on a very long and winding label number $it", "a$it") }
+        val texts = shown(readings("v1/full.json").copy(alerts = alerts))
+        val more = texts.singleOrNull { it.startsWith("+") && it.endsWith(" more") }
+        val hidden = more?.removePrefix("+")?.removeSuffix(" more")?.toInt() ?: 0
+        assertTrue("every alert shows or is counted: $texts", alerts.count { it.text in texts } + hidden == alerts.size)
+        assertTrue("some do not fit, so a count shows", hidden > 0)
+    }
 }

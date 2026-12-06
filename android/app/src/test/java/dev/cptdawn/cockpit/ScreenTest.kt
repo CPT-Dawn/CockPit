@@ -162,7 +162,7 @@ class ScreenTest {
 
         assertEquals(
             listOf(
-                Alert(Tone.CRITICAL, "agy 99%", "feed:glance:agy"),
+                Alert(Tone.CRITICAL, "agy 99%", "glance:agy"),
                 Alert(Tone.CRITICAL, "CI runners 9/10 busy", "feed:ci:runners"),
                 // A tone the app does not know still calls out, as a warning; an alert with no text is skipped.
                 Alert(Tone.WARN, "CPU 91 °C", "cpu"),

@@ -224,7 +224,7 @@
         ],
         "properties": {
           "source": {
-            "description": "What raised it, the same while it lasts: cpu, gpu, ram, disk:<mount point>, feed:glance:<id> or feed:<section id>:<row label>; a second alert of the same source gets #2 after it, a third #3.",
+            "description": "What raised it, the same while it lasts: cpu, gpu, ram, disk:<mount point>, glance:<id> or feed:<section id>:<row label>, each part with % and : escaped as %25 and %3A; the second item of the same name gets :2 after it, the third :3, counted over every item, alerting or not.",
             "type": "string"
           },
           "tone": {

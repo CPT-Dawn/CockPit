@@ -164,7 +164,7 @@
   },
   "alerts": [
     {
-      "source": "feed:glance:agy",
+      "source": "glance:agy",
       "tone": "critical",
       "text": "agy 99%"
     },
