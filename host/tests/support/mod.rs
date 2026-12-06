@@ -630,16 +630,56 @@ impl Client {
     }
 }
 
-/// Parses one line from the Host and checks it against the v1 schema.
+/// Parses one line from the Host and checks it against the v1 schema. JSON allows numbers no
+/// f64 holds, such as a bar feed's 1e400, which the test's JSON reader refuses: each is read as
+/// the largest finite f64 of its sign, which the schema judges alike.
 pub fn check_snapshot(line: &str) -> Value {
     assert!(
         line.ends_with('\n'),
         "a Snapshot line must end with a newline"
     );
-    let snapshot: Value =
-        serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+    let snapshot: Value = serde_json::from_str(&clamp_numbers(line))
+        .unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
     assert_valid(&snapshot);
     snapshot
+}
+
+/// `json` with every number outside a string that no f64 holds, being too large, written as the
+/// largest finite f64 of its sign. Strings and every other token stay as they are.
+fn clamp_numbers(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    let mut chars = json.char_indices().peekable();
+    let (mut in_string, mut escaped) = (false, false);
+    while let Some((at, c)) = chars.next() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            out.push(c);
+        } else if c == '-' || c.is_ascii_digit() {
+            let mut end = at + c.len_utf8();
+            while let Some(&(next, n)) = chars.peek() {
+                if !(n.is_ascii_digit() || matches!(n, '.' | 'e' | 'E' | '+' | '-')) {
+                    break;
+                }
+                end = next + n.len_utf8();
+                chars.next();
+            }
+            let number = &json[at..end];
+            match number.parse::<f64>() {
+                Ok(f) if f.is_infinite() => out.push_str(&format!("{:e}", f.signum() * f64::MAX)),
+                _ => out.push_str(number),
+            }
+        } else {
+            in_string = c == '"';
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The size and free space of the filesystem that holds `path`, as statvfs reports them:

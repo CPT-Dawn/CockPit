@@ -427,9 +427,10 @@ fn an_app_that_connects_while_idle_does_not_wake_the_others() {
     let mut first = host.connect();
     go_idle(&compositor, &mut first);
     let mut second = host.connect();
-    second
+    let line = second
         .next_line(Duration::from_millis(500))
         .expect("no Snapshot for an app that connected during Standby");
+    check_snapshot(&line);
     first.assert_silent(Duration::from_secs(2));
 }
 
@@ -573,8 +574,10 @@ fn sends_nothing_before_it_listens_for_sleep() {
     let host = rig.start_at_desk(&bus);
     compositor.wait_notifications(1);
     let mut app = host.connect();
-    app.next_line(Duration::from_secs(10))
+    let line = app
+        .next_line(Duration::from_secs(10))
         .expect("no Snapshot once the Host listened");
+    check_snapshot(&line);
     logind.prepare_for_sleep(true);
     app.assert_closed(SOON);
 }

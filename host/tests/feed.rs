@@ -178,13 +178,17 @@ fn relays_a_number_no_double_holds_as_written() {
     let mut app = host.connect();
     rig.tablet_present();
 
-    // Read as text: the test's own JSON reader cannot hold 1e400 either.
+    // Every line is checked against the schema, 1e400 and all; the feed is then read as text.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let line = loop {
-        let line = app.next_line(Duration::from_secs(5)).expect("no Snapshot");
-        if line.contains("bar_feed") || std::time::Instant::now() > deadline {
+        let (snapshot, line) = app.next_snapshot_line();
+        if snapshot.get("bar_feed").is_some() {
             break line;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no Snapshot with the feed within 10 s"
+        );
     };
 
     assert!(
