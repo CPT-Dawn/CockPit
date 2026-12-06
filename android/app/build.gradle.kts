@@ -17,6 +17,8 @@ android {
         targetSdk = 27
         versionCode = 1
         versionName = "0.1.0"
+        // Throwaway (CockPit#6): COCKPIT_PROTOTYPES=1 bun run deploy builds the layout prototypes.
+        buildConfigField("boolean", "PROTOTYPES", (System.getenv("COCKPIT_PROTOTYPES") == "1").toString())
     }
 
     signingConfigs {
@@ -44,6 +46,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     lint {
