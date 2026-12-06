@@ -1,8 +1,33 @@
 #!/usr/bin/env bash
-# Fake adb for the deploy test: records each call, never talks to a device.
-# With FAKE_ADB_FAIL set it fails the way adb does, naming the device.
+# Fake adb for the deploy and provision tests: records each call, never talks to a device.
+# With FAKE_ADB_FAIL set it fails the way adb does, naming the device. The tablet it pretends
+# to be has the CockPit installed (FAKE_ADB_NOT_INSTALLED: it has not), no device owner
+# (FAKE_ADB_OWNER: this package owns it), and accepts the CockPit as device owner
+# (FAKE_ADB_DPM_OUTPUT: what dpm answers instead).
 printf '%s\n' "$*" >> "${FAKE_LOG:?}/adb"
 if [ -n "${FAKE_ADB_FAIL:-}" ]; then
   echo "adb: error: device '$2' not found" >&2
   exit 1
 fi
+case "$*" in
+  *"shell pm path "*)
+    if [ -n "${FAKE_ADB_NOT_INSTALLED:-}" ]; then exit 1; fi
+    echo "package:/data/app/${*##* }-1/base.apk"
+    ;;
+  *"shell dumpsys device_policy"*)
+    echo "Current Device Policy Manager state:"
+    if [ -n "${FAKE_ADB_OWNER:-}" ]; then
+      printf '  Device Owner: \n    admin=ComponentInfo{%s/%s.AdminReceiver}\n    name=\n    package=%s\n    User ID: 0\n' \
+        "$FAKE_ADB_OWNER" "$FAKE_ADB_OWNER" "$FAKE_ADB_OWNER"
+    fi
+    echo "  Enabled Device Admins (User 0, provisioningState: 0):"
+    ;;
+  *"shell dpm set-device-owner "*)
+    if [ -n "${FAKE_ADB_DPM_OUTPUT:-}" ]; then
+      echo "$FAKE_ADB_DPM_OUTPUT"
+    else
+      echo "Success: Device owner set to package ${*##* }"
+      echo "Active admin set to component {${*##* }}"
+    fi
+    ;;
+esac
