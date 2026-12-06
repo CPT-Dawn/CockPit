@@ -26,6 +26,13 @@ pub struct Config {
     /// For tests: read GPU readings from this JSON file instead of NVML.
     #[serde(default)]
     pub fake_gpu: Option<PathBuf>,
+    /// How long one `factory bar --json` may take before the Host ends it and marks the feed stale.
+    #[serde(default = "default_feed_timeout")]
+    pub feed_timeout_seconds: u64,
+}
+
+fn default_feed_timeout() -> u64 {
+    30
 }
 
 fn default_port() -> u16 {

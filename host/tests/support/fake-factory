@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Fake factory for the Host's tests: only `factory bar --json`.
+It prints FAKE_FACTORY_DIR/feed.json,
+# unless FAKE_FACTORY_DIR/mode says otherwise: "fail" exits 1, "garbage" prints text that is
+# not JSON, "hang" never ends.
+set -u
+dir="${FAKE_FACTORY_DIR:?FAKE_FACTORY_DIR is not set}"
+# Each line: when the run started, in seconds since the epoch, then its arguments.
+echo "$(date +%s.%N) $*" >> "$dir/runs"
+[ "$*" = "bar --json" ] || { echo "fake factory: unsupported call: $*" >&2; exit 2; }
+case "$(cat "$dir/mode" 2>/dev/null)" in
+fail) echo "factory: the state dir is locked" >&2; exit 1 ;;
+garbage) echo "not a feed {" ;;
+hang) exec sleep 1000 ;;
+*) cat "$dir/feed.json" ;;
+esac

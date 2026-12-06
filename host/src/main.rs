@@ -3,6 +3,7 @@
 
 mod adb;
 mod config;
+mod feed;
 mod gpu;
 mod measure;
 
@@ -10,11 +11,12 @@ use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use serde_json::value::RawValue;
 
 use config::Config;
 use gpu::GpuSource;
@@ -24,15 +26,26 @@ const TICK: Duration = Duration::from_secs(1);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Serialize)]
-struct Snapshot {
+struct Snapshot<'a> {
     version: u32,
     generated_at: String,
     system: System,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bar_feed: Option<BarFeed<'a>>,
+}
+
+/// The factory's last good bar feed, relayed as it wrote it.
+#[derive(Serialize)]
+struct BarFeed<'a> {
+    /// True when the runs since that feed failed.
+    stale: bool,
+    feed: &'a RawValue,
 }
 
 enum Event {
     Tablet(bool),
     Client(TcpStream),
+    Feed(Result<Box<RawValue>, String>),
 }
 
 fn main() -> ExitCode {
@@ -68,9 +81,10 @@ fn run() -> Result<(), String> {
     adb::track(config.serial.clone(), move |present| {
         tablet.send(Event::Tablet(present)).is_ok()
     });
-    drop(events);
-
     let mut host = Host {
+        events,
+        feed: Feed::default(),
+        feed_timeout: Duration::from_secs(config.feed_timeout_seconds),
         gpu: config.gpu(),
         serial: config.serial,
         root: config.root,
@@ -100,7 +114,21 @@ struct Live {
     tunnel: bool,
 }
 
+/// The bar feed as the Host relays it.
+#[derive(Default)]
+struct Feed {
+    last: Option<Box<RawValue>>,
+    stale: bool,
+    running: bool,
+    /// When the next run may start; None before the first.
+    next: Option<Instant>,
+}
+
 struct Host {
+    /// For the work the Host hands to other threads, such as the bar feed's runs.
+    events: Sender<Event>,
+    feed: Feed,
+    feed_timeout: Duration,
     serial: String,
     root: PathBuf,
     gpu: GpuSource,
@@ -130,6 +158,19 @@ impl Host {
                     tunnel: false,
                 });
             }
+            Event::Feed(Ok(feed)) => {
+                self.feed = Feed {
+                    last: Some(feed),
+                    stale: false,
+                    running: false,
+                    next: self.feed.next,
+                };
+            }
+            Event::Feed(Err(e)) => {
+                self.feed.running = false;
+                self.feed.stale = self.feed.last.is_some();
+                eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
+            }
             Event::Tablet(false) => {
                 if self.live.take().is_some() {
                     eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
@@ -155,6 +196,15 @@ impl Host {
         let Some(live) = self.live.as_mut() else {
             return;
         };
+        let now = Instant::now();
+        if !self.feed.running && self.feed.next.is_none_or(|next| now >= next) {
+            self.feed.running = true;
+            self.feed.next = Some(now + feed::INTERVAL);
+            let (events, timeout) = (self.events.clone(), self.feed_timeout);
+            thread::spawn(move || {
+                let _ = events.send(Event::Feed(feed::run(timeout)));
+            });
+        }
         match live.meter.as_mut() {
             None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
             Some(meter) => {
@@ -162,6 +212,10 @@ impl Host {
                     version: 1,
                     generated_at: now_rfc3339(),
                     system: meter.read(),
+                    bar_feed: self.feed.last.as_deref().map(|feed| BarFeed {
+                        stale: self.feed.stale,
+                        feed,
+                    }),
                 };
                 send(&mut self.clients, &snapshot);
             }
