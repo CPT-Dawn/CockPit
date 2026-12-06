@@ -24,11 +24,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -36,6 +40,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -86,6 +93,54 @@ fun toneFor(value: Double, warn: Double, critical: Double): Tone = when {
 }
 
 /**
+ * Checks that every text is shown whole: not cut short, and inside its panel and the screen.
+ * Only tests provide one; on the tablet [LocalAudit] is null and nothing is recorded.
+ */
+class LayoutAudit {
+    internal class Placed(val text: String, val area: Area?, val screen: Area?) {
+        var bounds: Rect? = null
+        var cutShort = false
+    }
+
+    /** Where a panel or the screen sits, once laid out. */
+    class Area {
+        var bounds: Rect? = null
+    }
+
+    private val shown = LinkedHashSet<Placed>()
+
+    internal fun add(placed: Placed) = shown.add(placed)
+
+    internal fun remove(placed: Placed) = shown.remove(placed)
+
+    fun problems(): List<String> = shown.mapNotNull { p ->
+        val bounds = p.bounds ?: return@mapNotNull "'${p.text}' was never laid out"
+        when {
+            p.cutShort -> "'${p.text}' is cut short"
+            p.screen?.bounds?.encloses(bounds) == false -> "'${p.text}' leaves the screen"
+            p.area?.bounds?.encloses(bounds) == false -> "'${p.text}' leaves its panel"
+            else -> null
+        }
+    }
+
+    private fun Rect.encloses(r: Rect) = r.left >= left - 0.5f && r.top >= top - 0.5f && r.right <= right + 0.5f && r.bottom <= bottom + 0.5f
+}
+
+val LocalAudit = staticCompositionLocalOf<LayoutAudit?> { null }
+private val LocalArea = staticCompositionLocalOf<LayoutAudit.Area?> { null }
+private val LocalScreen = staticCompositionLocalOf<LayoutAudit.Area?> { null }
+
+private fun LayoutCoordinates.rectInRoot(): Rect = Rect(positionInRoot(), Size(size.width.toFloat(), size.height.toFloat()))
+
+/** An area texts must stay inside, when a test audits the layout. */
+@Composable
+private fun auditArea(): Pair<LayoutAudit.Area?, Modifier> {
+    if (LocalAudit.current == null) return null to Modifier
+    val area = remember { LayoutAudit.Area() }
+    return area to Modifier.onGloballyPositioned { area.bounds = it.rectInRoot() }
+}
+
+/**
  * The 1280×800 design space: inside, 1 dp is one design pixel, scaled to fill the screen, so
  * the mockup is exactly 1280×800 on the tablet whatever its density.
  */
@@ -94,13 +149,15 @@ fun DesignFrame(dimmed: Boolean, content: @Composable BoxScope.() -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         val scale = min(constraints.maxWidth / 1280f, constraints.maxHeight / 800f)
         CompositionLocalProvider(LocalDensity provides Density(scale, 1f)) {
+            val (screen, audited) = auditArea()
             Box(
                 Modifier
                     .requiredSize(1280.dp, 800.dp)
+                    .then(audited)
                     .background(Brush.radialGradient(listOf(Nebula.deep, Nebula.void), center = Offset(640f, 300f) * scale, radius = 1000f * scale))
                     .scanlines(),
             ) {
-                content()
+                CompositionLocalProvider(LocalScreen provides screen) { content() }
                 if (dimmed) Box(Modifier.fillMaxSize().background(Color(0x8C000000)))
             }
         }
@@ -133,17 +190,21 @@ fun Modifier.scanlines(): Modifier = drawWithCache {
 @Composable
 fun Panel(modifier: Modifier = Modifier, title: String? = null, accent: Color = Nebula.mint, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(10.dp)
+    val (area, audited) = auditArea()
     Column(
         modifier
+            .then(audited)
             .background(Brush.verticalGradient(listOf(Color(0xC0121A2E), Color(0xB0080C18))), shape)
             .border(1.dp, Brush.linearGradient(listOf(accent.copy(alpha = 0.32f), Nebula.violet.copy(alpha = 0.10f))), shape)
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
-        if (title != null) {
-            Caption(title, color = accent.copy(alpha = 0.85f))
-            Spacer(Modifier.height(6.dp))
+        CompositionLocalProvider(LocalArea provides area) {
+            if (title != null) {
+                Caption(title, color = accent.copy(alpha = 0.85f))
+                Spacer(Modifier.height(6.dp))
+            }
+            content()
         }
-        content()
     }
 }
 
@@ -175,10 +236,25 @@ fun Txt(
     align: TextAlign = TextAlign.Start,
     modifier: Modifier = Modifier,
     spacing: TextUnit = TextUnit.Unspecified,
+    maxLines: Int = 1,
 ) {
+    val audit = LocalAudit.current
+    var audited: Modifier = Modifier
+    var onLayout: (androidx.compose.ui.text.TextLayoutResult) -> Unit = {}
+    if (audit != null) {
+        val area = LocalArea.current
+        val screen = LocalScreen.current
+        val placed = remember(text) { LayoutAudit.Placed(text, area, screen) }
+        DisposableEffect(placed) {
+            audit.add(placed)
+            onDispose { audit.remove(placed) }
+        }
+        audited = Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
+        onLayout = { placed.cutShort = it.hasVisualOverflow }
+    }
     BasicText(
         text,
-        modifier,
+        modifier.then(audited),
         style = TextStyle(
             color = color,
             fontSize = size,
@@ -188,8 +264,9 @@ fun Txt(
             textAlign = align,
             letterSpacing = spacing,
         ),
-        maxLines = 1,
+        maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
+        onTextLayout = onLayout,
     )
 }
 
@@ -344,9 +421,13 @@ fun FeedRow(row: Row, now: Instant, modifier: Modifier = Modifier, mono: Boolean
             Txt(row.text, 12.sp, row.tone.color(), FontWeight.SemiBold, mono = mono, align = TextAlign.End, modifier = Modifier.width(if (row.until == null) 140.dp else 38.dp))
             if (row.until != null) Txt(countdown(now, row.until), 11.sp, Nebula.muted, mono = true, align = TextAlign.End, modifier = Modifier.width(62.dp))
         }
-        is Row.Text -> Row(modifier.fillMaxWidth().padding(vertical = 1.5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(row.label, 12.sp, Nebula.dim, mono = mono, modifier = Modifier.weight(0.42f))
-            Txt(row.text, 12.sp, if (row.tone == Tone.MUTED) Nebula.muted else row.tone.color(), mono = mono, modifier = Modifier.weight(0.58f))
+        // The label keeps its width and the value wraps, so no reading is cut short in a narrow column.
+        is Row.Text -> Row(modifier.fillMaxWidth().padding(vertical = 1.5.dp), verticalAlignment = Alignment.Top) {
+            Txt(row.label, 12.sp, Nebula.dim, mono = mono, modifier = Modifier.padding(end = 10.dp))
+            Txt(
+                row.text, 12.sp, if (row.tone == Tone.MUTED) Nebula.muted else row.tone.color(),
+                mono = mono, align = TextAlign.End, modifier = Modifier.weight(1f), maxLines = 2,
+            )
         }
     }
 }

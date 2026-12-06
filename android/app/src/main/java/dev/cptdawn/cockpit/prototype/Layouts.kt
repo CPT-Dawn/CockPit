@@ -58,8 +58,9 @@ private fun Clock(now: Instant, size: TextUnit, modifier: Modifier = Modifier, m
 @Composable
 private fun Memory(s: Sample, mono: Boolean = false) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Reading("RAM", "${gib(s.ram.usedBytes)} used · ${gib(s.ram.availableBytes)} free", mono)
+        Reading("RAM", gib(s.ram.usedBytes) + " used", mono)
         Bar(s.ram.usedBytes.toDouble() / s.ram.totalBytes, if (s.ram.availableBytes < 2 * GIB) Tone.CRITICAL else Tone.OK, Modifier.fillMaxWidth())
+        Reading("FREE", gib(s.ram.availableBytes), mono)
         Reading("VRAM", "${gib(s.vramUsedBytes)} of ${gib(s.vramTotalBytes)}", mono)
         Bar(s.vramUsedBytes.toDouble() / s.vramTotalBytes, Tone.BUSY, Modifier.fillMaxWidth())
     }
@@ -94,12 +95,11 @@ private fun Disks(s: Sample, mono: Boolean = false) {
         s.disks.forEach { d ->
             val tone = if (d.usedFraction > 0.9) Tone.WARN else Tone.OK
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Txt(d.mount, 12.sp, Nebula.dim, mono = mono, modifier = Modifier.weight(1f))
-                Txt(percent(d.usedFraction * 100), 12.sp, tone.color(), FontWeight.SemiBold, mono = mono, modifier = Modifier.width(40.dp), align = TextAlign.End)
-                Txt("R " + rate(d.readBytesPerSecond), 11.sp, Nebula.muted, mono = true, modifier = Modifier.width(92.dp), align = TextAlign.End)
-                Txt("W " + rate(d.writeBytesPerSecond), 11.sp, Nebula.muted, mono = true, modifier = Modifier.width(92.dp), align = TextAlign.End)
+                Txt(d.mount, 12.sp, Nebula.dim, mono = mono, modifier = Modifier.padding(end = 8.dp))
+                Txt(percent(d.usedFraction * 100), 12.sp, tone.color(), FontWeight.SemiBold, mono = mono, modifier = Modifier.weight(1f), align = TextAlign.End)
             }
             Bar(d.usedFraction, tone, Modifier.fillMaxWidth(), 3.dp)
+            Txt("R ${rate(d.readBytesPerSecond)} · W ${rate(d.writeBytesPerSecond)}", 11.sp, Nebula.muted, mono = true, modifier = Modifier.fillMaxWidth(), align = TextAlign.End)
         }
     }
 }

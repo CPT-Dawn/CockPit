@@ -34,6 +34,12 @@ fun PrototypeScreen(showing: Showing) {
         is Showing.One -> showing
         Showing.Tour -> tourStop(elapsed)
     }
+    Prototype(sample, one, touring = showing == Showing.Tour)
+}
+
+/** One prototype at 1280×800, labelled in its bottom margin so the owner knows which it is. */
+@Composable
+fun Prototype(sample: Sample, one: Showing.One, touring: Boolean = false) {
     DesignFrame(dimmed = one.view == View.STANDBY) {
         when (one.layout) {
             Layout.BRIDGE -> Bridge(sample, one.view)
@@ -43,7 +49,7 @@ fun PrototypeScreen(showing: Showing) {
         Box(Modifier.fillMaxSize().padding(end = 18.dp, bottom = 2.dp), contentAlignment = Alignment.BottomEnd) {
             val name = one.layout.name.lowercase(Locale.ROOT)
             val letter = 'A' + one.layout.ordinal
-            Txt("prototype $letter · $name · ${one.view.name.lowercase(Locale.ROOT)}" + if (showing == Showing.Tour) " · tour" else "", 10.sp, Nebula.muted)
+            Txt("prototype $letter · $name · ${one.view.name.lowercase(Locale.ROOT)}" + if (touring) " · tour" else "", 10.sp, Nebula.muted)
         }
     }
 }

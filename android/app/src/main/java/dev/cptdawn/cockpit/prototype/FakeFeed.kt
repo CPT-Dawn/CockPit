@@ -92,8 +92,13 @@ object FakeFeed {
     private fun history(tick: Long, reading: (Long) -> Double): History =
         (tick - HISTORY_POINTS + 1..tick).map(reading)
 
+    /** Never below zero: no counter reports a negative rate. */
+    private fun rate(base: Double, swing: Double) = (base + swing).coerceAtLeast(0.0)
+
     fun sample(tick: Long, now: Instant): Sample {
         val used = ramUsed(tick)
+        // Fixed moments (usage-window resets) count from the stream's start, so they come closer each tick.
+        val start = now.minusSeconds(tick)
         val cores = (0 until CORES).map { core ->
             (cpu(tick) + 28 * wave(tick, 9.0 + core % 5, core * 0.9)).coerceIn(1.0, 100.0)
         }
@@ -108,8 +113,8 @@ object FakeFeed {
             vramTotalBytes = 8 * GIB,
             ram = Ram(totalBytes = RAM_TOTAL, usedBytes = used, availableBytes = RAM_AVAILABLE - (used - RAM_USED)),
             disks = listOf(
-                Disk("/", 412 * GIB, 931 * GIB, 1_200_000.0 + 900_000 * wave(tick, 19.0), 3_800_000.0 + 3_000_000 * wave(tick, 11.0, 1.5)),
-                Disk("/home", 1_398 * GIB, 1_863 * GIB, 240_000.0, 90_000.0 + 80_000 * wave(tick, 31.0)),
+                Disk("/", 412 * GIB, 931 * GIB, rate(1_200_000.0, 500_000 * wave(tick, 19.0)), rate(3_800_000.0, 1_500_000 * wave(tick, 11.0, 1.5))),
+                Disk("/home", 1_398 * GIB, 1_863 * GIB, 240_000.0, rate(90_000.0, 60_000 * wave(tick, 31.0))),
                 Disk("/mnt/archive", 3_420 * GIB, 3_726 * GIB, 0.0, 0.0),
             ),
             uploadBytesPerSecond = upload(tick),
@@ -123,7 +128,7 @@ object FakeFeed {
                 length = Duration.ofSeconds(488),
                 playing = true,
             ),
-            feed = barFeed(now),
+            feed = barFeed(start),
             alerts = listOf(
                 Alert("cpu", Tone.WARN, "CPU 91 °C"),
                 Alert("disk", Tone.WARN, "/mnt/archive 92 % full"),
@@ -138,9 +143,9 @@ object FakeFeed {
         )
     }
 
-    /** `factory bar --json` as it ran on 2026-12-07, device and repo names made generic; resets count from [now]. */
-    private fun barFeed(now: Instant): BarFeed {
-        fun inAbout(hours: Long, minutes: Long) = now.plus(Duration.ofHours(hours).plusMinutes(minutes))
+    /** `factory bar --json` as it ran on 2026-12-07, device and repo names made generic; resets count from [start]. */
+    private fun barFeed(start: Instant): BarFeed {
+        fun inAbout(hours: Long, minutes: Long) = start.plus(Duration.ofHours(hours).plusMinutes(minutes))
         fun text(label: String, text: String, tone: Tone) = Row.Text(label, text, tone)
         fun meter(label: String, value: Double, tone: Tone, until: Instant) =
             Row.Meter(label, value, "${Math.round(value * 100)}%", tone, until)
