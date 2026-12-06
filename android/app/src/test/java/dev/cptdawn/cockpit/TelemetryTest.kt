@@ -41,8 +41,9 @@ class TelemetryTest {
         assertEquals(300_000f, telemetry.transmit.glide.target)
         assertEquals(1_024_000f, telemetry.read.glide.target)
         assertEquals(2_048_000f, telemetry.write.glide.target)
-        assertEquals(listOf("/", "/boot"), telemetry.disks.keys.toList())
-        assertEquals(2_048_000f, telemetry.disks.getValue("/").write.glide.target)
+        val mounts = first.disks.orEmpty().map { it.mountPoint }
+        assertEquals(mounts, telemetry.disks.keys.toList())
+        assertEquals(2_048_000f, telemetry.disks.getValue(mounts[0]).write.glide.target)
         assertEquals("nothing moved before a frame stepped it", 0f, telemetry.cpu.glide.value)
 
         telemetry.step(1f)
@@ -124,8 +125,8 @@ class TelemetryTest {
     fun twoDisksAlikeInSizeAndRateBothCount() {
         // The Host lists each device once, so two alike entries are two disks.
         val telemetry = Telemetry()
-        val disk = Disk("/a", 1_000, 500, 500, 1_000.0, 2_000.0)
-        val disks = listOf(disk, disk.copy(mountPoint = "/b"))
+        val disk = Disk("disk-a", 1_000, 500, 500, 1_000.0, 2_000.0)
+        val disks = listOf(disk, disk.copy(mountPoint = "disk-b"))
         telemetry.heard(readings("v1/full.json").copy(disks = disks))
         assertEquals(2_000f, telemetry.read.glide.target)
         assertEquals(4_000f, telemetry.write.glide.target)
@@ -141,6 +142,25 @@ class TelemetryTest {
         assertEquals(listOf(2, 2, 2, 2), telemetry.coreHistories.map { it.size })
         assertEquals(listOf(0.625f, 0.12f, 1f, 0f), telemetry.coreHistories.map { it.valueAt(0) })
         assertEquals(listOf(0.1f, 0.2f, 0.3f, 0.4f), telemetry.coreHistories.map { it.valueAt(1) })
+    }
+
+    @Test
+    fun aSnapshotLeavingReadingsOutKeepsTheirHistoriesWithAGap() {
+        val telemetry = Telemetry()
+        val first = readings("v1/full.json")
+        telemetry.heard(first)
+        val bar = telemetry.feedMeter(0, 0)
+        telemetry.heard(first.copy(generatedAt = first.generatedAt.plusSeconds(1), coreLoadPercent = null, disks = null, feed = null))
+        assertEquals("every core keeps its history, with a gap", listOf(2, 2, 2, 2), telemetry.coreHistories.map { it.size })
+        assertTrue(telemetry.coreHistories.all { it.valueAt(1).isNaN() })
+        assertEquals(listOf(0f, 0f, 0f, 0f), telemetry.cores.map { it.target })
+        val mounts = first.disks.orEmpty().map { it.mountPoint }
+        assertEquals("every disk keeps its history, with a gap", mounts, telemetry.disks.keys.toList())
+        assertTrue(telemetry.disks.values.all { it.read.history.size == 2 && it.read.history.valueAt(1).isNaN() })
+        assertTrue("a feed bar is kept while the feed is away", bar === telemetry.feedMeter(0, 0))
+        telemetry.heard(first.copy(generatedAt = first.generatedAt.plusSeconds(2)))
+        assertEquals(listOf(3, 3, 3, 3), telemetry.coreHistories.map { it.size })
+        assertEquals(0.625f, telemetry.cores[0].target)
     }
 
     @Test

@@ -59,7 +59,7 @@ class FullViewTest {
             // RAM used of total, and available.
             "19.3", " / 31.1 GiB", "11.7 GiB",
             // Network down and up; disk read and write, in total and per disk.
-            "2.0 MB/s", "300 kB/s", "1.0 MB/s", "/", "/boot", "0 B/s",
+            "2.0 MB/s", "300 kB/s", "1.0 MB/s", "0 B/s",
             // The track.
             "NOW PLAYING", "Song A", "Artist One, Artist Two  ·  Album A",
             // No alerts yet: all clear.
@@ -67,7 +67,9 @@ class FullViewTest {
             // The bar feed: every section and row.
             "CLAUDE", "5h", "3%", "weekly", "32%", "FACTORY", "lead-a", "waiting: ci OWNER/REPO#1198", "lead-b", "working", "queue", "empty", "CI", "runners", "9/10 busy",
         )
-        assertEquals(emptyList<String>(), expected.filterNot { it in texts })
+        // Each disk by its mount point, as the contract's example names them.
+        val mounts = readings("v1/full.json").disks.orEmpty().map { it.mountPoint }
+        assertEquals(emptyList<String>(), (expected + mounts).filterNot { it in texts })
     }
 
     @Test
@@ -102,7 +104,7 @@ class FullViewTest {
             gpu = Gpu(100.0, 8_000_000_000, 8_585_740_288, 91.0),
             ram = Ram(33_347_502_080, 32_000_000_000, 1_300_000_000),
             network = Network(940_000_000.0, 2_100_000_000.0),
-            disks = List(7) { Disk("/mnt/archive-$it", 1_000_000_000_000, 920_000_000_000, 80_000_000_000, 999_000_000.0, 2_100_000_000.0) },
+            disks = List(7) { Disk("archive-$it", 1_000_000_000_000, 920_000_000_000, 80_000_000_000, 999_000_000.0, 2_100_000_000.0) },
             uptimeSeconds = 99 * 86_400 + 23 * 3_600,
             track = Track("Weightless (Ambient Transmissions Vol. 2)", listOf("Marconi Union", "Just Mustard"), "Weightless (Ambient Transmissions)", playing = false),
             alerts = listOf(Alert(Tone.WARN, "CPU 96 °C"), Alert(Tone.CRITICAL, "agy weekly 99 %"), Alert(Tone.WARN, "Tablet 46 °C"), Alert(Tone.WARN, "RAM 1.3 GB")),
@@ -119,17 +121,28 @@ class FullViewTest {
         val sections = listOf(section("Claude", 2), section("Codex", 4), section("agy", 6), section("Factory", 12), section("Lab", 12), section("CI", 8))
         assertEquals(
             listOf(listOf("Claude", "Codex", "agy"), listOf("Factory"), listOf("Lab"), listOf("CI")),
-            feedColumns(sections, 4).map { column -> column.map { it.section.title } },
+            feedColumns(sections, 4).map { column -> column.blocks.map { it.section.title } },
         )
-        assertEquals(listOf(listOf("Claude"), listOf("CI")), feedColumns(listOf(section("Claude", 2), section("CI", 1)), 4).map { column -> column.map { it.section.title } })
+        assertEquals(listOf(listOf("Claude"), listOf("CI")), feedColumns(listOf(section("Claude", 2), section("CI", 1)), 4).map { column -> column.blocks.map { it.section.title } })
     }
 
     @Test
     fun aSectionTallerThanAColumnGoesOnInTheNext() {
         val lab = Section("Lab", List(17) { Row.Text("slot $it", "free", Tone.OK) })
         val columns = feedColumns(listOf(lab), 4)
-        assertEquals(listOf(listOf(0 until 14), listOf(14 until 17)), columns.map { column -> column.map { it.first until it.first + it.rows.size } })
-        assertEquals(listOf(false, true), columns.map { it.single().continued })
+        assertEquals(listOf(listOf(0 until 15), listOf(15 until 17)), columns.map { column -> column.blocks.map { it.first until it.first + it.rows.size } })
+        assertEquals(listOf(false, true), columns.map { it.blocks.single().continued })
+        assertEquals("a stale feed's first column gives a row to its notice", 0 until 14, feedColumns(listOf(lab), 4, stale = true)[0].blocks.single().let { it.first until it.first + it.rows.size })
+
+        // Four columns hold 60 rows under a header each: a 57-row section shows whole.
+        val long = Section("Lab", List(57) { Row.Text("slot $it", "free", Tone.OK) })
+        val all = feedColumns(listOf(long), 4)
+        assertEquals((0 until 57).toList(), all.flatMap { column -> column.blocks.flatMap { b -> b.rows.indices.map { b.first + it } } })
+        assertEquals(listOf(0, 0, 0, 0), all.map { it.more })
+        // Past that, the last column counts what is left on its last row.
+        val over = feedColumns(listOf(Section("Lab", List(70) { Row.Text("slot $it", "free", Tone.OK) })), 4)
+        assertEquals(listOf(15, 15, 15, 14), over.map { column -> column.blocks.sumOf { it.rows.size } })
+        assertEquals(listOf(0, 0, 0, 11), over.map { it.more })
 
         val base = readings("v1/full.json")
         val stale = Instant.parse("2026-12-06T17:05:00Z")

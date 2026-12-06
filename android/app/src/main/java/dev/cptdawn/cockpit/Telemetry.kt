@@ -90,8 +90,8 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         vram.heard(at, readings.gpu?.let { gpu -> gpu.vramUsedBytes?.let { used -> gpu.vramTotalBytes?.takeIf { it > 0 }?.let { used.toDouble() / it } } })
         receive.heard(at, readings.network?.receiveBytesPerSecond)
         transmit.heard(at, readings.network?.transmitBytesPerSecond)
-        heardCores(at, readings.coreLoadPercent.orEmpty())
-        heardDisks(at, readings.disks.orEmpty())
+        heardCores(at, readings.coreLoadPercent)
+        heardDisks(at, readings.disks)
         heardFeed(readings.feed)
         networkScale.aim(niceCeiling(maxOf(receive.history.max(), transmit.history.max())))
         diskScale.aim(niceCeiling(maxOf(read.history.max(), write.history.max())))
@@ -109,7 +109,15 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
 
     private val fixed = listOf(cpu, cpuTemperature, ram, gpu, gpuTemperature, vram, receive, transmit, read, write)
 
-    private fun heardCores(at: Instant, loads: List<Double>) {
+    private fun heardCores(at: Instant, loads: List<Double>?) {
+        if (loads == null) {
+            // Left out of this Snapshot: each core keeps its history with a gap, and eases to zero.
+            for (i in coreGlides.indices) {
+                coreHistoryList[i].add(at, null)
+                coreGlides[i].aim(0f)
+            }
+            return
+        }
         while (coreGlides.size > loads.size) {
             coreGlides.removeAt(coreGlides.size - 1)
             coreHistoryList.removeAt(coreHistoryList.size - 1)
@@ -126,7 +134,14 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         }
     }
 
-    private fun heardDisks(at: Instant, disks: List<Disk>) {
+    private fun heardDisks(at: Instant, disks: List<Disk>?) {
+        if (disks == null) {
+            // Left out of this Snapshot: each disk keeps its history with a gap.
+            for (disk in diskReadings.values) disk.heard(at, null)
+            read.heard(at, null)
+            write.heard(at, null)
+            return
+        }
         diskReadings.keys.retainAll(disks.map { it.mountPoint }.toSet())
         for (disk in disks) {
             diskReadings.getOrPut(disk.mountPoint) { DiskTelemetry(window) }.heard(at, disk)
@@ -137,6 +152,8 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     }
 
     private fun heardFeed(feed: BarFeed?) {
+        // A feed left out keeps its bars where they were until it is back.
+        if (feed == null) return
         val seen = HashSet<Long>()
         feed?.sections?.forEachIndexed { s, section ->
             section.rows.forEachIndexed { r, row ->
@@ -218,9 +235,10 @@ class DiskTelemetry(window: Duration) {
     val write = Reading(window, stiffness = 150f)
     val scale = Glide(stiffness = 8f, initial = MIN_SCALE)
 
-    internal fun heard(at: Instant, disk: Disk) {
-        read.heard(at, disk.readBytesPerSecond)
-        write.heard(at, disk.writeBytesPerSecond)
+    /** Takes [disk]'s rates, or a gap when the Snapshot left the disks out. */
+    internal fun heard(at: Instant, disk: Disk?) {
+        read.heard(at, disk?.readBytesPerSecond)
+        write.heard(at, disk?.writeBytesPerSecond)
         scale.aim(niceCeiling(maxOf(read.history.max(), write.history.max())))
     }
 

@@ -520,30 +520,26 @@ private fun RateCell(readout: Readout, color: Color) {
 
 @Composable
 private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, telemetry: Telemetry) {
-    val columns = feedColumns(feed?.sections.orEmpty(), Grid.feed.size)
+    val stale = feed?.stale == true
+    val columns = feedColumns(feed?.sections.orEmpty(), Grid.feed.size, stale)
     Grid.feed.forEachIndexed { i, area ->
-        val blocks = columns.getOrElse(i) { emptyList() }
+        val column = columns.getOrNull(i)
         Panel(area, title = null) {
             if (feed == null && i == 0) {
                 Caption("Factory", Palette.muted)
                 Spacer(Modifier.height(6.dp))
                 Txt("No bar feed from the Host yet", Type.feed.copy(color = Palette.muted))
             }
-            if (feed?.stale == true && i == 0) {
+            if (stale && i == 0) {
                 Txt("FEED STALE", Type.label.copy(color = Palette.amber))
                 Spacer(Modifier.height(4.dp))
             }
-            var budget = FEED_ROWS - (if (feed?.stale == true && i == 0) 1 else 0)
-            blocks.forEachIndexed { k, block ->
-                if (budget <= 1) return@forEachIndexed
+            column?.blocks?.forEachIndexed { k, block ->
                 if (k > 0) Spacer(Modifier.height(SECTION_GAP))
-                SectionHeader(block, feed?.stale == true, zone)
-                budget -= 1
-                val fits = if (block.rows.size <= budget) block.rows.size else (budget - 1).coerceAtLeast(0)
-                block.rows.take(fits).forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r)) }
-                if (fits < block.rows.size) FeedMore(block.rows.size - fits)
-                budget -= block.rows.size.coerceAtMost(budget)
+                SectionHeader(block, stale, zone)
+                block.rows.forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r)) }
             }
+            if (column != null && column.more > 0) FeedMore(column.more)
         }
     }
 }
@@ -551,36 +547,41 @@ private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, teleme
 /** Rows a feed column holds (a section header counts as one). */
 private const val FEED_ROWS = 16
 
-/** The most rows of one section a column takes: room for its header, and the stale line the first column may carry. */
-private const val BLOCK_ROWS = FEED_ROWS - 2
-
 /**
  * A run of one section's rows as a feed column shows it: a section taller than a column goes on in
  * the next. [index] is the section's place in the feed, [first] its first row's place in the section.
  */
 data class FeedBlock(val section: Section, val index: Int, val first: Int, val rows: List<FeedRow>, val continued: Boolean)
+
+/** One feed column: its blocks, and how many rows past the last column's room it can only count. */
+data class FeedColumn(val blocks: List<FeedBlock>, val more: Int = 0)
+
 private val SECTION_GAP: Dp = 6.dp
 private val ROW: Dp = 17.dp
 
 /**
- * The feed's sections in [count] columns, in the factory's order, split where the tallest column
- * is shortest: a column's height is its rows plus a header per block. A section taller than a
- * column is first cut into blocks of [BLOCK_ROWS], so its rows go on in the next column.
+ * The feed's sections in [count] columns of [FEED_ROWS] rows each (a header takes one; a [stale]
+ * feed's first column gives one to its notice), in the factory's order. When whole sections fit,
+ * they split where the tallest column is shortest. When they do not, the rows flow on from column
+ * to column, a section going on in the next under its header again; only what overflows the last
+ * column is counted as "+N more", so no row is lost while a column has room.
  */
-fun feedColumns(sections: List<Section>, count: Int): List<List<FeedBlock>> {
-    val blocks = sections.flatMapIndexed { s, section ->
-        if (section.rows.isEmpty()) {
-            listOf(FeedBlock(section, s, 0, emptyList(), continued = false))
-        } else {
-            section.rows.chunked(BLOCK_ROWS).mapIndexed { k, rows -> FeedBlock(section, s, k * BLOCK_ROWS, rows, continued = k > 0) }
-        }
-    }
-    if (blocks.isEmpty()) return emptyList()
+fun feedColumns(sections: List<Section>, count: Int, stale: Boolean = false): List<FeedColumn> {
+    if (sections.isEmpty() || count <= 0) return emptyList()
+    val room = List(count) { if (it == 0 && stale) FEED_ROWS - 1 else FEED_ROWS }
+    val whole = sections.mapIndexed { s, section -> FeedBlock(section, s, 0, section.rows, continued = false) }
+    val balanced = balance(whole, count)
+    if (balanced.withIndex().all { (j, column) -> column.sumOf { 1 + it.rows.size } <= room[j] }) return balanced.map { FeedColumn(it) }
+    return flow(sections, room)
+}
+
+/** Whole blocks in at most [count] columns, cut where the tallest column is shortest. */
+private fun balance(blocks: List<FeedBlock>, count: Int): List<List<FeedBlock>> {
     val n = blocks.size
     val k = minOf(count, n)
     val cost = blocks.map { it.rows.size + 1.4 }
     val prefix = DoubleArray(n + 1).also { p -> for (i in 0 until n) p[i + 1] = p[i] + cost[i] }
-    // best[j][i]: the least tallest column for the first i sections in j columns.
+    // best[j][i]: the least tallest column for the first i blocks in j columns.
     val best = Array(k + 1) { DoubleArray(n + 1) { Double.MAX_VALUE } }
     val cut = Array(k + 1) { IntArray(n + 1) }
     best[0][0] = 0.0
@@ -600,6 +601,44 @@ fun feedColumns(sections: List<Section>, count: Int): List<List<FeedBlock>> {
     }
     return out
 }
+
+/** Every row in order, filling each column's [room] before the next; the last column ends with a count of what is left. */
+private fun flow(sections: List<Section>, room: List<Int>): List<FeedColumn> {
+    val columns = room.map { ArrayList<FeedBlock>() }
+    var column = 0
+    var left = room[0]
+    var hidden = 0
+    for ((s, section) in sections.withIndex()) {
+        var first = 0
+        do {
+            // A header needs a row under it, unless the section has none.
+            val need = if (section.rows.size > first) 2 else 1
+            while (column < room.size && left < need) {
+                column++
+                left = room.getOrElse(column) { 0 }
+            }
+            if (column >= room.size) {
+                hidden += section.rows.size - first
+                break
+            }
+            val take = minOf(section.rows.size - first, left - 1)
+            columns[column].add(FeedBlock(section, s, first, section.rows.subList(first, first + take), continued = first > 0))
+            left -= 1 + take
+            first += take
+        } while (first < section.rows.size)
+    }
+    if (hidden > 0) {
+        // The count needs a row of the last column: give it the last row shown there.
+        val last = columns.last()
+        if (left < 1 && last.isNotEmpty()) {
+            val block = last.removeAt(last.size - 1)
+            if (block.rows.size > 1) last.add(block.copy(rows = block.rows.dropLast(1)))
+            hidden += if (block.rows.size > 1) 1 else block.rows.size
+        }
+    }
+    return columns.mapIndexed { j, blocks -> FeedColumn(blocks, if (j == columns.size - 1) hidden else 0) }.dropLastWhile { it.blocks.isEmpty() && it.more == 0 }
+}
+
 
 private val hourMinute = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
