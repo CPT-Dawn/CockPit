@@ -335,6 +335,15 @@ impl Rig {
         self.spawn(cmd)
     }
 
+    /// The Host on the rig's fake compositor and on the system bus at `address`.
+    pub fn start_at_desk(&self, address: &str) -> Host {
+        let mut cmd = self.command();
+        cmd.env("XDG_RUNTIME_DIR", self.runtime_dir())
+            .env("WAYLAND_DISPLAY", WAYLAND_DISPLAY)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", address);
+        self.spawn(cmd)
+    }
+
     /// The Host with `bus` as its D-Bus session bus.
     pub fn start_on(&self, bus: &Bus) -> Host {
         let mut cmd = self.command();

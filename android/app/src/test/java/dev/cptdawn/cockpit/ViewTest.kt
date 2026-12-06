@@ -82,6 +82,32 @@ class ViewTest {
     }
 
     @Test
+    fun standbyShadesWhatItsBacklightCannotDim() {
+        // A third of the light: the backlight gives it all at the usual settings.
+        assertEquals(0f, View.STANDBY.scrim(own = 102), 0.0001f)
+        assertEquals(0f, View.STANDBY.scrim(own = 10), 0.0001f)
+        // At 4 the backlight halves to 2; the shade takes off another third.
+        assertEquals(1f / 3, View.STANDBY.scrim(own = 4), 0.0001f)
+        // At the lowest steps the backlight cannot dim at all: the shade halves the light.
+        assertEquals(0.5f, View.STANDBY.scrim(own = 1), 0.0001f)
+        assertEquals(0.5f, View.STANDBY.scrim(own = 0), 0.0001f)
+    }
+
+    @Test
+    fun standbyIsDimmerThanTheFullViewAtEverySetting() {
+        for (own in 0..255) {
+            val backlight = View.STANDBY.brightness(own) * 255
+            val share = (if (own == 0) 1f else backlight / own) * (1 - View.STANDBY.scrim(own))
+            assertEquals("at $own", true, share <= 0.5f + 0.001f)
+        }
+    }
+
+    @Test
+    fun onlyStandbyIsShaded() {
+        for (view in listOf(View.FULL, View.BLACK, View.UPDATE_APP)) assertEquals(0f, view.scrim(own = 1))
+    }
+
+    @Test
     fun blackIsAtMinimumBrightness() {
         assertEquals(0f, View.BLACK.brightness(own = 102))
     }

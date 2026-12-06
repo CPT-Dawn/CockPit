@@ -446,3 +446,138 @@ fn sends_without_a_silent_presence_source_once_its_patience_runs_out() {
     );
     assert_eq!(presence(&check_snapshot(&line)), "active");
 }
+
+/// The Host on the fake compositor and `logind`, once it listens to both.
+fn start_on_both(rig: &Rig, compositor: &Compositor, logind: &Logind) -> Host {
+    let host = rig.start_on_desk(Some(()), Some(logind));
+    compositor.wait_notifications(1);
+    logind.wait_inhibitors(1);
+    host
+}
+
+#[test]
+fn heeds_a_lock_that_comes_as_soon_as_the_display_session_moves() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    // Slow to say which session is the display, so the Lock below goes out while the Host
+    // is still asking.
+    let logind = Logind::start_with(
+        &rig,
+        Setup {
+            delay: Duration::from_millis(500),
+            ..Setup::default()
+        },
+    );
+    let host = start_on_both(&rig, &compositor, &logind);
+    let mut app = host.connect();
+    assert_eq!(presence(&app.next_snapshot()), "active");
+    logind.set_display(OTHER_SESSION_PATH);
+    // The new session locks at once; its LockedHint stays false, as before a locker answers.
+    logind.lock_other_session();
+    app.snapshot_where(SOON, |s| presence(s) == "locked");
+}
+
+#[test]
+fn closes_the_link_before_sleep_when_the_moved_display_session_cannot_be_read() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let logind = Logind::start(&rig);
+    let host = start_on_both(&rig, &compositor, &logind);
+    let mut app = host.connect();
+    app.next_snapshot();
+    logind.set_display(GONE_SESSION_PATH);
+    logind.prepare_for_sleep(true);
+    logind.wait_released(0);
+    // By the time the PC may sleep, the link is already closed.
+    app.assert_closed(Duration::from_millis(100));
+}
+
+#[test]
+fn waits_for_logind_however_slowly_its_answers_add_up_before_the_first_snapshot() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let logind = Logind::start_locked(&rig, true);
+    // Each answer well within the Host's patience, together far longer than its 15 s for a
+    // silent source.
+    let bus = logind.relay(
+        &rig,
+        Lag {
+            answers: Duration::from_millis(2000),
+            ..Lag::default()
+        },
+    );
+    let host = rig.start_at_desk(&bus);
+    compositor.wait_notifications(1);
+    let mut app = host.connect();
+    let line = app
+        .next_line(Duration::from_secs(45))
+        .expect("no Snapshot once logind had answered");
+    assert_eq!(presence(&check_snapshot(&line)), "locked");
+}
+
+#[test]
+fn sends_nothing_before_it_listens_for_sleep() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let logind = Logind::start(&rig);
+    // Lock news comes at once; the Host's request for sleep news reaches logind's bus late.
+    let bus = logind.relay(
+        &rig,
+        Lag {
+            // Within the Host's patience for an answer.
+            asks_from: Some(("PrepareForSleep", Duration::from_millis(2500))),
+            ..Lag::default()
+        },
+    );
+    let host = rig.start_at_desk(&bus);
+    compositor.wait_notifications(1);
+    let mut app = host.connect();
+    app.next_line(Duration::from_secs(10))
+        .expect("no Snapshot once the Host listened");
+    logind.prepare_for_sleep(true);
+    app.assert_closed(SOON);
+}
+
+#[test]
+fn heeds_a_lock_that_logind_sent_while_the_host_first_asked() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let logind = Logind::start_with(
+        &rig,
+        Setup {
+            delay: Duration::from_millis(1500),
+            ..Setup::default()
+        },
+    );
+    let host = rig.start_on_desk(Some(()), Some(&logind));
+    compositor.wait_notifications(1);
+    // The Lock goes out while logind is still working out its LockedHint, false.
+    logind.wait_hint_reads(SESSION_PATH, 1);
+    logind.lock();
+    let mut app = host.connect();
+    let line = app
+        .next_line(Duration::from_secs(10))
+        .expect("no Snapshot once logind had answered");
+    assert_eq!(presence(&check_snapshot(&line)), "locked");
+}
+
+#[test]
+fn heeds_a_lock_of_a_moved_display_session_whose_hint_never_comes() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let logind = Logind::start(&rig);
+    let host = start_on_both(&rig, &compositor, &logind);
+    let mut app = host.connect();
+    assert_eq!(presence(&app.next_snapshot()), "active");
+    logind.set_display(SLOW_SESSION_PATH);
+    // The new session locks while the Host waits, in vain, for its LockedHint.
+    logind.wait_hint_reads(SLOW_SESSION_PATH, 1);
+    logind.lock_session(SLOW_SESSION_PATH);
+    app.snapshot_where(Duration::from_secs(8), |s| presence(s) == "locked");
+}
