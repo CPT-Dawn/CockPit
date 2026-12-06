@@ -1,6 +1,8 @@
 //! Alerts: the readings the CockPit calls out, judged against the thresholds in the config,
 //! and every critical item of the bar feed.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -159,6 +161,7 @@ impl Judge {
         if let Some(feed) = feed {
             now.extend(feed_alerts(feed));
         }
+        distinct(&mut now);
 
         // Keep the order they arose in: the ones still here, then the new ones.
         self.active
@@ -251,6 +254,19 @@ fn feed_alerts(feed: &RawValue) -> Vec<Alert> {
         }
     }
     alerts
+}
+
+/// Makes each source unique, as the app keys pills by it: the second of a source (two feed rows
+/// of one label, say) becomes `<source>#2`, the third `#3`, in order.
+fn distinct(alerts: &mut [Alert]) {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for a in alerts.iter_mut() {
+        let count = seen.entry(a.source.clone()).or_default();
+        *count += 1;
+        if *count > 1 {
+            a.source = format!("{}#{count}", a.source);
+        }
+    }
 }
 
 /// The non-empty parts, a space between each.

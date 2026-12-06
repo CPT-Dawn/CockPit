@@ -224,7 +224,7 @@
         ],
         "properties": {
           "source": {
-            "description": "What raised it, the same while it lasts: cpu, gpu, ram, disk:<mount point>, feed:glance:<id> or feed:<section id>:<row label>.",
+            "description": "What raised it, the same while it lasts: cpu, gpu, ram, disk:<mount point>, feed:glance:<id> or feed:<section id>:<row label>; a second alert of the same source gets #2 after it, a third #3.",
             "type": "string"
           },
           "tone": {

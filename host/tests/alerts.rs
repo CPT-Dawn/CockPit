@@ -299,3 +299,41 @@ fn in_standby_sends_an_alert_as_it_arises_and_as_it_clears() {
     cpu_at(&rig, 60.0);
     app.snapshot_where(Duration::from_secs(10), |s| alert(s, "cpu").is_none());
 }
+
+#[test]
+fn two_critical_rows_of_one_label_are_two_alerts_with_their_own_sources() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    std::fs::write(
+        rig.factory_dir().join("feed.json"),
+        r#"{"version":1,"sections":[{"id":"agy","title":"agy","rows":[
+            {"kind":"meter","label":"weekly","value":0.99,"text":"99%","tone":"critical"},
+            {"kind":"meter","label":"weekly","value":0.98,"text":"98%","tone":"critical"}]}]}"#,
+    )
+    .unwrap();
+    let host = rig.start();
+    let mut app = host.connect();
+    rig.tablet_present();
+
+    let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+
+    let feed: Vec<_> = alerts(&snapshot)
+        .into_iter()
+        .filter(|(s, _, _)| s.starts_with("feed:"))
+        .collect();
+    assert_eq!(
+        feed,
+        vec![
+            (
+                "feed:agy:weekly".into(),
+                "critical".into(),
+                "agy weekly 99%".into()
+            ),
+            (
+                "feed:agy:weekly#2".into(),
+                "critical".into(),
+                "agy weekly 98%".into()
+            ),
+        ]
+    );
+}
