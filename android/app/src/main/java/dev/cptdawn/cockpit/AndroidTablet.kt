@@ -47,6 +47,10 @@ class AndroidTablet(private val activity: Activity) : Tablet {
      * Plain immersive rather than sticky: an edge swipe clears the flags, which tells the
      * activity (Kiosk.systemBarsShown) to hide the bars again at once. 8.1 predates
      * WindowInsetsController, so the flags are the way.
+     *
+     * So an edge swipe can show the bars for a moment before they hide again. No app without root
+     * can stop that on 8.1; the owner accepted it on #1 (decided on #3), since the CockPit is never
+     * touched.
      */
     @Suppress("DEPRECATION")
     override fun hideSystemBars() {

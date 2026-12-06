@@ -35,6 +35,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.History
+import dev.cptdawn.cockpit.Ram
+import dev.cptdawn.cockpit.Thresholds
 import dev.cptdawn.cockpit.Tone
 import kotlin.math.PI
 import kotlin.math.abs
@@ -78,6 +80,15 @@ class Heat(private val warn: Float, private val critical: Float) {
         return tone
     }
 }
+
+/** The CPU gauge's heat, turning where the Host's CPU alert does. */
+fun Thresholds.cpuHeat(): Heat = Heat(warn = cpuWarnCelsius.toFloat(), critical = cpuCriticalCelsius.toFloat())
+
+/** The GPU gauge's heat, turning where the Host's GPU alert does. */
+fun Thresholds.gpuHeat(): Heat = Heat(warn = gpuWarnCelsius.toFloat(), critical = gpuCriticalCelsius.toFloat())
+
+/** Whether RAM is short, as the Host's RAM alert judges it: less available than its threshold of 2^30 bytes. */
+fun Thresholds.ramTight(ram: Ram?): Boolean = ram != null && ram.availableBytes < ramAvailableBelowGib * 1_073_741_824.0
 
 /** A fast-out-slow-in ease for one-shot moments. */
 /** How long a roll can run, stagger included. */
