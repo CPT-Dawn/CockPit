@@ -34,10 +34,11 @@ private const val FADE_MILLIS = 700
 
 /**
  * What the tablet shows: black without a link, the full view while the PC is in use, Standby
- * while it is idle or locked, a plea to update on a newer Snapshot version.
+ * while it is idle or locked, a plea to update on a newer Snapshot version. A black [scrim] of
+ * that opacity lies over the readings, on top of both passes (see View.scrim).
  */
 @Composable
-fun CockPit(screen: Screen, telemetry: Telemetry) {
+fun CockPit(screen: Screen, telemetry: Telemetry, scrim: Float = 0f) {
     // Over the still view, the live one adds only the full view's motion.
     val live = LocalPass.current == Pass.LIVE
     when (screen) {
@@ -51,6 +52,8 @@ fun CockPit(screen: Screen, telemetry: Telemetry) {
         is Screen.Readings -> {
             val view = screen.view
             FadeIn(view) { if (view == View.STANDBY) StandbyView(screen, telemetry) else FullView(screen, telemetry) }
+            // The live pass lies over the still one, so its shade covers both, once.
+            if (live && scrim > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = scrim)))
         }
     }
 }

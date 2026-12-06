@@ -36,11 +36,15 @@ class MainActivity : ComponentActivity() {
     /** The window brightness the current view asked for; NaN before the first. */
     private var brightness = Float.NaN
 
+    /** The black shade over the readings, where the backlight cannot dim Standby enough. */
+    private var scrim by mutableStateOf(0f)
+
     /** Shows [next], dimming the window for Standby and to the minimum when black. */
     private fun show(next: Screen) {
         screen = next
         val own = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_BRIGHTNESS)
         val wanted = next.view.brightness(own)
+        scrim = next.view.scrim(own)
         if (wanted != brightness) {
             brightness = wanted
             window.attributes = window.attributes.apply { screenBrightness = wanted }
@@ -85,7 +89,7 @@ class MainActivity : ComponentActivity() {
             setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(screen, telemetry) } }
         }
         val live = ComposeView(this).apply {
-            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(screen, telemetry) } }
+            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(screen, telemetry, scrim) } }
         }
         val stillFrame = FrameLayout(this).apply {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)

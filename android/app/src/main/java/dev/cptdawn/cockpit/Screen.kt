@@ -69,11 +69,21 @@ enum class View {
     UPDATE_APP,
 }
 
-/** The darkest Standby gets, of 255, unless the tablet's own setting is darker still. */
+/** The darkest Standby's backlight gets, of 255, where the tablet's own setting is brighter still. */
 private const val STANDBY_FLOOR = 2
 
-/** A third of [own], but no darker than [STANDBY_FLOOR] and never as bright as [own] above its lowest step. */
-private fun standby(own: Int): Int = if (own <= 1) own else maxOf((own / 3f).roundToInt(), minOf(STANDBY_FLOOR, own - 1))
+/** The share of the full view's light Standby gives. */
+private const val STANDBY_SHARE = 1f / 3
+
+/** The most Standby's shade takes off, so its clock still reads on the dimmest backlight. */
+private const val STANDBY_DEEPEST_SHADE = 0.5f
+
+/**
+ * Standby's backlight: a third of [own], but no darker than [STANDBY_FLOOR], and always a step
+ * below [own], so at 2 it is 1. At 1 or 0 it is [own] itself, as nothing darker is sure to stay
+ * lit; its shade dims Standby there instead (see [scrim]).
+ */
+private fun standby(own: Int): Int = if (own <= 1) own else maxOf((own * STANDBY_SHARE).roundToInt(), minOf(STANDBY_FLOOR, own - 1))
 
 /**
  * The window's brightness for this view, from 0 to 1, or -1 to leave the backlight to the
@@ -86,6 +96,18 @@ fun View.brightness(own: Int): Float =
         View.STANDBY -> standby(own.coerceIn(0, 255)) / 255f
         View.BLACK -> 0f
     }
+
+/**
+ * How opaque a black shade over this view is, from 0 to 1: Standby's makes up the dimming its
+ * backlight cannot give on the tablet's lowest settings, down to a third of the full view's
+ * light but taking off at most half. [own] is the tablet's setting, 0 to 255.
+ */
+fun View.scrim(own: Int): Float {
+    if (this != View.STANDBY) return 0f
+    val setting = own.coerceIn(0, 255)
+    val backlit = if (setting == 0) 1f else standby(setting).toFloat() / setting
+    return (1 - STANDBY_SHARE / backlit).coerceIn(0f, STANDBY_DEEPEST_SHADE)
+}
 
 /** The view for this screen: Standby while the PC is idle or locked, black without a link. */
 val Screen.view: View
