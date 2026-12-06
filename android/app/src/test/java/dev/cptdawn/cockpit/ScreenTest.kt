@@ -145,11 +145,13 @@ class ScreenTest {
 
     @Test
     fun readsTheThresholdsTheHostJudgesBy() {
-        val line = example("v1/full.json").replace("\"version\": 1,", "\"version\": 1, \"thresholds\": {\"cpu_warn_celsius\": 85, \"cpu_critical_celsius\": 100, \"gpu_warn_celsius\": 70.5, \"gpu_critical_celsius\": 88, \"ram_available_below_gb\": 4, \"disk_full_above_percent\": 80},")
+        val line = """{"version": 1, "generated_at": "2026-12-06T18:00:00Z", "system": {}, "thresholds": {"cpu_warn_celsius": 85.0, "cpu_critical_celsius": 100, "gpu_warn_celsius": 70.5, "gpu_critical_celsius": 88.0, "ram_available_below_gb": 4.0, "disk_full_above_percent": 80.0}}"""
 
         val screen = Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings
 
         assertEquals(Thresholds(85.0, 100.0, 70.5, 88.0, 4.0), screen.thresholds)
+        // The contract's full example carries the Host's defaults.
+        assertEquals(Thresholds(), (Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings).thresholds)
     }
 
     @Test
