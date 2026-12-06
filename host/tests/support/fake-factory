@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fake factory for the Host's tests: only `factory bar --json`.
-It prints FAKE_FACTORY_DIR/feed.json,
+# It prints FAKE_FACTORY_DIR/feed.json,
 # unless FAKE_FACTORY_DIR/mode says otherwise: "fail" exits 1, "garbage" prints text that is
 # not JSON, "hang" never ends, "linger" prints the feed and exits but leaves a process
 # holding its output open.
