@@ -22,7 +22,7 @@ function sh(cmd: string[], cwd: string) {
 }
 
 function git(cwd: string, ...args: string[]) {
-  sh(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", ...args], cwd);
+  sh(["git", "-c", "user.name=test", "-c", "user.email=ping@cptdawn.dev", "-c", "init.defaultBranch=main", ...args], cwd);
 }
 
 beforeAll(() => {
@@ -142,6 +142,21 @@ test("refuses a pulled key that git would commit", () => {
   expect(run.output).toContain("gitignore");
   expect(lines("gradle")).toEqual([]);
 });
+
+for (const [variable, folder] of [["XDG_RUNTIME_DIR", "..runtime"], ["TMPDIR", "tmp"]] as const) {
+  test(`refuses to copy the key into the repo when ${variable} points inside it`, () => {
+    const inside = join(repo, folder);
+    mkdirSync(inside);
+    const env: Record<string, string> = { [variable]: inside };
+
+    const run = deploy(repo, env);
+
+    expect(run.code).not.toBe(0);
+    expect(run.output).toContain("inside the repo");
+    expect(lines("gradle")).toEqual([]);
+    expect(readdirSync(inside)).toEqual([]);
+  });
+}
 
 test("stops before building when the Host's config names no tablet", () => {
   writeConfig("port = 47800\n");

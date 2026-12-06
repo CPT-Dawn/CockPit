@@ -17,14 +17,17 @@ A desk display on a spare Android tablet: a Rust **Host** on the PC pushes **Sna
 
 ### Making the release key (owner, once)
 
+Nothing below prints the key or its password: keytool asks for the password, and the encoded key goes to the clipboard.
+
 ```sh
 keytool -genkeypair -keystore "$XDG_RUNTIME_DIR/cockpit.p12" -storetype PKCS12 -alias cockpit \
   -keyalg RSA -keysize 4096 -validity 36500 -dname CN=CockPit
-base64 -w0 "$XDG_RUNTIME_DIR/cockpit.p12"   # paste into the item's keystore_base64 field
+base64 -w0 "$XDG_RUNTIME_DIR/cockpit.p12" | wl-copy   # paste into the item's keystore_base64 field
+wl-copy --clear
 rm "$XDG_RUNTIME_DIR/cockpit.p12"
 ```
 
-Store the keystore password in the item's `password` field, then run `dots secrets pull`.
+Store the password you gave keytool in the item's `password` field, then run `dots secrets pull`.
 
 ## Check it
 

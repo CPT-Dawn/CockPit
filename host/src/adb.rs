@@ -3,7 +3,6 @@
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
@@ -11,21 +10,21 @@ use crate::config::TABLET_PORT;
 
 const RETRY: Duration = Duration::from_secs(1);
 
-/// Watches the adb server's device list for `serial` and sends `true` when it becomes
-/// ready and `false` when it goes, on its own thread, for as long as the receiver lives.
+/// Watches the adb server's device list for `serial` and calls `report` with `true` when it
+/// becomes ready and `false` when it goes, on its own thread, until `report` returns false.
 /// The list streams from one long-lived `adb track-devices`, so nothing is polled.
-pub fn track(serial: String, events: Sender<bool>) {
+pub fn track(serial: String, report: impl Fn(bool) -> bool + Send + 'static) {
     thread::spawn(move || {
         loop {
             let mut present = false;
             let outcome = track_once(&serial, &mut |now| {
                 if now != present {
                     present = now;
-                    return events.send(now).is_ok();
+                    return report(now);
                 }
                 true
             });
-            if present && events.send(false).is_err() {
+            if present && !report(false) {
                 return;
             }
             match outcome {
@@ -49,14 +48,17 @@ fn track_once(serial: &str, on_list: &mut dyn FnMut(bool) -> bool) -> io::Result
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     // The tracker must not outlive the Host, however the Host ends: the kernel stops it.
+    // If the Host died before the signal was armed, the child has a new parent (init or a
+    // subreaper such as the systemd user manager), so compare with the Host's own pid.
+    let host_pid = libc::pid_t::try_from(std::process::id()).expect("pids fit in pid_t");
     // SAFETY: the closure runs in the forked child before exec and only calls prctl and
     // getppid, which are async-signal-safe.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::getppid() == 1 {
+            if libc::getppid() != host_pid {
                 return Err(io::Error::other("the Host ended before adb started"));
             }
             Ok(())

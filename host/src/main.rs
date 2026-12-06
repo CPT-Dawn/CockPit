@@ -60,16 +60,12 @@ fn run() -> Result<(), String> {
             }
         }
     });
-    let (tablet, tablet_inbox) = mpsc::channel();
-    let forward = events.clone();
-    thread::spawn(move || {
-        for present in tablet_inbox {
-            if forward.send(Event::Tablet(present)).is_err() {
-                return;
-            }
-        }
+    // Presence goes straight into the inbox, so a tick that takes in queued events sees
+    // every change adb has reported by then.
+    let tablet = events.clone();
+    adb::track(config.serial.clone(), move |present| {
+        tablet.send(Event::Tablet(present)).is_ok()
     });
-    adb::track(config.serial.clone(), tablet);
     drop(events);
 
     let mut host = Host {

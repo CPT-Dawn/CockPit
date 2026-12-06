@@ -2,9 +2,9 @@
 // the tablet named in the Host's config. Neither enters the repo: the serial stays in
 // ~/.config/cockpit/host.toml, and the key lives in 1Password (item cockpit-signing-release),
 // which the owner's `dots secrets pull` writes to .signing.local.json, gitignored at mode 600.
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const PACKAGE = "dev.cptdawn.cockpit";
 const ALIAS = "cockpit";
@@ -36,9 +36,23 @@ function mainCheckout(): string {
   return dirname(result.stdout.toString().trim());
 }
 
+/** True when `path` is `dir` or anywhere under it, after resolving links. */
+function isInside(dir: string, path: string): boolean {
+  const rel = relative(realpathSync(dir), realpathSync(path));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+/** Where the key's short-lived copy may go: a private tmpfs when there is one, never a checkout. */
+function scratchBase(checkouts: string[]): string {
+  const base = process.env.XDG_RUNTIME_DIR || tmpdir();
+  if (checkouts.some((checkout) => isInside(checkout, base))) {
+    throw new DeployError(`the scratch folder ${base} is inside the repo, where the key could be committed; point XDG_RUNTIME_DIR or TMPDIR elsewhere`);
+  }
+  return base;
+}
+
 /** The release key as `dots secrets pull` wrote it, after checking it cannot be committed or read by others. */
-function signingKey(): { keystoreBase64: string; password: string } {
-  const checkout = mainCheckout();
+function signingKey(checkout: string): { keystoreBase64: string; password: string } {
   const path = join(checkout, SECRETS);
   if (!existsSync(path)) {
     throw new DeployError(`no release key at ${path}. Ask the owner to run \`dots secrets pull\` in ${checkout} (1Password item cockpit-signing-release).`);
@@ -70,10 +84,11 @@ function runMasked(what: string, cmd: string[], serial: string) {
 
 function deploy() {
   const serial = tabletSerial();
-  const { keystoreBase64, password } = signingKey();
+  const checkout = mainCheckout();
+  const { keystoreBase64, password } = signingKey(checkout);
   const android = join(repo, "android");
   // A private copy of the key for Gradle, outside the repo, removed whatever happens.
-  const scratch = mkdtempSync(join(process.env.XDG_RUNTIME_DIR || tmpdir(), "cockpit-deploy-"));
+  const scratch = mkdtempSync(join(scratchBase([repo, checkout]), "cockpit-deploy-"));
   try {
     const keystore = join(scratch, "release.p12");
     writeFileSync(keystore, Buffer.from(keystoreBase64, "base64"), { mode: 0o600 });
