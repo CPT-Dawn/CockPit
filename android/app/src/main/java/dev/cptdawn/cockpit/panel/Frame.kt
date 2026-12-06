@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Telemetry
 import java.util.Random
+import kotlinx.coroutines.delay
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.sin
@@ -120,14 +121,32 @@ fun Modifier.live(block: CacheDrawScope.() -> DrawResult): Modifier = if (LocalP
 @Composable
 fun Modifier.still(block: CacheDrawScope.() -> DrawResult): Modifier = if (LocalPass.current == Pass.LIVE) this else drawWithCache(block)
 
-/** Runs the frame loop while the panel is shown. */
+/** Runs the frame loop while the panel is shown, every frame or, with [maxFps], at most that often. */
 @Composable
-fun rememberMotion(telemetry: Telemetry): Motion {
+fun rememberMotion(telemetry: Telemetry, maxFps: Int? = null): Motion {
     val motion = remember(telemetry) { Motion(telemetry) }
     // The still pass never moves, so only one loop steps the Telemetry.
     if (LocalPass.current != Pass.STILL) {
-        LaunchedEffect(motion) {
-            while (true) withFrameNanos { motion.tick(it) }
+        LaunchedEffect(motion, maxFps) {
+            if (maxFps == null) {
+                while (true) withFrameNanos { motion.tick(it) }
+            }
+            // A step comes no sooner than a frame's span after the last, less a little for vsync
+            // jitter: at 60 Hz a 30 fps cap takes every other frame. Resting half the span after a
+            // step spares the loop the frame in between.
+            val span = 1_000_000_000L / maxFps
+            var last = 0L
+            while (true) {
+                val stepped = withFrameNanos { now ->
+                    val due = last == 0L || now - last >= span - span / 8
+                    if (due) {
+                        motion.tick(now)
+                        last = now
+                    }
+                    due
+                }
+                if (stepped) delay(span / 2_000_000)
+            }
         }
     }
     return motion
@@ -138,7 +157,7 @@ fun rememberMotion(telemetry: Telemetry): Motion {
  * frame orbiting a pixel or two every 90 s against burn-in.
  */
 @Composable
-fun DesignFrame(panels: List<Area>, accented: List<Area>, hostSeconds: Long, content: @Composable BoxScope.() -> Unit) {
+fun DesignFrame(panels: List<Area>, accented: List<Area>, hostSeconds: Long, ambient: Boolean = true, content: @Composable BoxScope.() -> Unit) {
     val pass = LocalPass.current
     BoxWithConstraints(Modifier.fillMaxSize().still { onDrawBehind { drawRect(Palette.void) } }, contentAlignment = Alignment.Center) {
         val scale = min(constraints.maxWidth / DESIGN_WIDTH, constraints.maxHeight / DESIGN_HEIGHT)
@@ -156,7 +175,7 @@ fun DesignFrame(panels: List<Area>, accented: List<Area>, hostSeconds: Long, con
                     },
             ) {
                 if (pass != Pass.LIVE) Backdrop(panels, accented)
-                if (pass != Pass.STILL) Ambient()
+                if (ambient && pass != Pass.STILL) Ambient()
                 CompositionLocalProvider(LocalScreen provides screen) { content() }
             }
         }
