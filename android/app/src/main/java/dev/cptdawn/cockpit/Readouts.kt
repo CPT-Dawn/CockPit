@@ -1,0 +1,56 @@
+package dev.cptdawn.cockpit
+
+import java.time.Duration
+import java.time.Instant
+import java.util.Locale
+
+/** A number as the panel writes it, with its unit apart so the unit can be set smaller. */
+data class Readout(val number: String, val unit: String)
+
+/** Bytes a second in decimal units, as network and disk speeds are usually given; "--" when unknown. */
+fun rate(bytesPerSecond: Double?): Readout {
+    val b = bytesPerSecond?.takeUnless { it.isNaN() } ?: return Readout("--", "B/s")
+    if (b < 999.5) return Readout("%.0f".format(Locale.ROOT, b), "B/s")
+    // The number never takes more than four characters, so a readout sized for "00.0" holds any rate.
+    var v = b / 1e3
+    for ((i, unit) in RATE_UNITS.withIndex()) {
+        val decimals = when {
+            i >= 2 && v < 9.995 -> 2
+            v < (if (i == 0) 9.95 else 99.95) -> 1
+            else -> 0
+        }
+        if (v < 999.5) return Readout("%.${decimals}f".format(Locale.ROOT, v), unit)
+        v /= 1e3
+    }
+    return Readout(">999", RATE_UNITS.last())
+}
+
+private val RATE_UNITS = listOf("kB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s")
+
+private const val GIB = 1_073_741_824.0
+
+/** Bytes in GiB with one decimal. */
+fun gib(bytes: Long): String = "%.1f".format(Locale.ROOT, bytes / GIB)
+
+/** A temperature in whole degrees, "--" when unknown. */
+fun celsius(value: Double?): String = value?.let { "%.0f".format(Locale.ROOT, it) } ?: "--"
+
+/** How long the PC has been up: hours and minutes, or days and hours past a day. */
+fun uptime(seconds: Long): String {
+    val days = seconds / 86_400
+    val hours = seconds % 86_400 / 3_600
+    val minutes = seconds % 3_600 / 60
+    return if (days > 0) "$days d $hours h" else "$hours h $minutes min"
+}
+
+/** How long until a usage window resets, short enough for a feed row; it ticks each second in the last hour. */
+fun countdown(until: Instant, now: Instant): String {
+    val left = Duration.between(now, until)
+    if (left.isNegative || left.isZero) return "now"
+    val s = left.seconds
+    return when {
+        s < 3_600 -> "%dm %02ds".format(Locale.ROOT, s / 60, s % 60)
+        s < 86_400 -> "${s / 3_600}h ${s % 3_600 / 60}m"
+        else -> "${s / 86_400}d ${s % 86_400 / 3_600}h"
+    }
+}

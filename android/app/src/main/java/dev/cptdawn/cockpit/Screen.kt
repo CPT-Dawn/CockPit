@@ -43,6 +43,8 @@ sealed interface Screen {
         val feed: BarFeed? = null,
         /** When the Host generated the Snapshot. [time] starts there and runs on with the Host's clock. */
         val generatedAt: Instant = time,
+        /** What the CockPit calls out. The contract carries none yet (#9 adds them), so it is empty: all clear. */
+        val alerts: List<Alert> = emptyList(),
     ) : Screen
 
     /** The Host speaks a Snapshot version this app does not know, written as it came. */
@@ -50,6 +52,9 @@ sealed interface Screen {
 }
 
 data class Ram(val totalBytes: Long, val usedBytes: Long, val availableBytes: Long)
+
+/** A reading called out in its [tone]: see the glossary's Alert. */
+data class Alert(val tone: Tone, val text: String)
 
 data class Gpu(val loadPercent: Double?, val vramUsedBytes: Long?, val vramTotalBytes: Long?, val temperatureCelsius: Double?)
 

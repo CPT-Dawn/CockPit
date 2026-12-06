@@ -1,0 +1,143 @@
+package dev.cptdawn.cockpit.panel
+
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+
+/**
+ * Checks that every text is shown whole: not cut short, and inside its panel and the screen.
+ * Only tests provide one; on the tablet [LocalAudit] is null and nothing is recorded.
+ */
+class LayoutAudit {
+    internal class Placed(val text: String, val area: Area?, val screen: Area?) {
+        var bounds: Rect? = null
+        var cutShort = false
+    }
+
+    /** Where a panel or the screen sits, once laid out. */
+    class Area {
+        var bounds: Rect? = null
+    }
+
+    private val shown = LinkedHashSet<Placed>()
+
+    internal fun add(placed: Placed) = shown.add(placed)
+
+    internal fun remove(placed: Placed) = shown.remove(placed)
+
+    /** Every text on screen now. */
+    fun texts(): List<String> = shown.map { it.text }
+
+    fun problems(): List<String> =
+        shown.mapNotNull { p ->
+            val bounds = p.bounds ?: return@mapNotNull "'${p.text}' was never laid out"
+            when {
+                p.cutShort -> "'${p.text}' is cut short"
+                p.screen?.bounds?.encloses(bounds) == false -> "'${p.text}' leaves the screen"
+                p.area?.bounds?.encloses(bounds) == false -> "'${p.text}' leaves its panel"
+                else -> null
+            }
+        }
+
+    private fun Rect.encloses(r: Rect) = r.left >= left - 0.5f && r.top >= top - 0.5f && r.right <= right + 0.5f && r.bottom <= bottom + 0.5f
+}
+
+val LocalAudit = staticCompositionLocalOf<LayoutAudit?> { null }
+internal val LocalArea = staticCompositionLocalOf<LayoutAudit.Area?> { null }
+internal val LocalScreen = staticCompositionLocalOf<LayoutAudit.Area?> { null }
+
+private fun LayoutCoordinates.rectInRoot(): Rect = Rect(positionInRoot(), Size(size.width.toFloat(), size.height.toFloat()))
+
+/** An area texts must stay inside, when a test audits the layout. */
+@Composable
+internal fun auditArea(): Pair<LayoutAudit.Area?, Modifier> {
+    if (LocalAudit.current == null) return null to Modifier
+    val area = remember { LayoutAudit.Area() }
+    return area to Modifier.onGloballyPositioned { area.bounds = it.rectInRoot() }
+}
+
+/** Records, for a test's audit, a text drawn on a canvas in a box sized to hold it; nothing on the tablet. */
+@Composable
+internal fun auditedText(text: String, overflows: Boolean = false): Modifier {
+    val audit = LocalAudit.current ?: return Modifier
+    val area = LocalArea.current
+    val screen = LocalScreen.current
+    val placed = remember(text) { LayoutAudit.Placed(text, area, screen) }
+    placed.cutShort = overflows
+    DisposableEffect(placed) {
+        audit.add(placed)
+        onDispose { audit.remove(placed) }
+    }
+    return Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
+}
+
+/** One line of text in a panel, ellipsised if it must be; a test's audit records whether it fits. */
+@Composable
+fun Txt(text: String, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false) = Txt(AnnotatedString(text), style, modifier, shrink)
+
+/** As above; with [shrink], text too long for its room steps down to 80 % of its size before it is ellipsised. */
+@Composable
+fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false) {
+    val audit = LocalAudit.current
+    var audited: Modifier = Modifier
+    var onLayout: (TextLayoutResult) -> Unit = {}
+    if (audit != null) {
+        val area = LocalArea.current
+        val screen = LocalScreen.current
+        val placed = remember(text.text) { LayoutAudit.Placed(text.text, area, screen) }
+        DisposableEffect(placed) {
+            audit.add(placed)
+            onDispose { audit.remove(placed) }
+        }
+        audited = Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
+        onLayout = { placed.cutShort = it.hasVisualOverflow }
+    }
+    val autoSize = if (shrink) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
+    val hidden = if (LocalPass.current == Pass.LIVE) Modifier.drawWithContent { } else Modifier
+    BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
+}
+
+/**
+ * Text that changes with the Snapshots (a rate, a temperature), drawn in the live pass so the
+ * still layer need not re-render each second. It takes the room [template] needs, so the layout
+ * never moves; a test's audit flags a text wider than that room.
+ */
+@Composable
+fun LiveText(text: String, style: TextStyle, template: String, modifier: Modifier = Modifier, end: Boolean = false) =
+    LiveText(AnnotatedString(text), style, AnnotatedString(template), modifier, end)
+
+@Composable
+fun LiveText(text: AnnotatedString, style: TextStyle, template: AnnotatedString, modifier: Modifier = Modifier, end: Boolean = false) {
+    val measurer = rememberTextMeasurer()
+    val room = remember(style, template) { measurer.measure(template, style, maxLines = 1, softWrap = false) }
+    val layout = remember(text, style) { measurer.measure(text, style, maxLines = 1, softWrap = false) }
+    val density = LocalDensity.current
+    val width = room.size.width
+    Spacer(
+        with(density) { modifier.size(width.toDp(), room.size.height.toDp()) }
+            .then(auditedText(text.text, overflows = layout.size.width > width + 1))
+            .then(if (LocalPass.current == Pass.STILL) Modifier else Modifier.drawWithCache { onDrawBehind { drawText(layout, topLeft = Offset(if (end) size.width - layout.size.width else 0f, 0f)) } }),
+    )
+}

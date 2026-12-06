@@ -1,0 +1,700 @@
+package dev.cptdawn.cockpit.panel
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.State
+import dev.cptdawn.cockpit.Alert
+import dev.cptdawn.cockpit.Disk
+import dev.cptdawn.cockpit.Gpu
+import dev.cptdawn.cockpit.Network
+import dev.cptdawn.cockpit.Ram
+import dev.cptdawn.cockpit.BarFeed
+import dev.cptdawn.cockpit.Glide
+import dev.cptdawn.cockpit.Readout
+import dev.cptdawn.cockpit.Row as FeedRow
+import dev.cptdawn.cockpit.Screen
+import dev.cptdawn.cockpit.Section
+import dev.cptdawn.cockpit.Telemetry
+import dev.cptdawn.cockpit.Tone
+import dev.cptdawn.cockpit.Track
+import dev.cptdawn.cockpit.celsius
+import dev.cptdawn.cockpit.clockText
+import dev.cptdawn.cockpit.countdown
+import dev.cptdawn.cockpit.dateText
+import dev.cptdawn.cockpit.diskTotals
+import dev.cptdawn.cockpit.gib
+import dev.cptdawn.cockpit.rate
+import dev.cptdawn.cockpit.uptime
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.max
+
+/** Where each panel sits in the 1280x800 design space: Horizon's three bands. */
+object Grid {
+    val clock = Area(14f, 14f, 330f, 112f)
+    val playing = Area(354f, 14f, 470f, 112f)
+    val alerts = Area(834f, 14f, 432f, 112f)
+    val cpu = Area(14f, 136f, 346f, 318f)
+    val gpu = Area(370f, 136f, 262f, 318f)
+    val memory = Area(642f, 136f, 312f, 318f)
+    val disks = Area(964f, 136f, 302f, 318f)
+    val feed = listOf(Area(14f, 464f, 286f, 322f), Area(310f, 464f, 330f, 322f), Area(650f, 464f, 330f, 322f), Area(990f, 464f, 276f, 322f))
+    val all = listOf(clock, playing, alerts, cpu, gpu, memory, disks) + feed
+
+    /** The hero panels, which wear corner brackets. */
+    val hero = listOf(cpu, gpu)
+}
+
+private const val GIB = 1_073_741_824.0
+
+/**
+ * The full view: the clock, the track and the alerts on top; the reactor, the GPU, memory and
+ * network, and disks in the middle; the factory's bar feed in four columns along the bottom.
+ */
+@Composable
+fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = ZoneId.systemDefault()) {
+    val motion = rememberMotion(telemetry)
+    CompositionLocalProvider(LocalMotion provides motion) {
+        DesignFrame(Grid.all, accented = Grid.hero, hostSeconds = readings.time.epochSecond) {
+            // Each panel takes only its slice, so a Snapshot recomposes only what changed; the feed's
+            // clock is read only by its countdowns, so the feed itself recomposes only when it changes.
+            val now = rememberUpdatedState(readings.time)
+            val feed = remember(readings.feed) { readings.feed }
+            ClockPanel(clockText(readings, zone), dateText(readings, zone), readings.uptimeSeconds)
+            PlayingPanel(readings.track)
+            AlertsPanel(readings.alerts)
+            CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, telemetry)
+            GpuPanel(readings.gpu, telemetry)
+            MemoryPanel(readings.ram, readings.network, telemetry)
+            DisksPanel(readings.disks, telemetry)
+            FeedPanels(feed, now, readings.utcOffset ?: zone, telemetry)
+        }
+    }
+}
+
+/** A smoked-glass panel's content box (the glass itself is baked), with its caption row. */
+@Composable
+fun Panel(area: Area, title: String?, accent: Color = Palette.mint, trailing: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    val (audit, audited) = auditArea()
+    Column(Modifier.at(area).then(audited).padding(horizontal = 14.dp, vertical = 10.dp)) {
+        CompositionLocalProvider(LocalArea provides audit) {
+            if (title != null) {
+                Row(Modifier.fillMaxWidth().height(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Txt(title.uppercase(Locale.ROOT), Type.label.copy(color = accent.copy(alpha = 0.9f)))
+                    Spacer(Modifier.weight(1f))
+                    if (trailing != null) Txt(trailing.uppercase(Locale.ROOT), Type.label.copy(color = Palette.muted))
+                }
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Caption(text: String, color: Color = Palette.dim, modifier: Modifier = Modifier) = Txt(text.uppercase(Locale.ROOT), Type.label.copy(color = color), modifier)
+
+/** A rate with its smaller unit, live so the still layer keeps still; it holds the room of the widest rate. */
+@Composable
+private fun Reading(readout: Readout, style: TextStyle, modifier: Modifier = Modifier, end: Boolean = false) {
+    LiveText(withUnit(readout, Type.unit), style, withUnit(Readout("00.0", "MB/s"), Type.unit), modifier, end)
+}
+
+private fun withUnit(readout: Readout, unit: TextStyle): AnnotatedString =
+    buildAnnotatedString {
+        append(readout.number)
+        withStyle(unit.toSpanStyle()) { append(" " + readout.unit) }
+    }
+
+// The top band.
+
+@Composable
+private fun ClockPanel(time: String, date: String, uptimeSeconds: Long?) {
+    Panel(Grid.clock, title = null) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            val hm = time.substring(0, 5)
+            val glyphs = rememberGlyphs(Type.clock)
+            val density = LocalDensity.current
+            Rolling(
+                hm,
+                Type.clock,
+                with(density) { Modifier.padding(top = 6.dp).size(glyphs.width("00:00").toDp(), glyphs.inkHeight.toDp()) }.then(auditedText(hm)),
+                alpha = { i -> if (i == 2) 0.7f else 1f },
+            )
+            val seconds = ":" + time.substring(6, 8)
+            val small = rememberGlyphs(Type.seconds)
+            Rolling(seconds, Type.seconds, with(density) { Modifier.padding(start = 6.dp).size(small.width(":00").toDp(), small.inkHeight.toDp()) }.then(auditedText(seconds)))
+        }
+        Spacer(Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Txt(date, Type.body)
+            Spacer(Modifier.weight(1f))
+            Caption("Up", Palette.muted, Modifier.padding(end = 6.dp, bottom = 2.dp))
+            Txt(uptimeSeconds?.let(::uptime) ?: "--", Type.value.copy(color = Palette.dim))
+        }
+    }
+}
+
+@Composable
+private fun PlayingPanel(track: Track?) {
+    val title = when {
+        track == null -> "Nothing playing"
+        track.playing -> "Now playing"
+        else -> "Paused"
+    }
+    Panel(Grid.playing, title = title, accent = if (track?.playing == true) Palette.mint else Palette.muted) {
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Equaliser(track?.playing == true, Modifier.size(20.dp, 18.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Txt(withGlyphs(track?.title ?: "—"), Type.title.copy(color = if (track == null) Palette.muted else Palette.text), shrink = true)
+                Spacer(Modifier.height(4.dp))
+                val by = listOfNotNull(track?.artists?.joinToString(", ")?.ifEmpty { null }, track?.album).joinToString("  ·  ")
+                Txt(withGlyphs(by.ifEmpty { if (track == null) "The PC's players are quiet" else "Unknown artist" }), Type.body, shrink = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlertsPanel(alerts: List<Alert>) {
+    val ordered = alerts.sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
+    Panel(Grid.alerts, title = "Alerts", accent = if (alerts.isEmpty()) Palette.mint else (ordered.first().tone.color()), trailing = if (alerts.isEmpty()) "none active" else "${alerts.size} active") {
+        Spacer(Modifier.height(8.dp))
+        if (alerts.isEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AllClear(Modifier.size(52.dp))
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    Txt("ALL CLEAR", Type.reading.copy(color = Palette.mint, letterSpacing = Type.label.letterSpacing))
+                    Spacer(Modifier.height(2.dp))
+                    Txt("No alerts from the Host", Type.feed.copy(color = Palette.muted))
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ordered.take(6).chunked(3).forEach { line ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { line.forEach { AlertPill(it) } }
+                }
+            }
+        }
+    }
+}
+
+/** The quiet positive: a mint beacon with a slow radar sweep. */
+@Composable
+fun AllClear(modifier: Modifier = Modifier) {
+    val motion = LocalMotion.current
+    Box(modifier) {
+        Spacer(
+            Modifier.fillMaxSize().turning(motion, 8.0) {
+                val c = Offset(size.width / 2, size.height / 2)
+                val r = size.minDimension / 2 - 2.dp.toPx()
+                val sweep = Brush.sweepGradient(0f to Color.Transparent, 0.75f to Color.Transparent, 1f to Palette.mint.copy(alpha = 0.35f), center = c)
+                onDrawBehind { drawCircle(sweep, r, c) }
+            },
+        )
+        AllClearBeacon(Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun AllClearBeacon(modifier: Modifier) {
+    val motion = LocalMotion.current
+    Spacer(
+        modifier.live {
+            val c = Offset(size.width / 2, size.height / 2)
+            val r = size.minDimension / 2 - 2.dp.toPx()
+            val hair = Stroke(1.dp.toPx())
+            onDrawBehind {
+                drawCircle(Palette.mint.copy(alpha = 0.16f), r, c, style = hair)
+                drawCircle(Palette.mint.copy(alpha = 0.10f), r * 0.6f, c, style = hair)
+                val ripple = motion.cycle(3.2)
+                val grow = 1f + (r / 4.dp.toPx() - 1f) * ripple
+                scale(grow, c) { drawCircle(Palette.mint.copy(alpha = 0.35f * (1f - ripple)), 4.dp.toPx(), c, style = Stroke(1.dp.toPx() / grow)) }
+                drawCircle(Palette.mint.copy(alpha = 0.25f), 6.dp.toPx(), c)
+                drawCircle(Palette.mint.copy(alpha = 0.6f + 0.3f * motion.breathe(3.2)), 3.5.dp.toPx(), c)
+            }
+        },
+    )
+}
+
+/** An alert in its tone: a stadium with a breathing border, a dot (or a triangle when critical) and its text. */
+@Composable
+fun AlertPill(alert: Alert, modifier: Modifier = Modifier) {
+    val motion = LocalMotion.current
+    val tone = alert.tone.color()
+    val critical = alert.tone == Tone.CRITICAL
+    Row(
+        modifier
+            .height(30.dp)
+            .live {
+                val radius = CornerRadius(size.height / 2, size.height / 2)
+                val glyph = Path().apply {
+                    val cx = 14.dp.toPx()
+                    val cy = size.height / 2
+                    val s = 4.5.dp.toPx()
+                    moveTo(cx, cy - s)
+                    lineTo(cx + s, cy + s * 0.8f)
+                    lineTo(cx - s, cy + s * 0.8f)
+                    close()
+                }
+                onDrawBehind {
+                    drawRoundRect(tone.copy(alpha = 0.12f), cornerRadius = radius)
+                    val breath = 0.55f + 0.35f * motion.breathe(if (critical) 2.4 else 3.2)
+                    drawRoundRect(tone.copy(alpha = breath), cornerRadius = radius, style = Stroke(1.dp.toPx()))
+                    if (critical) drawPath(glyph, tone) else drawCircle(tone, 3.5.dp.toPx(), Offset(14.dp.toPx(), size.height / 2))
+                }
+            }
+            .padding(start = 26.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(withGlyphs(alert.text), Type.body.copy(color = tone))
+    }
+}
+
+// The instruments band.
+
+/** A hero number drawn from its glide, so the figure and the instrument can never disagree. */
+@Composable
+private fun HeroNumber(glide: Glide, scale: Float, shown: String, modifier: Modifier = Modifier) {
+    val motion = LocalMotion.current
+    val digits = rememberGlyphs(Type.hero)
+    val unit = rememberGlyphs(Type.heroUnit)
+    val density = LocalDensity.current
+    val width = digits.width("100") + unit.width("%")
+    Box(
+        with(density) { modifier.size(width.toDp(), digits.inkHeight.toDp()) }
+            .then(auditedText(shown))
+            .live {
+                onDrawBehind {
+                    // The figure follows its glide frame by frame only while the glide moves.
+                    motion.beat()
+                    if (glide.moving) motion.frame()
+                    val n = if (shown.startsWith("--")) "--" else Math.round(glide.value * scale).coerceIn(0, 100).toString()
+                    val w = digits.width(n) + unit.width("%")
+                    val x = (size.width - w) / 2
+                    digits.drawInk(this, n, x, 0f, Palette.text)
+                    unit.draw(this, "%", x + digits.width(n) + 2.dp.toPx(), digits.inkBaseline - unit.of('%').firstBaseline, Palette.dim)
+                }
+            },
+    )
+}
+
+private fun percentText(percent: Double?): String = percent?.let { "%.0f%%".format(Locale.ROOT, it) } ?: "--%"
+
+@Composable
+private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Double?, telemetry: Telemetry) {
+    // The spec's alert thresholds, as #9 will default them; the tone here only colours the gauge.
+    val heat = remember { Heat(warn = 90f, critical = 95f) }
+    val heatTone = heat.tone(temperatureCelsius?.toFloat())
+    val tone by rememberUpdatedState(heatTone)
+    Panel(Grid.cpu, title = "CPU", trailing = if (cores > 0) "$cores cores" else "cores --") {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, Modifier.fillMaxSize())
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                HeroNumber(telemetry.cpu.glide, 100f, percentText(loadPercent))
+                Caption("Load", Palette.muted)
+                Spacer(Modifier.height(4.dp))
+                LiveText(celsius(temperatureCelsius) + " °C", Type.value.copy(color = if (heatTone == Tone.OK) Palette.cyan else heatTone.color(), textAlign = TextAlign.Center), template = "100 °C")
+                Spacer(Modifier.height(3.dp))
+                TemperatureTrace(telemetry.cpuTemperature)
+            }
+        }
+    }
+}
+
+/** A temperature's last ten minutes as a slim line under its readout, scaled to the range it moved in. */
+@Composable
+private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading) {
+    val series = remember(reading) { listOf(Series(reading.history, reading.glide, Palette.cyan.copy(alpha = 0.7f))) }
+    val history = reading.history
+    Graph(
+        series,
+        scale = { max(history.max().orZero() + 2f, history.min().orZero() + 6f) },
+        modifier = Modifier.width(52.dp).height(12.dp),
+        floor = { history.min().orZero() - 2f },
+        fill = false,
+        grid = false,
+        dot = false,
+    )
+}
+
+private fun Float.orZero() = if (isNaN()) 0f else this
+
+@Composable
+private fun GpuPanel(gpu: Gpu?, telemetry: Telemetry) {
+    val heat = remember { Heat(warn = 80f, critical = 90f) }
+    val heatTone = heat.tone(gpu?.temperatureCelsius?.toFloat())
+    Panel(Grid.gpu, title = "GPU", accent = Palette.violet, trailing = if (gpu == null) "none" else null) {
+        Box(Modifier.fillMaxWidth().height(186.dp), contentAlignment = Alignment.Center) {
+            ArcGauge(telemetry.gpu.glide, Palette.violet, Modifier.fillMaxSize())
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                HeroNumber(telemetry.gpu.glide, 100f, percentText(gpu?.loadPercent))
+                Caption("Load", Palette.muted)
+                Spacer(Modifier.height(4.dp))
+                LiveText(celsius(gpu?.temperatureCelsius) + " °C", Type.value.copy(color = if (heatTone == Tone.OK) Palette.cyan else heatTone.color(), textAlign = TextAlign.Center), template = "100 °C")
+                Spacer(Modifier.height(3.dp))
+                TemperatureTrace(telemetry.gpuTemperature)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Caption("VRAM")
+            Spacer(Modifier.weight(1f))
+            val used = gpu?.vramUsedBytes
+            val total = gpu?.vramTotalBytes
+            LiveText((used?.let(::gib) ?: "--") + " / " + (total?.let(::gib) ?: "--"), Type.value, template = "00.0 / 00.0", end = true)
+            Txt(" GiB", Type.unit, Modifier.padding(bottom = 1.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        MeterBar(telemetry.vram.glide, { Palette.cyan }, Modifier.fillMaxWidth().height(6.dp))
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Caption("CPU", Palette.mint, Modifier.padding(end = 6.dp))
+            Caption("cores", Palette.mint.copy(alpha = 0.5f), Modifier.padding(end = 6.dp))
+            Caption("GPU", Palette.violet, Modifier.padding(end = 6.dp))
+            Caption("VRAM", Palette.cyan)
+            Spacer(Modifier.weight(1f))
+            Caption("10 min", Palette.muted)
+        }
+        Spacer(Modifier.height(6.dp))
+        val series = remember(telemetry) {
+            listOf(
+                Series(telemetry.vram.history, telemetry.vram.glide, Palette.cyan.copy(alpha = 0.8f)),
+                Series(telemetry.cpu.history, telemetry.cpu.glide, Palette.mint),
+                Series(telemetry.gpu.history, telemetry.gpu.glide, Palette.violet),
+            )
+        }
+        // Behind the CPU's line, each core's own, faint: together a haze as wide as the cores spread.
+        val cores = remember(telemetry) { Haze({ telemetry.coreHistories }, Palette.mint.copy(alpha = 0.16f)) }
+        Graph(series, { 1f }, Modifier.fillMaxWidth().weight(1f), haze = cores, fill = false)
+    }
+}
+
+@Composable
+private fun MemoryPanel(ram: Ram?, network: Network?, telemetry: Telemetry) {
+    // The spec's warning: under 2 GB available.
+    val tight = ram != null && ram.availableBytes < 2_000_000_000L
+    val ramColor = if (tight) Palette.amber else Palette.mint
+    val color by rememberUpdatedState(ramColor)
+    Panel(Grid.memory, title = "Memory") {
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Caption("RAM", modifier = Modifier.padding(bottom = 4.dp))
+            Spacer(Modifier.weight(1f))
+            LiveText(ram?.let { gib(it.usedBytes) } ?: "--", Type.reading, template = "000.0", end = true)
+            Txt(" / " + (ram?.let { gib(it.totalBytes) } ?: "--") + " GiB", Type.unit, Modifier.padding(bottom = 3.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        MeterBar(telemetry.ram.glide, { color }, Modifier.fillMaxWidth().height(6.dp), sheenPhase = -0.3f)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Caption("Available", Palette.muted)
+            Spacer(Modifier.weight(1f))
+            LiveText((ram?.let { gib(it.availableBytes) } ?: "--") + " GiB", Type.value.copy(color = if (tight) Palette.amber else Palette.dim), template = "000.0 GiB", end = true)
+        }
+        Spacer(Modifier.height(6.dp))
+        val ramSeries = remember(telemetry) { listOf(Series(telemetry.ram.history, telemetry.ram.glide, ramColor)) }
+        Graph(ramSeries, { 1f }, Modifier.fillMaxWidth().height(30.dp), grid = false, dot = false)
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth().height(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Caption("Network", Palette.mint.copy(alpha = 0.9f))
+            Spacer(Modifier.weight(1f))
+            ScaleLabel { telemetry.networkScale.target }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Txt("↓", Type.reading.copy(color = Palette.cyan), Modifier.padding(end = 6.dp))
+            Reading(rate(network?.receiveBytesPerSecond), Type.reading)
+            Spacer(Modifier.weight(1f))
+            Txt("↑", Type.reading.copy(color = Palette.violet), Modifier.padding(end = 6.dp))
+            Reading(rate(network?.transmitBytesPerSecond), Type.reading)
+        }
+        Spacer(Modifier.height(8.dp))
+        val net = remember(telemetry) { listOf(Series(telemetry.receive.history, telemetry.receive.glide, Palette.cyan), Series(telemetry.transmit.history, telemetry.transmit.glide, Palette.violet)) }
+        Graph(net, { telemetry.networkScale.value }, Modifier.fillMaxWidth().weight(1f))
+    }
+}
+
+/** The value at the top of a rate graph. */
+@Composable
+private fun ScaleLabel(top: () -> Float) {
+    val r = rate(top().toDouble())
+    Txt("max " + r.number + " " + r.unit, Type.small)
+}
+
+@Composable
+private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry) {
+    val disks = list.orEmpty()
+    Panel(Grid.disks, title = "Disks") {
+        Spacer(Modifier.height(6.dp))
+        val total = remember(list) { diskTotals(disks) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Caption("Read", Palette.cyan, Modifier.padding(end = 6.dp, bottom = 4.dp))
+            Reading(rate(total.first), Type.reading)
+            Spacer(Modifier.weight(1f))
+            Caption("Write", Palette.violet, Modifier.padding(end = 6.dp, bottom = 4.dp))
+            Reading(rate(total.second), Type.reading)
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth().height(96.dp)) {
+            val io = remember(telemetry) { listOf(Series(telemetry.read.history, telemetry.read.glide, Palette.cyan), Series(telemetry.write.history, telemetry.write.glide, Palette.violet)) }
+            Graph(io, { telemetry.diskScale.value }, Modifier.fillMaxSize())
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 3.dp)) {
+            Spacer(Modifier.weight(1f))
+            ScaleLabel { telemetry.diskScale.target }
+        }
+        Spacer(Modifier.height(6.dp))
+        val shown = if (disks.size > MAX_DISK_ROWS) disks.take(MAX_DISK_ROWS - 1) else disks
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (disk in shown) {
+                val t = telemetry.disks[disk.mountPoint]
+                Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Txt(disk.mountPoint, Type.feed.copy(color = Palette.dim), Modifier.width(84.dp), shrink = true)
+                    if (t != null) {
+                        val mini = remember(t) { listOf(Series(t.read.history, t.read.glide, Palette.cyan), Series(t.write.history, t.write.glide, Palette.violet)) }
+                        Graph(mini, { t.scale.value }, Modifier.width(44.dp).height(14.dp), fill = false, grid = false, dot = false)
+                    } else {
+                        Spacer(Modifier.width(44.dp))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    RateCell(rate(disk.readBytesPerSecond), Palette.cyan)
+                    RateCell(rate(disk.writeBytesPerSecond), Palette.violet)
+                }
+            }
+            if (shown.size < disks.size) Txt("+${disks.size - shown.size} more", Type.small)
+        }
+    }
+}
+
+private const val MAX_DISK_ROWS = 5
+
+/** The disk totals the header shows: each device once, as the Telemetry counts them. */
+@Composable
+private fun RateCell(readout: Readout, color: Color) {
+    LiveText(withUnit(readout, Type.small), Type.feedValue.copy(color = color), withUnit(Readout("00.0", "MB/s"), Type.small), Modifier.width(72.dp), end = true)
+}
+
+// The bar feed.
+
+@Composable
+private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, telemetry: Telemetry) {
+    val stale = feed?.stale == true
+    val columns = feedColumns(feed?.sections.orEmpty(), Grid.feed.size, stale)
+    Grid.feed.forEachIndexed { i, area ->
+        val column = columns.getOrNull(i)
+        Panel(area, title = null) {
+            if (feed == null && i == 0) {
+                Caption("Factory", Palette.muted)
+                Spacer(Modifier.height(6.dp))
+                Txt("No bar feed from the Host yet", Type.feed.copy(color = Palette.muted))
+            }
+            if (stale && i == 0) {
+                Txt("FEED STALE", Type.label.copy(color = Palette.amber))
+                Spacer(Modifier.height(4.dp))
+            }
+            column?.blocks?.forEachIndexed { k, block ->
+                if (k > 0) Spacer(Modifier.height(SECTION_GAP))
+                SectionHeader(block, stale, zone)
+                block.rows.forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r)) }
+            }
+            if (column != null && column.more > 0) FeedMore(column.more)
+        }
+    }
+}
+
+/** Rows a feed column holds (a section header counts as one). */
+private const val FEED_ROWS = 16
+
+/**
+ * A run of one section's rows as a feed column shows it: a section taller than a column goes on in
+ * the next. [index] is the section's place in the feed, [first] its first row's place in the section.
+ */
+data class FeedBlock(val section: Section, val index: Int, val first: Int, val rows: List<FeedRow>, val continued: Boolean)
+
+/** One feed column: its blocks, and how many rows past the last column's room it can only count. */
+data class FeedColumn(val blocks: List<FeedBlock>, val more: Int = 0)
+
+private val SECTION_GAP: Dp = 6.dp
+private val ROW: Dp = 17.dp
+
+/**
+ * The feed's sections in [count] columns of [FEED_ROWS] rows each (a header takes one; a [stale]
+ * feed's first column gives one to its notice), in the factory's order. When whole sections fit,
+ * they split where the tallest column is shortest. When they do not, the rows flow on from column
+ * to column, a section going on in the next under its header again; only what overflows the last
+ * column is counted as "+N more", so no row is lost while a column has room.
+ */
+fun feedColumns(sections: List<Section>, count: Int, stale: Boolean = false): List<FeedColumn> {
+    if (sections.isEmpty() || count <= 0) return emptyList()
+    val room = List(count) { if (it == 0 && stale) FEED_ROWS - 1 else FEED_ROWS }
+    val whole = sections.mapIndexed { s, section -> FeedBlock(section, s, 0, section.rows, continued = false) }
+    val balanced = balance(whole, count)
+    if (balanced.withIndex().all { (j, column) -> column.sumOf { 1 + it.rows.size } <= room[j] }) return balanced.map { FeedColumn(it) }
+    return flow(sections, room)
+}
+
+/** Whole blocks in at most [count] columns, cut where the tallest column is shortest. */
+private fun balance(blocks: List<FeedBlock>, count: Int): List<List<FeedBlock>> {
+    val n = blocks.size
+    val k = minOf(count, n)
+    val cost = blocks.map { it.rows.size + 1.4 }
+    val prefix = DoubleArray(n + 1).also { p -> for (i in 0 until n) p[i + 1] = p[i] + cost[i] }
+    // best[j][i]: the least tallest column for the first i blocks in j columns.
+    val best = Array(k + 1) { DoubleArray(n + 1) { Double.MAX_VALUE } }
+    val cut = Array(k + 1) { IntArray(n + 1) }
+    best[0][0] = 0.0
+    for (j in 1..k) for (i in j..n) for (m in j - 1 until i) {
+        val tallest = maxOf(best[j - 1][m], prefix[i] - prefix[m])
+        if (tallest < best[j][i]) {
+            best[j][i] = tallest
+            cut[j][i] = m
+        }
+    }
+    val out = ArrayList<List<FeedBlock>>()
+    var end = n
+    for (j in k downTo 1) {
+        val start = cut[j][end]
+        out.add(0, blocks.subList(start, end))
+        end = start
+    }
+    return out
+}
+
+/** Every row in order, filling each column's [room] before the next; the last column ends with a count of what is left. */
+private fun flow(sections: List<Section>, room: List<Int>): List<FeedColumn> {
+    val columns = room.map { ArrayList<FeedBlock>() }
+    var column = 0
+    var left = room[0]
+    var hidden = 0
+    for ((s, section) in sections.withIndex()) {
+        var first = 0
+        do {
+            // A header needs a row under it, unless the section has none.
+            val need = if (section.rows.size > first) 2 else 1
+            while (column < room.size && left < need) {
+                column++
+                left = room.getOrElse(column) { 0 }
+            }
+            if (column >= room.size) {
+                hidden += section.rows.size - first
+                break
+            }
+            val take = minOf(section.rows.size - first, left - 1)
+            columns[column].add(FeedBlock(section, s, first, section.rows.subList(first, first + take), continued = first > 0))
+            left -= 1 + take
+            first += take
+        } while (first < section.rows.size)
+    }
+    if (hidden > 0) {
+        // The count needs a row of the last column: give it the last row shown there.
+        val last = columns.last()
+        if (left < 1 && last.isNotEmpty()) {
+            val block = last.removeAt(last.size - 1)
+            if (block.rows.size > 1) last.add(block.copy(rows = block.rows.dropLast(1)))
+            hidden += if (block.rows.size > 1) 1 else block.rows.size
+        }
+    }
+    return columns.mapIndexed { j, blocks -> FeedColumn(blocks, if (j == columns.size - 1) hidden else 0) }.dropLastWhile { it.blocks.isEmpty() && it.more == 0 }
+}
+
+
+private val hourMinute = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
+@Composable
+private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId) {
+    val section = block.section
+    val trouble = section.error != null || section.staleSince != null || feedStale
+    val dot = when {
+        section.error != null -> Palette.crit
+        trouble -> Palette.amber
+        else -> Palette.mint
+    }
+    Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.size(6.dp).drawBehind { drawCircle(dot.copy(alpha = if (trouble) 1f else 0.7f)) })
+        Spacer(Modifier.width(7.dp))
+        Txt(section.title.uppercase(Locale.ROOT), Type.label.copy(color = Palette.cyan.copy(alpha = 0.9f)))
+        Spacer(Modifier.weight(1f))
+        val note = if (block.continued) {
+            "continued"
+        } else {
+            listOfNotNull(section.error, section.staleSince?.let { "stale since " + hourMinute.format(it.atZone(zone)) }, section.note).joinToString(" · ")
+        }
+        if (note.isNotEmpty()) Txt(withGlyphs(note), Type.small.copy(color = if (trouble) Palette.amber else Palette.muted, textAlign = TextAlign.End), Modifier.padding(start = 8.dp))
+    }
+}
+
+@Composable
+private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?) {
+    Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
+        when (row) {
+            is FeedRow.Meter -> {
+                Txt(withGlyphs(row.label), Type.feed, Modifier.width(52.dp))
+                val color = row.tone.color()
+                // Eases to each Snapshot's value; between them it costs no frame.
+                if (bar != null) MeterBar(bar, { color }, Modifier.weight(1f).height(4.dp), sheen = false) else Spacer(Modifier.weight(1f))
+                Txt(withGlyphs(row.text), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 8.dp), shrink = true)
+                row.until?.let { Countdown(it, now) }
+            }
+            is FeedRow.Text -> {
+                Txt(withGlyphs(row.label), Type.feed, shrink = true)
+                Spacer(Modifier.weight(1f))
+                Txt(withGlyphs(row.text), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 10.dp), shrink = true)
+            }
+        }
+    }
+}
+
+/** A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each second. */
+@Composable
+private fun Countdown(until: Instant, now: State<Instant>) {
+    LiveText(countdown(until, now.value), Type.small, template = "00m 00s", modifier = Modifier.padding(start = 6.dp), end = true)
+}
+
+@Composable
+private fun FeedMore(count: Int) {
+    Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
+        Txt("+$count more", Type.small)
+    }
+}
