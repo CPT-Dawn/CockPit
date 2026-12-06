@@ -6,7 +6,8 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 
 - The app connects to `127.0.0.1:47800` on the tablet. `adb reverse tcp:47800 tcp:<Host port>` carries that to the Host, which listens only on `127.0.0.1`.
 - The Host writes one Snapshot per line: UTF-8 JSON, ended by `\n`. Each Snapshot is complete in itself, so a reader that misses one loses nothing.
-- The Host sends about once a second while the tablet is present and nothing while it is absent.
+- The Host sends about once a second while the tablet is present and the PC is in use, and nothing while the tablet is absent. While the PC is idle or locked (Standby) it sends only on news: a change of presence, of the bar feed or its staleness, or of the track, and a Snapshot at once to an app that has just connected.
+- Before the PC sleeps the Host closes the app's link, so the app goes black, and it sends again once the PC has woken. It holds a logind delay lock on sleep for this and lets it go once the link is closed.
 
 ## Versions
 
@@ -23,6 +24,11 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 
 - The tablet's own clock is not to be trusted (it may never have been set), so the app never reads it. Its clock and date run from each Snapshot's `generated_at`, kept going between Snapshots on the tablet's monotonic clock, and read in the PC's zone from `utc_offset_seconds`.
 
+## Presence
+
+- `presence` says whether someone is at the PC: `locked` while logind says the user's graphical session is locked (its `Lock` and `Unlock` signals and its `LockedHint`), else `idle` while Wayland's ext-idle-notify says the seat has had no input for the Host's `idle_minutes` (5 by default), else `active`. Only logind's own signals about the user's display session count.
+- The app shows the full view while `active` and Standby while `idle` or `locked`. A Snapshot without `presence`, or with a value the app does not know, reads as `active`.
+
 ## The bar feed
 
 - The Host runs `factory bar --json` while the tablet is present, at most once every 30 s, and ends a run that takes longer than its `feed_timeout_seconds` (30 by default). It never starts a run while one runs.
@@ -36,7 +42,7 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 
 ## Examples
 
-- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines. `stale-feed.json` carries a stale bar feed with chips, rows and tones the app does not know. `unknown-fields.json` carries fields v1 does not define.
+- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines. `stale-feed.json` carries a stale bar feed with chips, rows and tones the app does not know. `unknown-fields.json` carries fields v1 does not define. `standby.json` is `full.json` with the PC locked.
 - `examples/future/`: every file carries another version, fails the v1 schema, and makes the app ask for an update.
 
 `host/tests/contract.rs` checks the examples against the schema; `android/app/src/test/.../ScreenTest.kt` feeds each one to the app's state function; the Host's tests check every Snapshot it sends against the schema.

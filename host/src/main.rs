@@ -10,7 +10,7 @@ mod presence;
 mod track;
 
 use std::io::Write;
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -23,6 +23,7 @@ use serde_json::value::RawValue;
 use config::Config;
 use gpu::GpuSource;
 use measure::{Meter, System};
+use presence::Login;
 use track::Track;
 
 const TICK: Duration = Duration::from_secs(1);
@@ -51,6 +52,7 @@ struct Snapshot<'a> {
 enum Presence {
     Active,
     Idle,
+    Locked,
 }
 
 /// The factory's last good bar feed, relayed as it wrote it.
@@ -72,6 +74,7 @@ enum Event {
     Track(Option<Track>),
     /// Whether the seat has gone without input for the configured time.
     Idle(bool),
+    Login(presence::Login),
 }
 
 fn main() -> ExitCode {
@@ -113,6 +116,8 @@ fn run() -> Result<(), String> {
     presence::watch_idle(config.idle_after(), move |now| {
         idle.send(Event::Idle(now)).is_ok()
     });
+    let login = events.clone();
+    presence::watch_logind(move |news| login.send(Event::Login(news)).is_ok());
     let mut host = Host {
         events,
         track: None,
@@ -126,6 +131,8 @@ fn run() -> Result<(), String> {
         live: None,
         arrivals: 0,
         idle: false,
+        locked: false,
+        sleeping: false,
         news: true,
     };
     loop {
@@ -176,6 +183,11 @@ struct Host {
     arrivals: u64,
     /// Whether Wayland says the seat has gone without input for the idle time.
     idle: bool,
+    /// Whether logind says the user's session is locked.
+    locked: bool,
+    /// Between logind's word that the PC is about to sleep and its word that it woke: the
+    /// Host keeps the apps that connect meanwhile, but sends them nothing.
+    sleeping: bool,
     /// Something the app shows in Standby has changed since the last Snapshot, or an app
     /// connected that has none yet. In Standby the Host sends only then.
     news: bool,
@@ -204,7 +216,12 @@ impl Host {
             Event::Feed { started, result } => {
                 self.feed.running = false;
                 // Counted from when the run really started, however late its thread got to it.
-                self.feed.next = Some(started + feed::INTERVAL);
+                let next = started + feed::INTERVAL;
+                self.feed.next = Some(next);
+                // In Standby the Host sleeps until the next run is due.
+                if let Some(live) = self.live.as_mut() {
+                    live.next = live.next.min(next);
+                }
                 let (last, stale) = (
                     self.feed.last.as_deref().map(RawValue::get),
                     self.feed.stale,
@@ -238,6 +255,28 @@ impl Host {
                     self.tell();
                 }
             }
+            Event::Login(Login::Locked(locked)) => {
+                if locked != self.locked {
+                    self.locked = locked;
+                    self.tell();
+                }
+            }
+            Event::Login(Login::Sleep(true, delay)) => {
+                eprintln!("cockpit-host: the PC is going to sleep; closing the app's link");
+                self.sleeping = true;
+                for client in self.clients.drain(..) {
+                    let _ = client.shutdown(Shutdown::Both);
+                }
+                // Only now may the PC sleep.
+                drop(delay);
+            }
+            Event::Login(Login::Sleep(false, _)) => {
+                if self.sleeping {
+                    eprintln!("cockpit-host: the PC woke");
+                    self.sleeping = false;
+                    self.tell();
+                }
+            }
             Event::Tablet(false) => {
                 if self.live.take().is_some() {
                     eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
@@ -247,7 +286,9 @@ impl Host {
     }
 
     fn presence(&self) -> Presence {
-        if self.idle {
+        if self.locked {
+            Presence::Locked
+        } else if self.idle {
             Presence::Idle
         } else {
             Presence::Active
@@ -283,6 +324,11 @@ impl Host {
         let Some(live) = self.live.as_mut() else {
             return;
         };
+        if self.sleeping {
+            // Waking up brings the next tick.
+            live.next = Instant::now() + STANDBY_REST;
+            return;
+        }
         let now = Instant::now();
         if !self.feed.running && self.feed.next.is_none_or(|next| now >= next) {
             self.feed.running = true;
