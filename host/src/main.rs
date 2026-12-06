@@ -55,6 +55,16 @@ enum Presence {
     Locked,
 }
 
+impl Presence {
+    fn name(self) -> &'static str {
+        match self {
+            Presence::Active => "active",
+            Presence::Idle => "idle",
+            Presence::Locked => "locked",
+        }
+    }
+}
+
 /// The factory's last good bar feed, relayed as it wrote it.
 #[derive(Serialize)]
 struct BarFeed<'a> {
@@ -250,16 +260,14 @@ impl Host {
                 }
             }
             Event::Idle(idle) => {
-                if idle != self.idle {
-                    self.idle = idle;
-                    self.tell();
-                }
+                let was = self.presence();
+                self.idle = idle;
+                self.presence_changed(was);
             }
             Event::Login(Login::Locked(locked)) => {
-                if locked != self.locked {
-                    self.locked = locked;
-                    self.tell();
-                }
+                let was = self.presence();
+                self.locked = locked;
+                self.presence_changed(was);
             }
             Event::Login(Login::Sleep(true, delay)) => {
                 eprintln!("cockpit-host: the PC is going to sleep; closing the app's link");
@@ -292,6 +300,15 @@ impl Host {
             Presence::Idle
         } else {
             Presence::Active
+        }
+    }
+
+    /// Logs and tells the app a presence that differs from `was`.
+    fn presence_changed(&mut self, was: Presence) {
+        let now = self.presence();
+        if now != was {
+            eprintln!("cockpit-host: presence {}", now.name());
+            self.tell();
         }
     }
 
