@@ -189,8 +189,8 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     private companion object {
         const val CORE_STAGGER = 0.008f
 
-        /** The gap assumed before two Snapshots have shown one: the Host's cadence when this was written. */
-        const val DEFAULT_CADENCE = 1f
+        /** The gap assumed before two Snapshots have shown one: the Host's default cadence (its `cadence_ms`, 2000). */
+        const val DEFAULT_CADENCE = 2f
         /**
          * The shortest gap taken, so a glide always has some time. There is no longest: a gap a
          * Host keeps is its cadence, however long, and the median shrugs off one that is not.
