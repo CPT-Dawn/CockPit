@@ -138,3 +138,18 @@ fun playTime(ms: Double): String {
     val (h, m, s) = Triple(total / 3600, total / 60 % 60, total % 60)
     return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s) else String.format(Locale.ROOT, "%d:%02d", m, s)
 }
+
+/**
+ * What is left of a recording [lengthMs] long at [ms], as "−2:34" with a true minus sign: the
+ * length's whole seconds less the elapsed ones, so the two times the bar shows add up to it.
+ */
+fun timeLeft(ms: Double, lengthMs: Long): String {
+    val left = (lengthMs / 1000 - (ms / 1000).toLong().coerceAtLeast(0)).coerceAtLeast(0)
+    return "\u2212" + playTime(left * 1000.0)
+}
+
+/** The room [time] takes as it counts: each digit a 0, and never less than two digits of minutes. */
+fun timeSlot(time: String): String {
+    val slot = time.map { if (it.isDigit()) '0' else it }.joinToString("")
+    return if (slot.length < 5) "00:00" else slot
+}

@@ -138,18 +138,35 @@ class FullViewTest {
         val turns = shownOverTurns(busy, 2)
         val texts = turns[0]
         assertTrue("the reactor counts every core: ${texts.filter { it.endsWith("CORES") }}", "24 CORES" in texts)
-        assertTrue("the long track's bar: $texts", "1:21:01" in texts && "8:00:00" in texts)
+        assertTrue("the long track's bar: $texts", "1:21:01" in texts && "−6:38:59" in texts)
         // Seven disks at full tilt: their totals fit, and no disk takes a row of its own.
         assertTrue("the disk totals: ${texts.filter { "B/s" in it }}", "6.99 GB/s" in texts && "14.7 GB/s" in texts)
         assertTrue(turns.flatten().none { it.startsWith("archive-") || it.startsWith("+") })
     }
 
     @Test
-    fun aRecordingShowsItsElapsedAndTotalTimesBeneathTheTrack() {
+    fun aRecordingShowsItsElapsedAndRemainingTimesBeneathTheTrack() {
         val base = readings("v1/full.json")
+        // 1:01 into 3:35: 2:34 to go, with a true minus sign.
         val texts = shown(base.copy(track = base.track!!.copy(playing = false)))
-        assertEquals(emptyList<String>(), listOf("PAUSED", "Song A", "1:01", "3:35").filterNot { it in texts })
-        assertTrue("LIVE" !in texts)
+        assertEquals(emptyList<String>(), listOf("PAUSED", "Song A", "1:01", "−2:34").filterNot { it in texts })
+        assertTrue("the total is not shown: $texts", "LIVE" !in texts && "3:35" !in texts)
+    }
+
+    @Test
+    fun aRecordingOfTenHoursOrMoreFitsItsTimes() {
+        val base = readings("v1/full.json")
+        val long = Track("The Long Haul", listOf("Night Crew"), null, playing = false, positionMs = 36_061_000, lengthMs = 40_000_000)
+        val texts = shown(base.copy(track = long))
+        assertEquals(emptyList<String>(), listOf("10:01:01", "−1:05:39").filterNot { it in texts })
+    }
+
+    @Test
+    fun aLiveStreamPastTenHoursFitsItsTime() {
+        val base = readings("v1/full.json")
+        val live = Track("Night Radio", listOf("Night Radio"), null, playing = false, positionMs = 36_061_000)
+        val texts = shown(base.copy(track = live))
+        assertEquals(emptyList<String>(), listOf("10:01:01", "LIVE").filterNot { it in texts })
     }
 
     @Test

@@ -44,11 +44,15 @@ class GraphTest {
     private val base = Screen.LinkLost.after(LinkEvent.Line(File(contract, "examples/v1/full.json").readText())) as Screen.Readings
 
     /** Hears [samples] Snapshots two seconds apart, draws the CPU temperature's graph on black and counts the pixels it lit. */
-    private fun litPixels(samples: Int, sparkline: Boolean): Int {
+    private fun litPixels(samples: Int, sparkline: Boolean): Int = litPixels(List(samples) { 50.0 + 10 * it }, sparkline)
+
+    /** As above, a Snapshot for each of [temperatures], null where the Host left the temperature out. */
+    private fun litPixels(temperatures: List<Double?>, sparkline: Boolean): Int {
         val telemetry = Telemetry()
-        repeat(samples) { i ->
+        val samples = temperatures.size
+        for ((i, celsius) in temperatures.withIndex()) {
             val at = base.generatedAt.minusSeconds(2L * (samples - 1 - i))
-            telemetry.heard(base.copy(generatedAt = at, time = at, cpuTemperatureCelsius = 50.0 + 10 * i), nanos = -2_000_000_000L * (samples - 1 - i))
+            telemetry.heard(base.copy(generatedAt = at, time = at, cpuTemperatureCelsius = celsius), nanos = -2_000_000_000L * (samples - 1 - i))
         }
         var bounds = Rect.Zero
         compose.mainClock.autoAdvance = false
@@ -93,6 +97,16 @@ class GraphTest {
     @Test
     fun aSparklineWithTwoSamplesTwoSecondsApartDrawsNoTick() {
         assertEquals(0, litPixels(samples = 2, sparkline = true))
+    }
+
+    @Test
+    fun aSparklineWhoseTwoSamplesFollowAMinuteOfGapDrawsNoTick() {
+        assertEquals(0, litPixels(List<Double?>(30) { null } + listOf(60.0, 70.0), sparkline = true))
+    }
+
+    @Test
+    fun aSparklineOfShortRunsAcrossAGapDrawsNoTick() {
+        assertEquals(0, litPixels(listOf<Double?>(55.0) + List<Double?>(29) { null } + listOf(60.0, 70.0), sparkline = true))
     }
 
     @Test

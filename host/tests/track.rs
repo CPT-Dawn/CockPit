@@ -35,9 +35,10 @@ struct Player {
     pace: f64,
     /// Its track's `mpris:length` in µs; None leaves it out, as a live stream may.
     length: Option<i64>,
-    /// How often it has been asked for its metadata and its position.
+    /// How often it has been asked for its metadata, its position and its rate.
     metadata_reads: AtomicU32,
     position_reads: AtomicU32,
+    rate_reads: AtomicU32,
 }
 
 impl Player {
@@ -103,6 +104,7 @@ impl Player {
     #[zbus(property)]
     fn rate(&self) -> f64 {
         self.answer();
+        self.rate_reads.fetch_add(1, Ordering::SeqCst);
         self.rate
     }
 }
@@ -167,6 +169,7 @@ fn song_a() -> Player {
         length: Some(215_000_000),
         metadata_reads: AtomicU32::new(0),
         position_reads: AtomicU32::new(0),
+        rate_reads: AtomicU32::new(0),
     }
 }
 
@@ -947,6 +950,7 @@ fn each_beat_asks_only_the_followed_player_and_only_where_it_is() {
         (
             player.metadata_reads.load(Ordering::SeqCst),
             player.position_reads.load(Ordering::SeqCst),
+            player.rate_reads.load(Ordering::SeqCst),
         )
     };
     let (followed_before, other_before) = (reads(&followed), reads(&other));
@@ -966,6 +970,8 @@ fn each_beat_asks_only_the_followed_player_and_only_where_it_is() {
         followed_after.0, followed_before.0,
         "a beat read its metadata"
     );
+    // Its rate it announces, as it does its track: a beat is one read, made at the beat.
+    assert_eq!(followed_after.2, followed_before.2, "a beat read its rate");
     assert_eq!(other_after, other_before, "a beat asked the other player");
 }
 
@@ -1330,5 +1336,276 @@ fn a_look_alike_of_another_length_never_carries_the_last_recordings_position() {
             Instant::now() < deadline,
             "the one-minute recording never got its position"
         );
+    }
+}
+
+/// A player that answers each `Get` as `answer` says, by the property and how many times it has
+/// been asked for it (from 1); for None it holds the call back and hands it over to be replied to
+/// by hand. It takes the player name once it listens, so the Host sees it appear.
+fn scripted_player(
+    bus: &Bus,
+    answer: impl Fn(&str, u32) -> Option<Variant<'static>> + Send + 'static,
+) -> (Connection, Receiver<Message>) {
+    let music = Connection::session_at(bus);
+    let calls = zbus::blocking::MessageIterator::from(&music);
+    let (held_tx, held) = mpsc::channel();
+    let answering = music.clone();
+    std::thread::spawn(move || {
+        let mut asked: HashMap<String, u32> = HashMap::new();
+        for call in calls.flatten() {
+            let header = call.header();
+            if header.member().map(|m| m.as_str()) != Some("Get") {
+                continue;
+            }
+            let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
+                continue;
+            };
+            let n = asked.entry(property.clone()).or_default();
+            *n += 1;
+            match answer(&property, *n) {
+                Some(value) => {
+                    let _ = answering.reply(&header, &value);
+                }
+                None => {
+                    let _ = held_tx.send(call.clone());
+                }
+            }
+        }
+    });
+    music.request_name(NAME).unwrap();
+    (music, held)
+}
+
+#[test]
+fn a_position_read_before_a_seek_never_goes_out_after_it() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // Song A plays from 30 s; the beat's read of its position is held back, and so is the read
+    // the seek brings.
+    let (music, held) = scripted_player(&bus, |property, n| match property {
+        "PlaybackStatus" => Some(Variant::from("Playing")),
+        "Metadata" => Some(metadata_titled("Song A")),
+        "Rate" => Some(Variant::from(1.0)),
+        "Position" if n == 1 => Some(Variant::from(30_000_000i64)),
+        _ => None,
+    });
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    let beat = held
+        .recv_timeout(SOON)
+        .expect("no beat asked where the track is");
+
+    // The player seeks to 100 s, then gives the beat the 25 s it read before the seek.
+    music
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.mpris.MediaPlayer2.Player",
+            "Seeked",
+            &(100_000_000i64,),
+        )
+        .unwrap();
+    music
+        .reply(&beat.header(), &Variant::from(25_000_000i64))
+        .unwrap();
+    let after_seek = held.recv_timeout(SOON).expect("the seek asked nothing");
+
+    // Until the player says where the seek went, the track runs on from 30 s.
+    let deadline = Instant::now() + Duration::from_millis(1_200);
+    while let Some(line) = app.next_line(deadline.saturating_duration_since(Instant::now())) {
+        let at = position_ms(&check_snapshot(&line)).unwrap();
+        assert!(
+            at >= 30_000,
+            "a position read before the seek went out: {at} ms"
+        );
+    }
+    music
+        .reply(&after_seek.header(), &Variant::from(100_000_000i64))
+        .unwrap();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some_and(|at| at >= 100_000));
+}
+
+#[test]
+fn a_beat_that_waited_on_a_slow_answer_reads_nothing_once_the_pc_locks() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let logind = Logind::start(&rig);
+    let music = player(&bus, "fake", song_a());
+    let mut cmd = rig.command();
+    cmd.env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", &logind.bus.address);
+    let host = rig.spawn(cmd);
+    logind.wait_inhibitors(1);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    let position_reads = || {
+        music
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap()
+            .get()
+            .position_reads
+            .load(Ordering::SeqCst)
+    };
+
+    // Each read of its rate and position now takes 1.5 s: a beat asks it, and the next beat
+    // comes while that answer is still on its way.
+    after_a_beat(&mut app);
+    music
+        .object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .delay = Duration::from_millis(1_500);
+    after_a_beat(&mut app);
+    after_a_beat(&mut app);
+    // Then the PC locks before the answer comes: Standby polls no player.
+    logind.lock();
+    app.snapshot_where(SOON, |s| s["presence"] == "locked");
+    std::thread::sleep(Duration::from_millis(1_500));
+    let answered = position_reads();
+    std::thread::sleep(Duration::from_millis(4_000));
+    assert_eq!(
+        position_reads(),
+        answered,
+        "a beat read the player's position in Standby"
+    );
+}
+
+#[test]
+fn a_player_the_host_does_not_follow_is_never_asked_where_it_is() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let followed = player(&bus, "aaa_followed", song_a());
+    let other = player(
+        &bus,
+        "bbb_other",
+        Player {
+            status: "Paused",
+            title: "Other Song",
+            position: Some(100_000_000),
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| {
+        title(s) == Some("Song A") && position_ms(s).is_some()
+    });
+    let position_reads = || {
+        other
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap()
+            .get()
+            .position_reads
+            .load(Ordering::SeqCst)
+    };
+
+    // The other player seeks, then signals its track and status at a new rate, and nobody asks
+    // it where it is.
+    let before = position_reads();
+    seek(&other, 150_000_000);
+    change(&other, |p| p.rate = 1.5);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        position_reads(),
+        before,
+        "a player not followed was asked where it is"
+    );
+
+    // Once its track is the one the Snapshots carry, it is: its rate is news only it can tell,
+    // and its seek shows.
+    drop(followed);
+    let snapshot = app.snapshot_where(SOON, |s| {
+        title(s) == Some("Other Song") && s["track"]["rate"] == 1.5
+    });
+    assert_eq!(position_ms(&snapshot), Some(150_000), "{snapshot}");
+    assert!(
+        position_reads() > before,
+        "the newly followed player was never asked"
+    );
+}
+
+#[test]
+fn a_seek_goes_out_at_once_while_its_player_is_slow_to_answer() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // A paused player at 30 s that, once it has seeked, holds back its answers.
+    let (music, held) = scripted_player(&bus, |property, n| match property {
+        "PlaybackStatus" => Some(Variant::from("Paused")),
+        "Metadata" => Some(metadata_titled("Song A")),
+        "Rate" if n == 1 => Some(Variant::from(1.0)),
+        "Position" if n == 1 => Some(Variant::from(30_000_000i64)),
+        _ => None,
+    });
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(30_000));
+    after_a_beat(&mut app);
+
+    music
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.mpris.MediaPlayer2.Player",
+            "Seeked",
+            &(100_000_000i64,),
+        )
+        .unwrap();
+    let question = held.recv_timeout(SOON).expect("the seek asked nothing");
+    let line = app
+        .next_line(Duration::from_millis(1_000))
+        .expect("the seek waited on its player's answer");
+    assert_eq!(position_ms(&check_snapshot(&line)), Some(100_000));
+    drop(question);
+}
+
+#[test]
+fn a_seek_from_a_player_without_a_position_sends_none() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(
+        &bus,
+        "fake",
+        Player {
+            status: "Paused",
+            position: None,
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
+    after_a_beat(&mut app);
+
+    // It signals a seek, all the same, and is slow to say it has no position.
+    music
+        .object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .delay = Duration::from_millis(1_500);
+    music
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.mpris.MediaPlayer2.Player",
+            "Seeked",
+            &(100_000_000i64,),
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(1_200);
+    while let Some(line) = app.next_line(deadline.saturating_duration_since(Instant::now())) {
+        let snapshot = check_snapshot(&line);
+        let track = &snapshot["track"];
+        assert!(track.get("position_ms").is_none(), "{track}");
+        assert!(track.get("rate").is_none(), "{track}");
     }
 }
