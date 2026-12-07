@@ -223,4 +223,10 @@ class ScreenTest {
         assertEquals(listOf("agy 99%", "CI runners 9/10 busy"), (next.withTablet(emptyList()) as Screen.Readings).called.map { it.text })
         assertEquals(Screen.LinkLost, Screen.LinkLost.withTablet(hot))
     }
+
+    @Test
+    fun criticalAlertsComeFirstAndEachToneKeepsItsOrder() {
+        val alerts = listOf(Alert(Tone.WARN, "a"), Alert(Tone.CRITICAL, "b"), Alert(Tone.WARN, "c"), Alert(Tone.CRITICAL, "d"))
+        assertEquals(listOf("b", "d", "a", "c"), alerts.criticalFirst().map { it.text })
+    }
 }

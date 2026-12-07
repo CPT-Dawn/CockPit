@@ -55,7 +55,7 @@ sealed interface Screen {
     ) : Screen {
         /** Everything called out, the Host's and the tablet's own: critical first, else in order. */
         val called: List<Alert>
-            get() = (alerts + tabletAlerts).sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
+            get() = (alerts + tabletAlerts).criticalFirst()
     }
 
     /** The Host speaks a Snapshot version this app does not know, written as it came. */
@@ -146,6 +146,9 @@ data class Ram(val totalBytes: Long, val usedBytes: Long, val availableBytes: Lo
  * and stays the same while it lasts, so its pill keeps its place and arrives only once.
  */
 data class Alert(val tone: Tone, val text: String, val source: String = text)
+
+/** The alerts in the order every view shows them: the critical ones first, each tone in its own order. */
+fun List<Alert>.criticalFirst(): List<Alert> = sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
 
 /** The screen with the tablet's own [alerts] in place of the ones it had: only readings show them. */
 fun Screen.withTablet(alerts: List<Alert>): Screen = if (this is Screen.Readings) copy(tabletAlerts = alerts) else this
