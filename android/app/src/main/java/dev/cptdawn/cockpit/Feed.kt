@@ -1,6 +1,7 @@
 package dev.cptdawn.cockpit
 
 import java.time.Instant
+import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -29,6 +30,8 @@ data class Section(
     val error: String? = null,
     /** When the section's numbers went old. */
     val staleSince: Instant? = null,
+    /** What the factory calls the section, which Alert sources name it by. */
+    val id: String = title.lowercase(Locale.ROOT),
 )
 
 sealed interface Row {
@@ -94,12 +97,14 @@ private fun chip(chip: JsonObject): Chip? {
 }
 
 private fun section(section: JsonObject): Section? {
+    val title = section.text("title") ?: return null
     return Section(
-        title = section.text("title") ?: return null,
+        title = title,
         rows = section.objects("rows").mapNotNull(::row),
         note = section.text("note"),
         error = section.text("error"),
         staleSince = section.text("stale_since")?.let(::instantOrNull),
+        id = section.text("id") ?: title.lowercase(Locale.ROOT),
     )
 }
 

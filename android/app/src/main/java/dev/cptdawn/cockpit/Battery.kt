@@ -33,4 +33,19 @@ class Battery {
             tenthsCelsius?.takeIf { hot }?.let { Alert(Tone.WARN, "Tablet battery ${it / 10}.${it % 10} °C", "tablet:battery-heat") },
         )
     }
+
+    /**
+     * The battery's icon, from the same readings as [alerts] and the BatteryManager [plugged] source
+     * (0 on battery): in the tone of its worst Alert, OK with none, charging while it is on its
+     * cable (full or not), so a loose cable shows when the mark goes.
+     */
+    fun icon(tenthsCelsius: Int?, health: Int?, plugged: Int?): TabletBattery {
+        val alerts = alerts(tenthsCelsius, health)
+        val tone = when {
+            alerts.any { it.tone == Tone.CRITICAL } -> Tone.CRITICAL
+            alerts.isNotEmpty() -> Tone.WARN
+            else -> Tone.OK
+        }
+        return TabletBattery(tone, charging = plugged != null && plugged != 0)
+    }
 }

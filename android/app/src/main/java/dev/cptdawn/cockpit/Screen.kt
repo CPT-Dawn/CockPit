@@ -50,6 +50,8 @@ sealed interface Screen {
         val presence: Presence = Presence.ACTIVE,
         /** What the tablet calls out about itself (its battery); see [withTablet]. */
         val tabletAlerts: List<Alert> = emptyList(),
+        /** The tablet's own battery, for its icon; null until Android has reported it. See [withTablet]. */
+        val tabletBattery: TabletBattery? = null,
         /** The lines the Host judges its alerts by; its defaults when it sent none. */
         val thresholds: Thresholds = Thresholds(),
         /** The PC's backlight, 0 to 1, which the tablet's brightness follows; null keeps the tablet's own. */
@@ -181,8 +183,11 @@ data class Alert(val tone: Tone, val text: String, val source: String = text)
 /** The alerts in the order every view shows them: the critical ones first, each tone in its own order. */
 fun List<Alert>.criticalFirst(): List<Alert> = sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
 
-/** The screen with the tablet's own [alerts] in place of the ones it had: only readings show them. */
-fun Screen.withTablet(alerts: List<Alert>): Screen = if (this is Screen.Readings) copy(tabletAlerts = alerts) else this
+/** The tablet's battery as its icon shows it: [tone] by its battery Alerts (OK when it has none), [charging] while it is on its cable. */
+data class TabletBattery(val tone: Tone, val charging: Boolean)
+
+/** The screen with the tablet's own [alerts] and [battery] in place of the ones it had: only readings show them. */
+fun Screen.withTablet(alerts: List<Alert>, battery: TabletBattery? = null): Screen = if (this is Screen.Readings) copy(tabletAlerts = alerts, tabletBattery = battery) else this
 
 data class Gpu(val loadPercent: Double?, val vramUsedBytes: Long?, val vramTotalBytes: Long?, val temperatureCelsius: Double?)
 
@@ -220,7 +225,7 @@ fun Screen.after(event: LinkEvent): Screen =
     when (event) {
         LinkEvent.Connected -> this
         LinkEvent.Lost -> Screen.LinkLost
-        is LinkEvent.Line -> read(event.text)?.let { next -> if (this is Screen.Readings) next.withTablet(tabletAlerts) else next } ?: this
+        is LinkEvent.Line -> read(event.text)?.let { next -> if (this is Screen.Readings) next.withTablet(tabletAlerts, tabletBattery) else next } ?: this
     }
 
 private fun read(line: String): Screen? {

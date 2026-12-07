@@ -57,7 +57,9 @@ class PlaybackBarTest {
         val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(picture))
         var sum = 0.0
-        for (y in 98 until 120) for (x in 368 until 812) {
+        // The bar's row along the foot of the sound deck's slot.
+        val deck = dev.cptdawn.cockpit.panel.Grid.deck
+        for (y in (deck.bottom - 28).toInt() until (deck.bottom - 6).toInt()) for (x in (deck.x + 14).toInt() until (deck.right - 12).toInt()) {
             val p = picture.getPixel(x, y)
             sum += 0.2126 * Color.red(p) + 0.7152 * Color.green(p) + 0.0722 * Color.blue(p)
         }

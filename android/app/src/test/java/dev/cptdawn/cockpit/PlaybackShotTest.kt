@@ -47,7 +47,7 @@ class PlaybackShotTest {
         File(folder, "playback-$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
         // The media panel, three times its size. The frame scales the design space to the screen.
         val scale = view.width / 1280f
-        val area = Grid.playing
+        val area = Grid.deck
         val panel = Bitmap.createBitmap(picture, (area.x * scale).toInt(), (area.y * scale).toInt(), (area.width * scale).toInt(), (area.height * scale).toInt())
         val large = Bitmap.createScaledBitmap(panel, panel.width * 3, panel.height * 3, true)
         File(folder, "playback-$name-panel.png").outputStream().use { large.compress(Bitmap.CompressFormat.PNG, 100, it) }
