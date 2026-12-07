@@ -39,8 +39,8 @@ class LayoutAudit {
         var cutShort = false
     }
 
-    /** Where a panel or the screen sits, once laid out. */
-    class Area {
+    /** Where a panel or the screen sits, once laid out; a [round] area is the circle inscribed in its bounds. */
+    class Area(val round: Boolean = false) {
         var bounds: Rect? = null
     }
 
@@ -53,6 +53,9 @@ class LayoutAudit {
     /** Every text on screen now. */
     fun texts(): List<String> = shown.map { it.text }
 
+    /** Every text on screen now that must stay inside a ring (see [Area.round]). */
+    fun ringed(): List<String> = shown.filter { it.area?.round == true }.map { it.text }
+
     /** Where [text] sits on screen, once laid out: the first shown with that text. */
     fun bounds(text: String): Rect? = shown.firstOrNull { it.text == text }?.bounds
 
@@ -61,11 +64,18 @@ class LayoutAudit {
             val bounds = p.bounds ?: return@mapNotNull "'${p.text}' was never laid out"
             when {
                 p.cutShort -> "'${p.text}' is cut short"
+                p.area?.round == true && p.area.bounds?.circleHolds(bounds) == false -> "'${p.text}' leaves its ring"
                 p.screen?.bounds?.encloses(bounds) == false -> "'${p.text}' leaves the screen"
                 p.area?.bounds?.encloses(bounds) == false -> "'${p.text}' leaves its panel"
                 else -> null
             }
         }
+
+    /** Whether [r] lies inside the circle inscribed in this square, give or take half a pixel. */
+    private fun Rect.circleHolds(r: Rect): Boolean {
+        val radius = minOf(width, height) / 2 + 0.5f
+        return listOf(r.topLeft, r.topRight, r.bottomLeft, r.bottomRight).all { (it - center).getDistance() <= radius }
+    }
 
     private fun Rect.encloses(r: Rect) = r.left >= left - 0.5f && r.top >= top - 0.5f && r.right <= right + 0.5f && r.bottom <= bottom + 0.5f
 }
@@ -76,11 +86,11 @@ internal val LocalScreen = staticCompositionLocalOf<LayoutAudit.Area?> { null }
 
 private fun LayoutCoordinates.rectInRoot(): Rect = Rect(positionInRoot(), Size(size.width.toFloat(), size.height.toFloat()))
 
-/** An area texts must stay inside, when a test audits the layout. */
+/** An area texts must stay inside, when a test audits the layout: its bounds, or with [round] the circle inscribed in them. */
 @Composable
-internal fun auditArea(): Pair<LayoutAudit.Area?, Modifier> {
+internal fun auditArea(round: Boolean = false): Pair<LayoutAudit.Area?, Modifier> {
     if (LocalAudit.current == null) return null to Modifier
-    val area = remember { LayoutAudit.Area() }
+    val area = remember(round) { LayoutAudit.Area(round) }
     return area to Modifier.onGloballyPositioned { area.bounds = it.rectInRoot() }
 }
 

@@ -247,4 +247,24 @@ class FullViewTest {
         assertEquals("AGY's % column", right("41%"), right("7%"), 0.5f)
         assertEquals("Claude's % column", right("36%"), right("4%"), 0.5f)
     }
+
+    @Test
+    fun theCpuReadoutSitsInsideItsRingAtAnyLoad() {
+        val base = readings("v1/full.json")
+        val audit = LayoutAudit()
+        val telemetry = Telemetry().apply { heard(base, nanos = 0) }
+        val now = mutableStateOf(base)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(LocalAudit provides audit) { FullView(now.value, telemetry, zone = ZoneOffset.UTC) }
+        }
+        for (load in listOf(0, 9, 23, 88, 100)) {
+            now.value = base.copy(cpuLoadPercent = load.toDouble())
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.waitForIdle()
+            // Inside the free circle within the temperature arc: clear of the arc, the load arc and the core dots.
+            assertEquals("at $load %", emptyList<String>(), audit.problems())
+            assertEquals("at $load %", setOf("$load%", "LOAD", "72 °C"), audit.ringed().toSet())
+        }
+    }
 }

@@ -1,12 +1,15 @@
 package dev.cptdawn.cockpit.panel
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.CacheDrawScope
 import androidx.compose.ui.draw.DrawResult
@@ -35,6 +38,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.Readout
@@ -216,6 +220,9 @@ private class Rings(size: Size, dp: Float) {
     val r1 = outer - 26 * dp
     val r0 = outer * 0.42f
     val heatR = r0 - 10 * dp
+
+    /** The free circle inside the temperature arc: clear of its glow (three times its 3 dp stroke) by 1.5 dp. */
+    val free = heatR - 6 * dp
 }
 
 /**
@@ -223,15 +230,16 @@ private class Rings(size: Size, dp: Float) {
  * the ring; an outer arc for the total load that breathes; a temperature arc on the inside; a
  * radar sweep turning once a minute that lights the spokes it passes; a flash on a core that jumps.
  * Ticks, rings and spoke tracks are kept as a texture; the sweep is a kept layer that only turns.
+ * [readout] sits in the middle and is told the radius of the free circle it must stay inside.
  */
 @Composable
-fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glide, heat: () -> Tone, modifier: Modifier = Modifier) {
+fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glide, heat: () -> Tone, modifier: Modifier = Modifier, readout: @Composable (free: Dp) -> Unit = {}) {
     val motion = LocalMotion.current
     val flashes = remember { FlashBook() }
     val pen = remember { ArcPen() }
     val cores16 = remember { LineBatch(SPOKE_SHADES, 64) }
     val glows = remember { LineBatch(SPOKE_SHADES, 64) }
-    Box(modifier) {
+    BoxWithConstraints(modifier) {
         Spacer(
             Modifier.fillMaxSize().still {
                 val g = Rings(size, 1.dp.toPx())
@@ -310,6 +318,12 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
                 }
             },
         )
+        val free = with(LocalDensity.current) { Rings(Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()), density).free.toDp() }
+        val (ring, audited) = auditArea(round = true)
+        Spacer(Modifier.align(Alignment.Center).size(free * 2).then(audited))
+        CompositionLocalProvider(LocalArea provides (ring ?: LocalArea.current)) {
+            Box(Modifier.align(Alignment.Center)) { readout(free) }
+        }
     }
 }
 
