@@ -326,6 +326,15 @@ fn a_critical_bar_feed_glance_or_row_is_a_critical_alert() {
     );
 }
 
+/// The sources of the bar feed's alerts in `snapshot`, in order.
+fn feed_sources(snapshot: &Value) -> Vec<String> {
+    alerts(snapshot)
+        .into_iter()
+        .filter(|(s, _, _)| s.starts_with("feed:") || s.starts_with("glance:"))
+        .map(|(source, _, _)| source)
+        .collect()
+}
+
 #[test]
 fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
     let rig = Rig::new();
@@ -337,7 +346,6 @@ fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
             {"id":"ci","label":"z","text":"1 failing","tone":"warn"}],
           "sections":[
             {"id":"agy","title":"agy","rows":[
-              {"kind":"meter","label":"5h","value":0.97,"text":"97%","tone":"critical"},
               {"kind":"meter","label":"weekly","value":0.99,"text":"99%","tone":"critical"}]},
             {"id":"ci","title":"CI","rows":[
               {"kind":"meter","label":"runners","value":0.9,"text":"9/10 busy","tone":"critical"}]}]}"#,
@@ -353,12 +361,11 @@ fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
         .into_iter()
         .filter(|(s, _, _)| s.starts_with("feed:") || s.starts_with("glance:"))
         .collect();
+    // The row calls the item out; its glance raises nothing of its own.
     assert_eq!(
         feed,
         vec![
-            ("glance:agy".into(), "critical".into(), "agy 99%".into()),
-            // Another reading of the item, so an alert of its own.
-            ("feed:agy:5h".into(), "critical".into(), "agy 5h 97%".into()),
+            ("feed:agy:weekly".into(), "critical".into(), "agy weekly 99%".into()),
             (
                 "feed:ci:runners".into(),
                 "critical".into(),
@@ -369,15 +376,22 @@ fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
 }
 
 #[test]
-fn a_critical_glance_stands_for_one_row_only() {
+fn every_critical_row_alerts_on_its_own_and_a_critical_glance_only_over_a_calm_section() {
     let rig = Rig::new();
     rig.use_fake_factory();
+    // Two usage windows at the same 99%, whichever one the glance shows; and a glance whose
+    // section has no critical row, only a warning.
     std::fs::write(
         rig.factory_dir().join("feed.json"),
-        r#"{"version":1,"glance":[{"id":"agy","label":"y","text":"99%","tone":"critical"}],
-          "sections":[{"id":"agy","title":"agy","rows":[
-            {"kind":"meter","label":"5h","value":0.99,"text":"99%","tone":"critical"},
-            {"kind":"meter","label":"weekly","value":0.99,"text":"99%","tone":"critical"}]}]}"#,
+        r#"{"version":1,"glance":[
+            {"id":"agy","label":"y","text":"99%","tone":"critical"},
+            {"id":"claude","label":"x","text":"97%","tone":"critical"}],
+          "sections":[
+            {"id":"agy","title":"agy","rows":[
+              {"kind":"meter","label":"5h","value":0.99,"text":"99%","tone":"critical"},
+              {"kind":"meter","label":"weekly","value":0.99,"text":"99%","tone":"critical"}]},
+            {"id":"claude","title":"claude","rows":[
+              {"kind":"meter","label":"weekly","value":0.97,"text":"97%","tone":"warn"}]}]}"#,
     )
     .unwrap();
     let host = rig.start();
@@ -386,15 +400,9 @@ fn a_critical_glance_stands_for_one_row_only() {
 
     let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
 
-    let feed: Vec<_> = alerts(&snapshot)
-        .into_iter()
-        .filter(|(s, _, _)| s.starts_with("feed:") || s.starts_with("glance:"))
-        .map(|(source, _, _)| source)
-        .collect();
-    // Two usage windows at 99%: the glance shows one of them, the other alerts on its own.
     assert_eq!(
-        feed,
-        vec!["glance:agy".to_string(), "feed:agy:weekly".into()]
+        feed_sources(&snapshot),
+        ["glance:claude", "feed:agy:5h", "feed:agy:weekly"]
     );
 }
 
