@@ -154,6 +154,12 @@
           "description": "Whole seconds since the PC booted.",
           "type": "integer",
           "minimum": 0
+        },
+        "backlight_fraction": {
+          "description": "The PC's display backlight, from 0 (its darkest) to 1 (its brightest): brightness over max_brightness of its device under /sys/class/backlight (firmware before platform before raw, then by name). Absent on a PC without a backlight, and the app then keeps the tablet's own brightness; else the tablet's follows it, from 20 % at the PC's 0 up to 100 %.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
         }
       }
     },

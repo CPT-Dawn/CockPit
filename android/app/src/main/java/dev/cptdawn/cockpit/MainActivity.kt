@@ -44,12 +44,15 @@ class MainActivity : ComponentActivity() {
     /** The black shade over the readings, where the backlight cannot dim Standby enough. */
     private var scrim by mutableStateOf(0f)
 
-    /** Shows [next], dimming the window for Standby and to the minimum when black. */
+    /**
+     * Shows [next]: at the PC's backlight when its Snapshot carries one, else at the tablet's
+     * own; dimmed for Standby, and to the minimum when black.
+     */
     private fun show(next: Screen) {
         screen = next
         val own = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_BRIGHTNESS)
-        val wanted = next.view.brightness(own)
-        scrim = next.view.scrim(own)
+        val wanted = next.brightness(own)
+        scrim = next.scrim(own)
         if (wanted != brightness) {
             brightness = wanted
             window.attributes = window.attributes.apply { screenBrightness = wanted }

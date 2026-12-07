@@ -252,6 +252,15 @@ impl Rig {
         fs::rename(tmp, dir.join(name)).unwrap();
     }
 
+    /// Writes one file of a fake backlight device, such as ("nvidia_0", "brightness", "37").
+    pub fn write_backlight(&self, device: &str, name: &str, text: &str) {
+        let dir = self.root().join("sys/class/backlight").join(device);
+        fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join(format!(".{name}.tmp"));
+        fs::write(&tmp, text).unwrap();
+        fs::rename(tmp, dir.join(name)).unwrap();
+    }
+
     pub fn write_proc(&self, name: &str, text: &str) {
         self.write_proc_bytes(name, text.as_bytes());
     }

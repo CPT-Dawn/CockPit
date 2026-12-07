@@ -465,6 +465,106 @@ fn leaves_out_the_cpu_temperature_without_a_cpu_sensor() {
     );
 }
 
+/// How long a change on the PC may take to reach a Snapshot: a few beats of the default cadence.
+const SOON: Duration = Duration::from_secs(10);
+
+fn backlight(snapshot: &Value) -> Value {
+    snapshot["system"]["backlight_fraction"].clone()
+}
+
+#[test]
+fn follows_the_pcs_backlight_as_a_fraction_of_its_maximum() {
+    let rig = Rig::new();
+    rig.write_backlight("nvidia_0", "type", "raw\n");
+    rig.write_backlight("nvidia_0", "max_brightness", "100\n");
+    rig.write_backlight("nvidia_0", "brightness", "37\n");
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    assert_eq!(backlight(&app.next_snapshot()), 0.37);
+    rig.write_backlight("nvidia_0", "brightness", "0\n");
+    app.snapshot_where(SOON, |s| backlight(s) == 0.0);
+    rig.write_backlight("nvidia_0", "brightness", "100\n");
+    app.snapshot_where(SOON, |s| backlight(s) == 1.0);
+}
+
+#[test]
+fn sends_no_backlight_from_a_pc_without_one() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    let snapshot = app.next_snapshot();
+
+    assert!(
+        snapshot["system"].get("backlight_fraction").is_none(),
+        "{snapshot}"
+    );
+}
+
+#[test]
+fn takes_the_firmware_backlight_over_a_platform_or_raw_one() {
+    let rig = Rig::new();
+    for (device, kind, level) in [
+        ("acpi_video0", "platform", "10"),
+        ("intel_backlight", "firmware", "40"),
+        ("nvidia_0", "raw", "90"),
+    ] {
+        rig.write_backlight(device, "type", &format!("{kind}\n"));
+        rig.write_backlight(device, "max_brightness", "100\n");
+        rig.write_backlight(device, "brightness", &format!("{level}\n"));
+    }
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    assert_eq!(backlight(&app.next_snapshot()), 0.4);
+}
+
+#[test]
+fn leaves_out_a_backlight_it_cannot_read_says_so_once_and_keeps_sending() {
+    let rig = Rig::new();
+    rig.write_backlight("nvidia_0", "type", "raw\n");
+    rig.write_backlight("nvidia_0", "max_brightness", "0\n");
+    rig.write_backlight("nvidia_0", "brightness", "0\n");
+    let mut host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    for _ in 0..2 {
+        let snapshot = app.next_snapshot();
+        assert!(
+            snapshot["system"].get("backlight_fraction").is_none(),
+            "{snapshot}"
+        );
+        assert!(snapshot["system"].get("ram").is_some(), "{snapshot}");
+    }
+    let said = host
+        .logged()
+        .iter()
+        .filter(|line| line.contains("/sys/class/backlight/nvidia_0"))
+        .count();
+    assert_eq!(said, 1, "{:?}", host.logged());
+
+    rig.write_backlight("nvidia_0", "max_brightness", "255\n");
+    rig.write_backlight("nvidia_0", "brightness", "51\n");
+    app.snapshot_where(SOON, |s| backlight(s) == 0.2);
+}
+
+#[test]
+fn reads_a_backlight_beyond_its_maximum_as_full() {
+    let rig = Rig::new();
+    rig.write_backlight("nvidia_0", "max_brightness", "100\n");
+    rig.write_backlight("nvidia_0", "brightness", "120\n");
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    assert_eq!(backlight(&app.next_snapshot()), 1.0);
+}
+
 #[test]
 fn reports_gpu_load_vram_and_temperature_from_the_gpu_reader() {
     let rig = Rig::new();

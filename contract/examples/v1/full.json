@@ -46,7 +46,8 @@
       "receive_bytes_per_second": 2000000,
       "transmit_bytes_per_second": 300000
     },
-    "uptime_seconds": 31582
+    "uptime_seconds": 31582,
+    "backlight_fraction": 0.42
   },
   "utc_offset_seconds": 19800,
   "track": {

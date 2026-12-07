@@ -38,6 +38,9 @@ pub struct System {
     pub network: Option<Network>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uptime_seconds: Option<u64>,
+    /// The display backlight's brightness over its maximum, from 0 to 1; absent without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backlight_fraction: Option<f64>,
 }
 
 /// One filesystem on a block device: its space, and the device's I/O since the last sample.
@@ -170,7 +173,49 @@ impl Meter {
             disks: rates.disks,
             network: rates.network,
             uptime_seconds: uptime.map(|s| s as u64),
+            backlight_fraction: self.backlight(),
         }
+    }
+
+    /// The display backlight under `/sys/class/backlight`, as a fraction: its `brightness` over
+    /// its `max_brightness`. With several devices, the kernel's ABI advises firmware over
+    /// platform over raw; among equals the first by name. A PC without one has none; a device
+    /// whose files cannot be read, or whose maximum is 0, gives none and is logged.
+    fn backlight(&mut self) -> Option<f64> {
+        let class = self.sys_dir.join("class/backlight");
+        let mut devices: Vec<(usize, PathBuf)> = std::fs::read_dir(&class)
+            .ok()?
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let kind = std::fs::read_to_string(path.join("type")).unwrap_or_default();
+                let rank = BACKLIGHT_TYPES
+                    .iter()
+                    .position(|t| *t == kind.trim())
+                    .unwrap_or(BACKLIGHT_TYPES.len());
+                Some((rank, path))
+            })
+            .collect();
+        devices.sort();
+        let (_, device) = devices.into_iter().next()?;
+        let read = |name: &str| -> Result<u64, String> {
+            let text = std::fs::read_to_string(device.join(name)).map_err(|e| e.to_string())?;
+            text.trim()
+                .parse()
+                .map_err(|_| format!("{name} is not a whole number: {:?}", text.trim()))
+        };
+        let fraction = read("max_brightness").and_then(|max| {
+            if max == 0 {
+                return Err("max_brightness is 0".to_string());
+            }
+            // The kernel keeps brightness within its maximum; a value beyond it reads as full.
+            Ok((read("brightness")? as f64 / max as f64).min(1.0))
+        });
+        let shown = format!(
+            "/sys/class/backlight/{}",
+            device.file_name()?.to_string_lossy()
+        );
+        self.note_file(&shown, fraction.as_ref().map(|_| ()).map_err(Clone::clone));
+        fraction.ok()
     }
 
     /// Reads the byte counters and turns them into rates against the baseline. A sample on
@@ -417,6 +462,9 @@ impl Meter {
         }
     }
 }
+
+/// Backlight types, preferred first, as the kernel's sysfs-class-backlight ABI advises.
+const BACKLIGHT_TYPES: [&str; 3] = ["firmware", "platform", "raw"];
 
 /// hwmon drivers that report the CPU's own temperature: Intel's, then AMD's two.
 const CPU_CHIPS: [&str; 3] = ["coretemp", "k10temp", "zenpower"];

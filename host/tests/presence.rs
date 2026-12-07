@@ -439,6 +439,31 @@ fn in_standby_sends_a_bar_feed_that_changed_and_not_one_that_did_not() {
 }
 
 #[test]
+fn in_standby_sends_a_backlight_that_changed_and_not_one_that_did_not() {
+    let rig = Rig::new();
+    rig.write_backlight("nvidia_0", "max_brightness", "100\n");
+    rig.write_backlight("nvidia_0", "brightness", "80\n");
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let host = rig.start_on_wayland();
+    let mut app = host.app();
+    assert_eq!(
+        go_idle(&compositor, &mut app)["system"]["backlight_fraction"],
+        0.8
+    );
+    // Standby measures every 5 s: an unchanged backlight is no news.
+    app.assert_silent(Duration::from_secs(6));
+    // The PC dims as it idles (an idle daemon running brightnessctl, say): the tablet follows.
+    rig.write_backlight("nvidia_0", "brightness", "10\n");
+    let line = app
+        .next_line(Duration::from_secs(7))
+        .expect("no Snapshot for the backlight changing in Standby");
+    let snapshot = check_snapshot(&line);
+    assert_eq!(snapshot["system"]["backlight_fraction"], 0.1);
+    assert_eq!(presence(&snapshot), "idle");
+}
+
+#[test]
 fn counts_the_pc_active_when_the_compositor_goes_and_asks_again_when_it_is_back() {
     let rig = Rig::new();
     rig.tablet_present();

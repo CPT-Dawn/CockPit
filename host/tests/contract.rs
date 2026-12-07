@@ -137,6 +137,7 @@ fn the_full_example_carries_every_reading_the_schema_defines() {
         "system.network.receive_bytes_per_second",
         "system.network.transmit_bytes_per_second",
         "system.uptime_seconds",
+        "system.backlight_fraction",
     ] {
         assert!(
             paths.contains(&reading.to_string()),
@@ -160,6 +161,41 @@ fn the_schema_takes_thresholds_only_as_numbers() {
     assert!(schema().is_valid(&doc(serde_json::json!({ "cpu_warn_celsius": 85.5 }))));
     assert!(!schema().is_valid(&doc(serde_json::json!({ "cpu_warn_celsius": "85" }))));
     assert!(!schema().is_valid(&doc(serde_json::json!([90, 95]))));
+}
+
+#[test]
+fn the_schema_takes_the_backlight_only_as_a_fraction_from_0_to_1() {
+    let doc = |backlight: Value| {
+        serde_json::json!({
+            "version": 1,
+            "generated_at": "2026-12-06T18:00:01.250Z",
+            "system": { "backlight_fraction": backlight },
+        })
+    };
+    for fraction in [0.0, 0.01, 0.5, 1.0] {
+        assert!(schema().is_valid(&doc(fraction.into())), "{fraction}");
+    }
+    for wrong in [
+        serde_json::json!(-0.01),
+        serde_json::json!(1.01),
+        serde_json::json!(50),
+        serde_json::json!("0.5"),
+    ] {
+        assert!(!schema().is_valid(&doc(wrong.clone())), "{wrong}");
+    }
+}
+
+#[test]
+fn a_v1_example_leaves_the_backlight_out_so_the_app_keeps_its_own() {
+    let without: Vec<String> = examples("v1")
+        .into_iter()
+        .filter(|(_, doc)| doc["system"].get("backlight_fraction").is_none())
+        .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        without.contains(&"readings-missing.json".to_string()),
+        "expected readings-missing.json without a backlight, found {without:?}"
+    );
 }
 
 #[test]
