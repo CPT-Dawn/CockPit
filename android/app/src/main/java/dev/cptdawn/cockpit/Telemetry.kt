@@ -71,6 +71,9 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     /** The last few gaps between Snapshots on the Host's clock, in seconds, newest last. */
     private val gaps = ArrayDeque<Float>()
 
+    /** Whether the newest Snapshot heard came while the PC was in use, when the Host sends at its cadence. */
+    private var heardActive = false
+
     /**
      * The gap between Snapshots, measured from their own times: the middle one of the last few, so
      * one late or missed Snapshot does not stretch the glides. Every instrument eases from its old
@@ -92,15 +95,20 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     fun heard(readings: Screen.Readings, nanos: Long = System.nanoTime()) {
         val at = readings.generatedAt
         if (at == heardAt) return
+        val active = readings.presence == Presence.ACTIVE
         heardAt?.let { before ->
             val gap = Duration.between(before, at).toMillis() / 1000f
             // A clock stepped back gives no gap; one late Snapshot gives a long one, which the median passes over.
-            if (gap > 0f) {
+            // Only a gap between two Snapshots in use is a beat: Standby sends on news alone, and a gap
+            // longer than the Host's slowest cadence is a quiet stretch (a sleep, a lost link), so the
+            // first Snapshot after one glides over the cadence before it.
+            if (gap > 0f && gap <= MAX_CADENCE && active && heardActive) {
                 gaps.addLast(gap.coerceAtLeast(MIN_CADENCE))
                 if (gaps.size > CADENCE_SAMPLES) gaps.removeFirst()
             }
         }
         heardAt = at
+        heardActive = active
         val over = cadence
         heardNanos = nanos
         generation++
@@ -191,11 +199,11 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
 
         /** The gap assumed before two Snapshots have shown one: the Host's default cadence (its `cadence_ms`, 2000). */
         const val DEFAULT_CADENCE = 2f
-        /**
-         * The shortest gap taken, so a glide always has some time. There is no longest: a gap a
-         * Host keeps is its cadence, however long, and the median shrugs off one that is not.
-         */
+        /** The shortest gap taken, so a glide always has some time. */
         const val MIN_CADENCE = 0.05f
+
+        /** The longest gap that can be a beat: the Host's slowest cadence (its `cadence_ms` at most 60000). */
+        const val MAX_CADENCE = 60f
 
         /** How many gaps the cadence is the middle of. */
         const val CADENCE_SAMPLES = 5
