@@ -119,8 +119,8 @@ class ViewTest {
     }
 
     @Test
-    fun theFollowedBrightnessRisesWithEveryStepOfThePcsAndStaysWithinTwentyAndAHundredPercent() {
-        // Linear, unrounded: however small the PC's step, the tablet's moves with it.
+    fun theFollowedBrightnessRisesWithEachTenthOfAPercentOfThePcsAndStaysWithinTwentyAndAHundredPercent() {
+        // Linear and unrounded, so no whole-percent step swallows a small change of the PC's.
         assertEquals(0.4992f, View.FULL.brightness(own = 102, pc = 0.374), 0.00001f)
         var last = 0f
         for (permille in 0..1000) {
