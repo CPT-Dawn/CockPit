@@ -376,36 +376,7 @@ impl Host {
                 });
                 self.news = true;
             }
-            Event::Feed { started, result } => {
-                self.feed.running = false;
-                // Counted from when the run really started, however late its thread got to it.
-                let next = started + feed::INTERVAL;
-                self.feed.next = Some(next);
-                // In Standby the Host sleeps until the next run is due.
-                if let Some(live) = self.live.as_mut() {
-                    live.next = live.next.min(next);
-                }
-                let (last, stale) = (
-                    self.feed.last.as_deref().map(RawValue::get),
-                    self.feed.stale,
-                );
-                let changed = match result {
-                    Ok(feed) => {
-                        let changed = stale || last != Some(feed.get());
-                        self.feed.last = Some(feed);
-                        self.feed.stale = false;
-                        changed
-                    }
-                    Err(e) => {
-                        eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
-                        self.feed.stale = last.is_some();
-                        self.feed.stale != stale
-                    }
-                };
-                if changed {
-                    self.tell();
-                }
-            }
+            Event::Feed { started, result } => self.feed_ended(started, result),
             Event::Track(track) => {
                 if track != self.track {
                     self.track = track;
@@ -450,6 +421,38 @@ impl Host {
                 // Its link went with the USB link; one the Host still holds is closed too.
                 self.app = None;
             }
+        }
+    }
+
+    /// Takes in the end of a bar feed run that started at `started`, or could not start then.
+    fn feed_ended(&mut self, started: Instant, result: Result<Box<RawValue>, String>) {
+        self.feed.running = false;
+        // Counted from when the run really started, however late its thread got to it.
+        let next = started + feed::INTERVAL;
+        self.feed.next = Some(next);
+        // In Standby the Host sleeps until the next run is due.
+        if let Some(live) = self.live.as_mut() {
+            live.next = live.next.min(next);
+        }
+        let (last, stale) = (
+            self.feed.last.as_deref().map(RawValue::get),
+            self.feed.stale,
+        );
+        let changed = match result {
+            Ok(feed) => {
+                let changed = stale || last != Some(feed.get());
+                self.feed.last = Some(feed);
+                self.feed.stale = false;
+                changed
+            }
+            Err(e) => {
+                eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
+                self.feed.stale = last.is_some();
+                self.feed.stale != stale
+            }
+        };
+        if changed {
+            self.tell();
         }
     }
 
@@ -538,6 +541,25 @@ impl Host {
         }
     }
 
+    /// Starts a bar feed run on a thread of its own, unless one runs or the last started less
+    /// than the feed's cadence ago.
+    fn start_feed(&mut self, now: Instant) {
+        if self.feed.running || self.feed.next.is_some_and(|next| now < next) {
+            return;
+        }
+        self.feed.running = true;
+        let (events, timeout) = (self.events.clone(), self.feed_timeout);
+        let run = thread::Builder::new().spawn(move || {
+            let (started, result) = feed::run(timeout);
+            let _ = events.send(Event::Feed { started, result });
+        });
+        if let Err(e) = run {
+            // A failed run, so the last feed turns stale and the next try comes no sooner
+            // than the feed's cadence.
+            self.feed_ended(now, Err(format!("cannot start factory bar: {e}")));
+        }
+    }
+
     /// The tick's work: dials the app while there is no link, then measures and sends: at the
     /// cadence while the PC is in use, only on news in Standby. Nothing here waits on adb or the
     /// app: a dial runs on a thread of its own and ends in `Event::Dialled`.
@@ -569,20 +591,10 @@ impl Host {
                 }
             }
         }
-        if !self.feed.running && self.feed.next.is_none_or(|next| now >= next) {
-            self.feed.running = true;
-            let (events, timeout) = (self.events.clone(), self.feed_timeout);
-            let run = thread::Builder::new().spawn(move || {
-                let (started, result) = feed::run(timeout);
-                let _ = events.send(Event::Feed { started, result });
-            });
-            if let Err(e) = run {
-                // Counted as a run, so the next try comes no sooner than the feed's cadence.
-                eprintln!("cockpit-host: cannot start factory bar: {e}");
-                self.feed.running = false;
-                self.feed.next = Some(now + feed::INTERVAL);
-            }
-        }
+        self.start_feed(now);
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
         let fresh = self.app.as_ref().is_some_and(|app| app.fresh);
         match live.meter.as_mut() {
             None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
