@@ -190,25 +190,35 @@ impl Player {
 }
 
 /// How far the forwarding of signals to the watcher has got through what the bus connection
-/// received. An answer waits until it has passed the answer's last reply, so the watcher takes
-/// every signal the player sent before that reply ahead of the answer, as the bus ordered them.
+/// received, and whether it has ended. An answer waits until it has passed the answer's last
+/// reply, so the watcher takes every signal the player sent before that reply ahead of the
+/// answer, as the bus ordered them. The reply is itself among what is forwarded, so the wait ends
+/// as soon as the forwarding reaches it, however long that takes; it never gives up early, since
+/// an answer let through ahead of a signal could pair one track with another's position.
 #[derive(Clone, Default)]
-struct Fence(Arc<(Mutex<Sequence>, Condvar)>);
+struct Fence(Arc<(Mutex<(Sequence, bool)>, Condvar)>);
 
 impl Fence {
     fn passed(&self, at: Sequence) {
-        let (forwarded, moved) = &*self.0;
-        let mut forwarded = forwarded.lock().unwrap_or_else(|e| e.into_inner());
-        *forwarded = (*forwarded).max(at);
+        self.update(|(forwarded, _)| *forwarded = (*forwarded).max(at));
+    }
+
+    /// The forwarding has ended: no signal will come, so no answer waits on one.
+    fn close(&self) {
+        self.update(|(_, closed)| *closed = true);
+    }
+
+    fn update(&self, change: impl FnOnce(&mut (Sequence, bool))) {
+        let (state, moved) = &*self.0;
+        change(&mut state.lock().unwrap_or_else(|e| e.into_inner()));
         moved.notify_all();
     }
 
-    /// Waits until the forwarding has passed `at`, for at most as long as a player may take to
-    /// answer: a stalled forwarding holds back no answer for good.
+    /// Waits until the forwarding has passed `at`, or has ended.
     fn wait_past(&self, at: Sequence) {
-        let (forwarded, moved) = &*self.0;
-        let forwarded = forwarded.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = moved.wait_timeout_while(forwarded, ANSWER, |forwarded| *forwarded < at);
+        let (state, moved) = &*self.0;
+        let state = state.lock().unwrap_or_else(|e| e.into_inner());
+        drop(moved.wait_while(state, |(forwarded, closed)| *forwarded < at && !*closed));
     }
 }
 
@@ -291,12 +301,13 @@ fn follow(
         for message in signals {
             let at = message.as_ref().ok().map(Message::recv_position);
             if forward.send(Heard::Signal(message)).is_err() {
-                return;
+                break;
             }
             if let Some(at) = at {
                 fence.passed(at);
             }
         }
+        fence.close();
     });
     // Players by their unique bus name, which their signals come from.
     let mut players: BTreeMap<String, Player> = BTreeMap::new();
