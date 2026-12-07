@@ -64,31 +64,20 @@ class StrokesTest {
     }
 
     @Test
-    fun theLineKeepsWhereTheHeadStoodWhenTheNextSnapshotCameEarly() {
+    fun aPeakTheHeadNeverReachedStaysInTheLineWhenTheNextSnapshotCameEarly() {
         val start = Instant.parse("2026-12-06T18:00:00Z")
-        fun ms(seconds: Double) = start.toEpochMilli() + (seconds * 1000).toLong()
         val samples = History()
         samples.add(start, 2.0)
         samples.add(start.plusSeconds(2), 4.0)
         samples.add(start.plusSeconds(4), 8.0)
-        val path = LinePath()
-        path.follow(samples, headMillis = Double.NaN, headValue = Float.NaN)
-        // Fresh, it draws every sample but the newest, which the head is bringing in.
-        assertEquals(listOf(ms(0.0) to 2f, ms(2.0) to 4f), path.points())
-
-        // The next Snapshot comes early, while the head stood at 3.5 s and 6, short of the 8 at 4 s.
-        samples.add(start.plusSeconds(5), 9.0)
-        path.follow(samples, headMillis = ms(3.5).toDouble(), headValue = 6f)
-        assertEquals(listOf(ms(0.0) to 2f, ms(2.0) to 4f, ms(3.5) to 6f), path.points())
-
-        // Steady again: the head rested on its sample, and two Snapshots came in one frame.
-        samples.add(start.plusSeconds(6), 1.0)
-        samples.add(start.plusSeconds(7), 3.0)
-        path.follow(samples, headMillis = ms(5.0).toDouble(), headValue = 9f)
-        assertEquals(listOf(ms(0.0) to 2f, ms(2.0) to 4f, ms(3.5) to 6f, ms(5.0) to 9f, ms(6.0) to 1f), path.points())
+        // The next Snapshot came at 5 s, while the head had only eased part-way to the 8 at 4 s.
+        samples.add(start.plusSeconds(5), 1.0)
+        val trace = Trace(w = 200f, h = 100f, windowSeconds = 600f, stroke = 1f)
+        trace.update(samples, generation = 1, floor = 0f, top = 10f, color = Color.White, fill = null)
+        // The line ends on the sampled 8, at 4 s, and the head walks on from there to the newest.
+        assertEquals(start.plusSeconds(4).toEpochMilli(), trace.anchor)
+        assertEquals(20f, trace.lastY, 1e-3f)
     }
-
-    private fun LinePath.points() = (0 until drawn.size).map { drawn.millisAt(it) to drawn.valueAt(it) }
 
     @Test
     fun theHeadWalksFromTheLastPointToTheNewestSampleOverTheGap() {

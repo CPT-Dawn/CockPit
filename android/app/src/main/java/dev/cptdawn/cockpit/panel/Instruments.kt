@@ -38,10 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.Readout
-import dev.cptdawn.cockpit.HISTORY_WINDOW
 import dev.cptdawn.cockpit.History
-import java.time.Duration
-import java.time.Instant
 import dev.cptdawn.cockpit.Ram
 import dev.cptdawn.cockpit.Thresholds
 import dev.cptdawn.cockpit.Tone
@@ -515,10 +512,6 @@ fun Graph(
                 // along (and stretches it while the scale eases), so the lines cost nothing a frame however
                 // long the history grows. Only the heads and their dots are drawn each frame.
                 val traces = ArrayList<Trace>()
-                val paths = ArrayList<LinePath>()
-                // Where each head stood on the last frame: the Host's time and value, NaN before any.
-                val headMs = ArrayList<Double>()
-                val headValue = ArrayList<Float>()
                 val hazes = ArrayList<Trace>()
                 val fills = HashMap<Color, android.graphics.Shader>()
                 val pad = 4.dp.toPx()
@@ -540,20 +533,14 @@ fun Graph(
                         builtTop = top
                         val histories = currentHaze?.histories().orEmpty()
                         while (hazes.size < histories.size) hazes.add(Trace(w, h, windowSeconds, 1.dp.toPx(), pitch = 6f))
-                        while (traces.size < current.size) {
-                            traces.add(Trace(w, h, windowSeconds, 1.6.dp.toPx()))
-                            paths.add(LinePath(Duration.ofMillis((windowSeconds * 1000).toLong() + 60_000)))
-                            headMs.add(Double.NaN)
-                            headValue.add(Float.NaN)
-                        }
+                        while (traces.size < current.size) traces.add(Trace(w, h, windowSeconds, 1.6.dp.toPx()))
                         for ((i, history) in histories.withIndex()) if (history.size > 0) hazes[i].update(history, generation, bottom, top, currentHaze!!.color, null)
                         for ((i, s) in current.withIndex()) {
                             if (s.history.size == 0) continue
                             val shade = if (fill) fills.getOrPut(s.color) { android.graphics.LinearGradient(0f, 0f, 0f, h, s.color.copy(alpha = 0.24f).argb(), 0, android.graphics.Shader.TileMode.CLAMP) } else null
-                            // The line keeps what its head drew; the head brings the newest sample in.
-                            val path = paths[i]
-                            path.follow(s.history, headMs[i], headValue[i])
-                            if (path.drawn.size > 0) traces[i].update(path.drawn, generation, bottom, top, s.color, shade, kept = path.drawn.size) else traces[i].update(s.history, generation, bottom, top, s.color, shade)
+                            // The line draws every sample as it was sampled, a peak the head never reached too;
+                            // the head brings the newest sample in.
+                            traces[i].update(s.history, generation, bottom, top, s.color, shade)
                         }
                         anchor = current.indices.filter { current[it].history.size > 0 }.maxOfOrNull { traces[it].anchor } ?: 0L
                         plate.eraseColor(0)
@@ -585,11 +572,8 @@ fun Graph(
                             // The head walks from the picture's last sample to the newest over the gap, so
                             // it settles exactly where the next picture draws that sample: nothing jumps.
                             val newest = s.history.millisAt(s.history.size - 1)
-                            val from = if (paths[i].drawn.size > 0) trace.anchor else newest
-                            val walked = headMillis(from, newest, now, motion.telemetry.cadence)
+                            val walked = headMillis(trace.anchor, newest, now, motion.telemetry.cadence)
                             val headX = (w - (now - walked) * pxPerMs).toFloat()
-                            headMs[i] = walked
-                            headValue[i] = if (s.history.valueAt(s.history.size - 1).isNaN()) Float.NaN else s.head.value
                             // The line runs on from the picture's last point to the head, unless either is a gap.
                             if (!trace.lastY.isNaN() && !s.history.valueAt(s.history.size - 1).isNaN()) {
                                 val lastY = h - (h - trace.lastY) * stretch
@@ -612,43 +596,6 @@ fun Graph(
             },
         )
     }
-}
-
-/**
- * The points a graph's line has passed through, which its next picture draws: each sample but the
- * newest, except where a Snapshot came before the head reached its sample: there, the point where
- * the head stood. So a new picture never redraws what the head already drew.
- */
-internal class LinePath(window: Duration = HISTORY_WINDOW) {
-    val drawn = History(window)
-
-    /** The newest sample when the path last followed, which the head was bringing in. */
-    private var through = Long.MIN_VALUE
-
-    /**
-     * Takes in a new Snapshot's [samples]; [headMillis] and [headValue] are where the head stood on
-     * the last frame (the Host's time, the value), NaN when it stood nowhere or in a gap.
-     */
-    fun follow(samples: History, headMillis: Double, headValue: Float) {
-        if (samples.size == 0) return
-        val newest = samples.millisAt(samples.size - 1)
-        if (newest == through) return
-        if (through == Long.MIN_VALUE || through > newest || headMillis.isNaN()) {
-            // Fresh, or the Host's clock went back: every sample but the newest.
-            drawn.clear()
-            for (i in 0 until samples.size - 1) drawn.add(Instant.ofEpochMilli(samples.millisAt(i)), samples.valueAt(i).orNull())
-        } else {
-            drawn.add(Instant.ofEpochMilli(headMillis.toLong()), headValue.orNull())
-            // Samples that came and went between two frames, as they are.
-            for (i in 0 until samples.size - 1) {
-                val t = samples.millisAt(i)
-                if (t > through) drawn.add(Instant.ofEpochMilli(t), samples.valueAt(i).orNull())
-            }
-        }
-        through = newest
-    }
-
-    private fun Float.orNull(): Double? = if (isNaN()) null else toDouble()
 }
 
 /**
