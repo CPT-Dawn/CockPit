@@ -38,6 +38,10 @@ const STANDBY_REST: Duration = Duration::from_secs(3600);
 /// How often the Host measures in Standby, so an alert that arises or clears reaches the app.
 const STANDBY_WATCH: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// The most apps the Host keeps: each has a writer thread of its own, so a flood of connections
+/// cannot use up the threads the Host needs. A new app closes the oldest; the tablet's app,
+/// whose link drops and comes back, is always the newest.
+const MAX_APPS: usize = 8;
 
 #[derive(Serialize)]
 struct Snapshot<'a> {
@@ -251,15 +255,16 @@ struct Slot {
 }
 
 impl App {
-    /// Keeps `stream` as an app, with its writer started; None when the stream cannot be shared.
-    fn start(stream: TcpStream) -> Option<App> {
+    /// Keeps `stream` as an app, with its writer started; an error when the stream cannot be
+    /// shared or the writer's thread cannot start (the stream is then dropped, closing it).
+    fn start(stream: TcpStream) -> std::io::Result<App> {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-        let writer = stream.try_clone().ok()?;
+        let writer = stream.try_clone()?;
         let outbox = Arc::new(Outbox::default());
         let shared = outbox.clone();
-        thread::spawn(move || write_lines(writer, &shared));
-        Some(App {
+        thread::Builder::new().spawn(move || write_lines(writer, &shared))?;
+        Ok(App {
             stream,
             outbox,
             fresh: true,
@@ -328,9 +333,18 @@ impl Host {
     fn handle(&mut self, event: Event) {
         match event {
             Event::Client(stream) => {
-                if let Some(app) = App::start(stream) {
-                    self.apps.push(app);
-                    self.wake();
+                if self.apps.len() >= MAX_APPS {
+                    eprintln!("cockpit-host: {MAX_APPS} apps connected; closing the oldest");
+                    self.apps.remove(0);
+                }
+                match App::start(stream) {
+                    Ok(app) => {
+                        self.apps.push(app);
+                        self.wake();
+                    }
+                    Err(e) => {
+                        eprintln!("cockpit-host: cannot serve a new app: {e}; closing its link")
+                    }
                 }
             }
             Event::Tablet(true) => {
@@ -491,10 +505,16 @@ impl Host {
         if !self.feed.running && self.feed.next.is_none_or(|next| now >= next) {
             self.feed.running = true;
             let (events, timeout) = (self.events.clone(), self.feed_timeout);
-            thread::spawn(move || {
+            let run = thread::Builder::new().spawn(move || {
                 let (started, result) = feed::run(timeout);
                 let _ = events.send(Event::Feed { started, result });
             });
+            if let Err(e) = run {
+                // Counted as a run, so the next try comes no sooner than the feed's cadence.
+                eprintln!("cockpit-host: cannot start factory bar: {e}");
+                self.feed.running = false;
+                self.feed.next = Some(now + feed::INTERVAL);
+            }
         }
         let fresh = self.apps.iter().any(|app| app.fresh);
         match live.meter.as_mut() {

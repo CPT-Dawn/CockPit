@@ -250,7 +250,8 @@ impl Watcher {
         self.questions.insert(owner.clone(), false);
         let asked_at = self.clock;
         let (bus, inbox) = (self.bus.clone(), self.inbox.clone());
-        thread::spawn(move || {
+        let asked = owner.clone();
+        let question = thread::Builder::new().spawn(move || {
             let proxy: Option<Proxy> = zbus::blocking::proxy::Builder::new(&bus)
                 .destination(owner.clone())
                 .and_then(|b| b.path(PLAYER_PATH))
@@ -272,6 +273,11 @@ impl Watcher {
                 metadata,
             });
         });
+        if let Err(e) = question {
+            // No answer will come: the player's next signal asks again.
+            eprintln!("cockpit-host: cannot ask {asked} for its track: {e}");
+            self.questions.remove(&asked);
+        }
     }
 }
 

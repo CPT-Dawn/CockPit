@@ -770,3 +770,19 @@ fn measures_nothing_when_the_tablet_leaves_while_the_tunnel_opens() {
         "the Host measured while the tablet was gone: {logged:?}"
     );
 }
+
+#[test]
+fn keeps_at_most_eight_apps_and_closes_the_oldest_for_a_new_one() {
+    let rig = Rig::new();
+    let host = rig.start();
+    rig.tablet_present();
+    let mut oldest = host.connect();
+    oldest.next_snapshot();
+    // Each app costs the Host a writer thread of its own, so it keeps only so many.
+    let mut newer: Vec<Client> = (0..8).map(|_| host.connect()).collect();
+
+    oldest.assert_ends(Duration::from_secs(5));
+    for app in &mut newer {
+        app.next_snapshot();
+    }
+}
