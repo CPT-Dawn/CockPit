@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -622,7 +624,9 @@ private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, teleme
             column?.pages?.get(page)?.forEachIndexed { k, block ->
                 if (k > 0) Spacer(Modifier.height(SECTION_GAP))
                 SectionHeader(block, stale, zone)
-                block.rows.forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r)) }
+                // Changes only when a reset time changes its form, not each second.
+                val resets by remember(block.section, now) { derivedStateOf { resetRoom(block.section, now.value) } }
+                block.rows.forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r), resets) }
             }
             if (column != null && column.pages.size > 1) {
                 Spacer(Modifier.weight(1f))
@@ -764,7 +768,7 @@ private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId) {
 }
 
 @Composable
-private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?) {
+private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, resets: String?) {
     Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
         when (row) {
             is FeedRow.Meter -> {
@@ -773,7 +777,9 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?) {
                 // Eases to each Snapshot's value; between them it costs no frame.
                 if (bar != null) MeterBar(bar, { color }, Modifier.weight(1f).height(4.dp), sheen = false) else Spacer(Modifier.weight(1f))
                 Txt(withGlyphs(countingText(row.text)), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 8.dp), shrink = true)
-                row.until?.let { Countdown(it, now) }
+                // Every meter of a section keeps the room of its widest reset time, so their values line up.
+                val until = row.until
+                if (until != null) Countdown(until, now, resets) else if (resets != null) ResetRoom(resets)
             }
             is FeedRow.Text -> {
                 Txt(withGlyphs(row.label), Type.feed, shrink = true)
@@ -817,11 +823,30 @@ internal fun countingText(text: String): String {
     return shown
 }
 
-/** A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each second. */
+/** A reset time's form, every digit a 0: "0h 00m 00s" for any time between one hour and a day. */
+private fun resetForm(until: Instant, now: Instant): String = countdown(until, now).replace(Regex("[0-9]"), "0")
+
+/** The room the widest reset time among [section]'s meters takes, in the form it reads now; null when none has one. */
+private fun resetRoom(section: Section, now: Instant): String? =
+    // The face is monospaced: the longest form is the widest.
+    section.rows.mapNotNull { (it as? FeedRow.Meter)?.until?.let { until -> resetForm(until, now) } }.maxByOrNull { it.length }
+
+/**
+ * A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each
+ * second. It takes the room of [room], its section's widest form, so the row moves only when that changes.
+ */
 @Composable
-private fun Countdown(until: Instant, now: State<Instant>) {
+private fun Countdown(until: Instant, now: State<Instant>, room: String?) {
     val text = countdown(until, now.value)
-    // Room for the widest text of its form ("0h 00m 00s"), so the row moves only when the form changes.
-    LiveText(text, Type.small, template = text.replace(Regex("[0-9]"), "0"), modifier = Modifier.padding(start = 6.dp), end = true)
+    val own = resetForm(until, now.value)
+    LiveText(text, Type.small, template = if (room != null && room.length > own.length) room else own, modifier = Modifier.padding(start = 6.dp), end = true)
+}
+
+/** The room a reset time would take, held by a meter without one. */
+@Composable
+private fun ResetRoom(template: String) {
+    val measurer = rememberTextMeasurer()
+    val width = remember(template) { measurer.measure(template, Type.small, maxLines = 1, softWrap = false).size.width }
+    Spacer(Modifier.padding(start = 6.dp).width(with(LocalDensity.current) { width.toDp() }))
 }
 

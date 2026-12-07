@@ -50,6 +50,9 @@ class LayoutAudit {
     /** Every text on screen now. */
     fun texts(): List<String> = shown.map { it.text }
 
+    /** Where [text] sits on screen, once laid out: the first shown with that text. */
+    fun bounds(text: String): Rect? = shown.firstOrNull { it.text == text }?.bounds
+
     fun problems(): List<String> =
         shown.mapNotNull { p ->
             val bounds = p.bounds ?: return@mapNotNull "'${p.text}' was never laid out"

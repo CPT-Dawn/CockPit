@@ -34,7 +34,10 @@ class FullViewTest {
         Screen.LinkLost.after(LinkEvent.Line(File(contract, "examples/$path").readText())) as Screen.Readings
 
     /** Lays [readings] out in the full view and returns every text it shows, after checking each fits. */
-    private fun shown(readings: Screen.Readings): List<String> {
+    private fun shown(readings: Screen.Readings): List<String> = laidOut(readings).texts()
+
+    /** Lays [readings] out in the full view and returns its audit, after checking each text fits. */
+    private fun laidOut(readings: Screen.Readings): LayoutAudit {
         val audit = LayoutAudit()
         val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
         // The panel's frame loop never ends, so the test clock moves only when told.
@@ -45,7 +48,7 @@ class FullViewTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         assertEquals(emptyList<String>(), audit.problems())
-        return audit.texts()
+        return audit
     }
 
     /** Lays [readings] out at each of [turns] page turns on the Host's clock, checking each fits, and returns what each shows. */
@@ -222,5 +225,26 @@ class FullViewTest {
         val turns = shownOverTurns(readings("v1/full.json").copy(alerts = alerts), 9)
         assertEquals(emptyList<String>(), alerts.map { it.text }.filterNot { text -> turns.any { text in it } })
         assertTrue(turns.flatten().none { it.startsWith("+") && it.endsWith(" more") })
+    }
+
+    @Test
+    fun aSectionsPercentagesLineUpWhetherOrNotAResetTimeFollows() {
+        val base = readings("v1/full.json")
+        val at = base.time
+        fun meter(label: String, text: String, resets: Long?) = Row.Meter(label, 0.2, text, Tone.OK, resets?.let { at.plusSeconds(it) })
+        val feed = BarFeed(
+            stale = false,
+            chips = emptyList(),
+            sections = listOf(
+                // AGY's 5h window gives no reset time; its weekly one does.
+                Section("agy", listOf(meter("5h", "7%", null), meter("weekly", "41%", 3 * 86_400L + 2 * 3_600))),
+                // Reset times of different forms: hours, then days.
+                Section("Claude", listOf(meter("5h", "4%", 2 * 3_600L + 14 * 60), meter("weekly", "36%", 86_400L + 16 * 3_600))),
+            ),
+        )
+        val audit = laidOut(base.copy(feed = feed))
+        fun right(text: String) = audit.bounds(text)?.right ?: error("'$text' is not shown")
+        assertEquals("AGY's % column", right("41%"), right("7%"), 0.5f)
+        assertEquals("Claude's % column", right("36%"), right("4%"), 0.5f)
     }
 }
