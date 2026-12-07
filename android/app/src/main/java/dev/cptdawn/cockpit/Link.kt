@@ -78,7 +78,7 @@ class Link(
             }
             try {
                 server.reuseAddress = true
-                server.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), port))
+                server.bind(InetSocketAddress(LOOPBACK, port))
                 attempt = 0
                 while (running) take(server.accept())
             } catch (_: IOException) {
@@ -138,5 +138,11 @@ class Link(
 
     private companion object {
         const val JOIN_TIMEOUT_MS = 2_000L
+
+        /**
+         * IPv4 loopback, as the contract names it: adbd opens its `tcp:` streams there. Not
+         * getLoopbackAddress(), which is ::1 on Android.
+         */
+        val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
     }
 }

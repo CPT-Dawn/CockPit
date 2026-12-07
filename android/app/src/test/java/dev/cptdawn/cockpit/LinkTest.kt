@@ -25,7 +25,8 @@ class LinkTest {
 
     private val events = LinkedBlockingQueue<LinkEvent>()
     private var screen: Screen = Screen.LinkLost
-    private val loopback = InetAddress.getLoopbackAddress()
+    /** The contract's address for the app: IPv4 loopback, where adbd's streams arrive. */
+    private val loopback = InetAddress.getByName("127.0.0.1")
     private val port = ServerSocket(0, 1, loopback).use { it.localPort }
     private var link: Link? = null
 
@@ -131,6 +132,19 @@ class LinkTest {
 
         assertThrows(IOException::class.java) {
             Socket().use { it.connect(InetSocketAddress(outside, port), 1_000) }
+        }
+    }
+
+    @Test
+    fun takesNoDialOnTheIpv6Loopback() {
+        val ipv6 = InetAddress.getByName("::1")
+        val hasIpv6 = runCatching { ServerSocket(0, 1, ipv6).close() }.isSuccess
+        assumeTrue("this machine has no IPv6 loopback", hasIpv6)
+        startLink()
+        dial().use { next() }
+
+        assertThrows(IOException::class.java) {
+            Socket().use { it.connect(InetSocketAddress(ipv6, port), 1_000) }
         }
     }
 
