@@ -20,6 +20,9 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     /** RAM in use, 0 to 1 of the total. */
     val ram = Reading(window)
 
+    /** RAM still available, in bytes. */
+    val ramAvailable = Reading(window)
+
     /** GPU load, 0 to 1. */
     val gpu = Reading(window)
     val gpuTemperature = Reading(window)
@@ -100,6 +103,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         cpu.heard(at, readings.cpuLoadPercent?.div(100), over)
         cpuTemperature.heard(at, readings.cpuTemperatureCelsius, over)
         ram.heard(at, readings.ram?.let { it.usedBytes.toDouble() / it.totalBytes.coerceAtLeast(1) }, over)
+        ramAvailable.heard(at, readings.ram?.availableBytes?.toDouble(), over)
         gpu.heard(at, readings.gpu?.loadPercent?.div(100), over)
         gpuTemperature.heard(at, readings.gpu?.temperatureCelsius, over)
         vram.heard(at, readings.gpu?.let { gpu -> gpu.vramUsedBytes?.let { used -> gpu.vramTotalBytes?.takeIf { it > 0 }?.let { used.toDouble() / it } } }, over)
@@ -121,7 +125,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         diskScale.step(seconds)
     }
 
-    private val fixed = listOf(cpu, cpuTemperature, ram, gpu, gpuTemperature, vram, receive, transmit, read, write)
+    private val fixed = listOf(cpu, cpuTemperature, ram, ramAvailable, gpu, gpuTemperature, vram, receive, transmit, read, write)
 
     private fun heardCores(at: Instant, loads: List<Double>?, over: Float) {
         if (loads == null) {

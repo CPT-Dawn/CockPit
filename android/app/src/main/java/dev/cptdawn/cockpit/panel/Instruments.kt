@@ -32,8 +32,12 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Glide
+import dev.cptdawn.cockpit.Readout
 import dev.cptdawn.cockpit.History
 import dev.cptdawn.cockpit.Ram
 import dev.cptdawn.cockpit.Thresholds
@@ -729,6 +733,63 @@ class Glyphs(private val measurer: TextMeasurer, private val style: TextStyle) {
             at += w
         }
     }
+}
+
+/** A readout as one line of text: its number, then its unit after a space. */
+fun Readout.text(): String = if (unit.isEmpty()) number else "$number $unit"
+
+/**
+ * A number that counts from its old value to its new one as its [glide] eases, its unit set in
+ * [unitStyle]: drawn each frame from glyphs measured once, so nothing is laid out per frame.
+ * [format] writes the glide's value; at rest, or while the reading is unknown, it shows [shown],
+ * the Snapshot's own readout, which is also what a test's audit reads. It takes the room
+ * [template] needs, so the layout never moves, and draws in the live pass only.
+ */
+@Composable
+fun Counter(
+    glide: Glide,
+    shown: Readout,
+    format: (Float) -> Readout,
+    template: Readout,
+    style: TextStyle,
+    unitStyle: TextStyle = Type.unit,
+    modifier: Modifier = Modifier,
+    color: Color = style.color,
+    unitColor: Color = unitStyle.color,
+    align: TextAlign = TextAlign.Start,
+) {
+    val motion = LocalMotion.current
+    val digits = rememberGlyphs(style)
+    val units = rememberGlyphs(unitStyle)
+    val latest by rememberUpdatedState(shown)
+    val write by rememberUpdatedState(format)
+    val tint by rememberUpdatedState(color)
+    val unitTint by rememberUpdatedState(unitColor)
+    fun widthOf(r: Readout) = digits.width(r.number) + if (r.unit.isEmpty()) 0f else units.width(" " + r.unit)
+    val room = widthOf(template)
+    val density = LocalDensity.current
+    Spacer(
+        with(density) { modifier.size(room.toDp(), digits.height.toDp()) }
+            .then(auditedText(shown.text(), overflows = widthOf(shown) > room + 1))
+            .live {
+                onDrawBehind {
+                    // A new Snapshot wakes it; it follows its glide frame by frame only while the glide moves.
+                    motion.beat()
+                    val now = latest
+                    val moving = glide.moving && !now.number.startsWith("--")
+                    if (moving) motion.frame()
+                    val r = if (moving) write(glide.value) else now
+                    val w = widthOf(r)
+                    val x = when (align) {
+                        TextAlign.End, TextAlign.Right -> size.width - w
+                        TextAlign.Center -> (size.width - w) / 2
+                        else -> 0f
+                    }
+                    digits.draw(this, r.number, x, 0f, tint)
+                    if (r.unit.isNotEmpty()) units.draw(this, " " + r.unit, x + digits.width(r.number), digits.of('0').firstBaseline - units.of('0').firstBaseline, unitTint)
+                }
+            },
+    )
 }
 
 @Composable
