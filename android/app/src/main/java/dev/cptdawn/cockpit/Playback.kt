@@ -11,7 +11,8 @@ import kotlin.math.exp
  *
  * A Snapshot that finds the bar a little off (the two clocks drift) eases it back onto the track's
  * position over a second or so, never jumping. One more than [SEEK_MS] off, or a new track, is a
- * seek: the bar moves there quickly. Fed on the UI thread as Snapshots arrive; drawing reads it.
+ * seek: the bar moves there quickly, from where it was even when the new track's position came a
+ * Snapshot after it. Fed on the UI thread as Snapshots arrive; drawing reads it.
  */
 class Playback {
     /** How far the bar is unfolded: 1 while a track has a position, folding to 0 when none has. */
@@ -31,6 +32,7 @@ class Playback {
     /** A live stream: a position but no length. */
     val live: Boolean get() = lengthMs == null
 
+    /** The last track that had a position: the one the bar shows, or showed as it folds. */
     private var track: Track? = null
 
     /** The track's own position at [anchorNanos], and the rate it runs on at while playing. */
@@ -51,12 +53,12 @@ class Playback {
             if (shown) anchorAt(nanos)
             shown = false
             playing = false
-            this.track = track
             unfold.aim(0f, over = FOLD_SECONDS)
             return
         }
         val was = this.track
-        val before = if (shown) shownMs(nanos) else null
+        // A bar not yet folded away moves on from where it is.
+        val before = if (shown || unfold.value > 0f) shownMs(nanos) else null
         val wasLength = lengthMs
         anchorMs = position.toDouble()
         anchorNanos = nanos
@@ -124,8 +126,8 @@ class Playback {
     fun step(seconds: Float) = unfold.step(seconds)
 
     private companion object {
-        /** A correction this large is a seek, as the Host judges one. */
-        const val SEEK_MS = 1_000.0
+        /** A correction this large is a seek: the two clocks drift far less between Snapshots. */
+        const val SEEK_MS = 250.0
 
         /** How long a drift correction takes to fade, and a seek's quick move. */
         const val DRIFT_SECONDS = 1.0

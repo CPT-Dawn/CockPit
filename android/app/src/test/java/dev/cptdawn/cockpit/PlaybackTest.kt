@@ -49,8 +49,8 @@ class PlaybackTest {
     fun aSnapshotThatCorrectsDriftMovesTheFillWithoutAJump() {
         val playback = Playback()
         playback.heard(song(30_000), nanos = 0)
-        // Two seconds on, the player is 400 ms further than the tablet ran it.
-        playback.heard(song(32_400), nanos = 2 * second)
+        // Two seconds on, the player is 150 ms further than the tablet ran it.
+        playback.heard(song(32_150), nanos = 2 * second)
 
         assertEquals("no jump as it arrives", 32_000.0, playback.positionMs(2 * second), 0.5)
         // Each frame moves the fill on by little more than the time that passed, never at once.
@@ -61,7 +61,17 @@ class PlaybackTest {
             assertTrue("frame $frame moved $step ms", step in 0.0..40.0)
             last = playback.positionMs(now)
         }
-        assertEquals("caught up a few seconds on", 37_400.0, playback.positionMs(7 * second), 5.0)
+        assertEquals("caught up a few seconds on", 37_150.0, playback.positionMs(7 * second), 5.0)
+    }
+
+    @Test
+    fun aShortSeekMovesTheFillQuicklyToo() {
+        val playback = Playback()
+        playback.heard(song(30_000), nanos = 0)
+        // Two seconds on, the player is 600 ms further: no drift of two clocks goes that far.
+        playback.heard(song(32_600), nanos = 2 * second)
+
+        assertEquals(33_100.0, playback.positionMs(2 * second + second / 2), 10.0)
     }
 
     @Test
@@ -86,6 +96,21 @@ class PlaybackTest {
 
         assertTrue(playback.positionMs(2 * second + second / 60) > 10_000)
         assertEquals(1_000.0, playback.positionMs(3 * second), 50.0)
+    }
+
+    @Test
+    fun aNewTrackWhosePositionComesAfterItMovesTheFillQuicklyFromWhereItWas() {
+        val playback = Playback()
+        playback.heard(song(200_000), nanos = 0)
+        playback.step(1f)
+        // The Host sends a new track at once, and its position once the player has said it.
+        playback.heard(song(null, title = "Song B"), nanos = 2 * second)
+        playback.heard(song(0, title = "Song B"), nanos = 2 * second + second / 20)
+
+        val start = 2 * second + second / 20
+        assertTrue(playback.positionMs(start + second / 60) > 10_000)
+        assertEquals(1_000.0, playback.positionMs(start + second), 50.0)
+        assertTrue(playback.shown)
     }
 
     @Test

@@ -48,11 +48,13 @@ fun PlaybackBar(playback: Playback, modifier: Modifier = Modifier) {
     val template = if (long) "0:00:00" else "00:00"
     Row(
         modifier.graphicsLayer {
-            // Folding away: it fades and flattens onto its line.
+            // Folding away: it fades and flattens onto its line. Paused, all of it dims and
+            // breathes slowly, whatever it shows.
             motion.beat()
-            if (playback.unfold.moving) motion.frame()
+            if (playback.unfold.moving || !playback.playing) motion.frame()
             val u = playback.unfold.value.coerceIn(0f, 1f)
-            alpha = u
+            val glow = if (playback.playing) 1f else 0.42f + 0.16f * motion.breathe(5.0)
+            alpha = u * glow
             scaleY = 0.2f + 0.8f * u
             transformOrigin = TransformOrigin(0.5f, 0.5f)
         },
@@ -84,20 +86,21 @@ private fun CacheDrawScope.drawBar(playback: Playback, motion: Motion): DrawResu
             drawRoundRect(Palette.outline.copy(alpha = 0.10f), topLeft = Offset(0f, y), size = Size(w, groove), cornerRadius = radius)
             val fraction = playback.fraction(now)
             if (fraction == null) {
-                // A live stream: the whole groove lit softly, a gleam drifting along it every 7 s.
+                // A live stream: the whole groove lit softly, a gleam drifting along it every 7 s
+                // while it plays.
                 drawRoundRect(Palette.cyan.copy(alpha = 0.22f), topLeft = Offset(0f, y), size = Size(w, groove), cornerRadius = radius)
+                if (!playback.playing) return@onDrawBehind
                 val x = -band + motion.cycle(7.0) * (w + band)
                 val gleam = Brush.horizontalGradient(listOf(Color.Transparent, Palette.cyan.copy(alpha = 0.55f), Color.Transparent), startX = x, endX = x + band)
                 clipRect(0f, y, w, y + groove) { drawRect(gleam, topLeft = Offset(x, y), size = Size(band, groove)) }
                 return@onDrawBehind
             }
-            // Paused: dimmer, and breathing slowly.
-            val dim = if (playback.playing) 1f else 0.42f + 0.16f * motion.breathe(5.0)
+            // Paused, the bar's row dims as a whole; its fill turns from mint to grey.
             val tone = if (playback.playing) Palette.mint else Palette.dim
             val x = w * fraction
             if (x >= 0.5f) {
                 drawRoundRect(
-                    Brush.horizontalGradient(listOf(tone.copy(alpha = 0.35f * dim), tone.copy(alpha = 0.95f * dim)), startX = 0f, endX = max(x, 1f)),
+                    Brush.horizontalGradient(listOf(tone.copy(alpha = 0.35f), tone.copy(alpha = 0.95f)), startX = 0f, endX = max(x, 1f)),
                     topLeft = Offset(0f, y),
                     size = Size(max(x, groove), groove),
                     cornerRadius = radius,
@@ -105,9 +108,9 @@ private fun CacheDrawScope.drawBar(playback: Playback, motion: Motion): DrawResu
             }
             // The playhead: a soft glow, breathing gently, round a small bright core.
             val c = Offset(x.coerceIn(head, w - head), size.height / 2)
-            drawCircle(tone.copy(alpha = (0.14f + 0.08f * motion.breathe(3.0)) * dim), glow, c)
-            drawCircle(tone.copy(alpha = 0.22f * dim), glow * 0.55f, c)
-            drawCircle(Palette.text.copy(alpha = 0.92f * dim), head, c)
+            drawCircle(tone.copy(alpha = 0.14f + 0.08f * motion.breathe(3.0)), glow, c)
+            drawCircle(tone.copy(alpha = 0.22f), glow * 0.55f, c)
+            drawCircle(Palette.text.copy(alpha = 0.92f), head, c)
         }
 }
 
