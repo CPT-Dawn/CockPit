@@ -102,6 +102,12 @@ sealed interface Row {
     data class Meter(override val label: String, val value: Double, override val text: String, override val tone: Tone, val until: Instant?) : Row
 
     data class Text(override val label: String, override val text: String, override val tone: Tone) : Row
+
+    /** A quiet line the app sets under a section's rows, such as CI's count of its green repos; the feed never sends one. */
+    data class Quiet(override val text: String) : Row {
+        override val label: String get() = ""
+        override val tone: Tone get() = Tone.MUTED
+    }
 }
 
 /**
