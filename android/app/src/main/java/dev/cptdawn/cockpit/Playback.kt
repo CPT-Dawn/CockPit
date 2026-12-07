@@ -13,9 +13,9 @@ import kotlin.math.exp
  * the move, goes there as fast as a drift of the two clocks is corrected; that drift, read again at
  * every beat, is tens of milliseconds, less than a pixel of the bar, so its correction never
  * shows. A new track's bar moves from where the old one was, even when its position came a
- * Snapshot after it: from the same place along the bar, or from its start after a live stream,
- * whose bar has no fill. A recording of another length is a new track, however alike it looks.
- * Fed on the UI thread as Snapshots arrive; drawing reads it.
+ * Snapshot after it, or after the bar folded away: from the same place along the bar, or from its
+ * start after a live stream, whose bar has no fill. A recording of another length is a new track,
+ * however alike it looks. Fed on the UI thread as Snapshots arrive; drawing reads it.
  */
 class Playback {
     /** How far the bar is unfolded: 1 while a track has a position, folding to 0 when none has. */
@@ -59,8 +59,8 @@ class Playback {
             return
         }
         val was = this.track
-        // A bar not yet folded away moves on from where it is.
-        val before = if (shown || unfold.value > 0f) shownMs(nanos) else null
+        // The bar moves on from where it last was, even once it has folded away.
+        val before = if (was != null) shownMs(nanos) else null
         val wasLength = lengthMs
         anchorMs = position.toDouble()
         anchorNanos = nanos

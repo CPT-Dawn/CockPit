@@ -148,6 +148,19 @@ class PlaybackTest {
     }
 
     @Test
+    fun aLookAlikeWhosePositionComesOnceTheBarHasFoldedAwayStillMovesOnTheFade() {
+        val playback = Playback()
+        playback.heard(song(60_000, playing = false, lengthMs = 120_000), nanos = 0)
+        playback.step(1f)
+        // The one-minute look-alike comes without a position, and the bar folds away before it has one.
+        playback.heard(song(null, playing = false, lengthMs = 60_000), nanos = 2 * second)
+        playback.step(1f)
+        playback.heard(song(20_000, playing = false, lengthMs = 60_000), nanos = 4 * second)
+
+        assertFillGlides(playback, start = 4 * second, from = 0.5f, to = 1f / 3)
+    }
+
+    @Test
     fun aRecordingAfterALiveStreamFillsFromTheStart() {
         val playback = Playback()
         playback.heard(song(5_423_000, playing = false, lengthMs = null, title = "Night Radio"), nanos = 0)
