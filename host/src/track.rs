@@ -226,9 +226,6 @@ fn rate(rate: Option<f64>) -> f64 {
     rate.filter(|rate| rate.is_finite()).unwrap_or(1.0)
 }
 
-/// A player's rate and where it is in its track, in µs and when, as it answered them.
-type Playback = (Option<f64>, Option<(i64, Instant)>);
-
 /// What reaches the watcher: a signal, a player's answer to being asked, or the Host's beat.
 enum Heard {
     Signal(zbus::Result<Message>),
@@ -238,38 +235,60 @@ enum Heard {
         asked_at: u64,
         /// Its status and metadata, when the question asked for them.
         listing: Option<(Option<String>, HashMap<String, OwnedValue>)>,
-        /// Its rate and position, when the question asked for them.
-        playback: Option<Playback>,
+        /// Its rate, when the question asked for it.
+        rate: Option<Option<f64>>,
+        /// Where it is in its track, in µs, and when, when the question asked for it.
+        position: Option<Option<(i64, Instant)>>,
     },
     Beat,
 }
 
-/// What a question asks a player: what it plays (its status and track), where its track has got
-/// to (its rate and position), or both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ask {
-    Listing,
-    Position,
-    All,
+/// What a question asks a player: what it plays (its status and track), its rate, where its
+/// track has got to, or any of them together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Ask {
+    listing: bool,
+    rate: bool,
+    position: bool,
 }
 
 impl Ask {
+    /// Its status and track.
+    const LISTING: Ask = Ask {
+        listing: true,
+        rate: false,
+        position: false,
+    };
+    /// Where its track has got to, and nothing else: the beat's one read.
+    const POSITION: Ask = Ask {
+        listing: false,
+        rate: false,
+        position: true,
+    };
+    /// Where its track has got to, and at what rate, for a change it signalled.
+    const PLAYBACK: Ask = Ask {
+        listing: false,
+        rate: true,
+        position: true,
+    };
+    const ALL: Ask = Ask {
+        listing: true,
+        rate: true,
+        position: true,
+    };
+
     /// What asks both.
     fn and(self, other: Ask) -> Ask {
-        if self == other { self } else { Ask::All }
+        Ask {
+            listing: self.listing || other.listing,
+            rate: self.rate || other.rate,
+            position: self.position || other.position,
+        }
     }
 
     /// What of it a player the Host does not follow is asked: only what it plays.
     fn unfollowed(self) -> Option<Ask> {
-        (self != Ask::Position).then_some(Ask::Listing)
-    }
-
-    fn listing(self) -> bool {
-        self != Ask::Position
-    }
-
-    fn playback(self) -> bool {
-        self != Ask::Listing
+        self.listing.then_some(Ask::LISTING)
     }
 }
 
@@ -391,7 +410,7 @@ impl Watcher {
     /// followed. One that has just come to be is asked where it is.
     fn ask_due(&mut self, following: Option<&str>, newly: bool) {
         if newly && let Some(owner) = following {
-            self.want(owner.to_string(), Ask::Position);
+            self.want(owner.to_string(), Ask::PLAYBACK);
         }
         for (owner, ask) in std::mem::take(&mut self.due) {
             let ask = if following == Some(owner.as_str()) {
@@ -420,7 +439,8 @@ impl Watcher {
                 owner,
                 asked_at,
                 listing,
-                playback,
+                rate,
+                position,
             } => {
                 let again = self.questions.remove(&owner).flatten();
                 let Some(player) = players.get_mut(&owner) else {
@@ -444,15 +464,17 @@ impl Watcher {
                         changed = true;
                     }
                 }
-                if let Some((rate, position)) = playback {
-                    if player.rate_at <= asked_at {
-                        player.rate = rate;
-                        changed = true;
-                    }
-                    if player.position_at <= asked_at {
-                        player.position = position;
-                        changed = true;
-                    }
+                if let Some(rate) = rate
+                    && player.rate_at <= asked_at
+                {
+                    player.rate = rate;
+                    changed = true;
+                }
+                if let Some(position) = position
+                    && player.position_at <= asked_at
+                {
+                    player.position = position;
+                    changed = true;
                 }
                 if let Some(again) = again {
                     self.want(owner, again);
@@ -467,7 +489,7 @@ impl Watcher {
                     && track.playing
                     && !self.questions.contains_key(owner)
                 {
-                    self.want(owner.to_string(), Ask::Position);
+                    self.want(owner.to_string(), Ask::POSITION);
                 }
                 return Ok(false);
             }
@@ -548,9 +570,9 @@ impl Watcher {
                     }
                 }
                 if !invalidated.is_empty() {
-                    self.want(sender, Ask::All);
+                    self.want(sender, Ask::ALL);
                 } else if moved {
-                    self.want(sender, Ask::Position);
+                    self.want(sender, Ask::PLAYBACK);
                 }
                 Ok(true)
             }
@@ -569,7 +591,7 @@ impl Watcher {
                     .deserialize::<i64>()
                     .ok()
                     .map(|us| (us, Instant::now()));
-                self.want(sender, Ask::Position);
+                self.want(sender, Ask::PLAYBACK);
                 Ok(true)
             }
             _ => Ok(false),
@@ -594,7 +616,7 @@ impl Watcher {
                 seeks: 0,
             },
         );
-        self.want(owner, Ask::All);
+        self.want(owner, Ask::ALL);
     }
 
     /// Asks the player at `owner` what `ask` says, on a thread of its own, unless a question to
@@ -625,20 +647,21 @@ impl Watcher {
                 last = Some(reply.recv_position());
                 reply.body().deserialize::<OwnedValue>().ok()
             };
-            let listing = ask.listing().then(|| {
+            let listing = ask.listing.then(|| {
                 let status = get("PlaybackStatus").and_then(|v| String::try_from(v).ok());
                 let metadata = get("Metadata")
                     .and_then(|v| HashMap::try_from(v).ok())
                     .unwrap_or_default();
                 (status, metadata)
             });
-            let playback = ask.playback().then(|| {
-                let rate = get("Rate").and_then(|v| f64::try_from(v).ok());
-                // Asked last, and timed as it answers, so it runs on from the moment it was true.
-                let position = get("Position")
+            let rate = ask
+                .rate
+                .then(|| get("Rate").and_then(|v| f64::try_from(v).ok()));
+            // Asked last, and timed as it answers, so it runs on from the moment it was true.
+            let position = ask.position.then(|| {
+                get("Position")
                     .and_then(|v| i64::try_from(v).ok())
-                    .map(|us| (us, Instant::now()));
-                (rate, position)
+                    .map(|us| (us, Instant::now()))
             });
             // Whatever the player signalled before its last reply goes to the watcher first.
             if let Some(last) = last {
@@ -648,7 +671,8 @@ impl Watcher {
                 owner,
                 asked_at,
                 listing,
-                playback,
+                rate,
+                position,
             });
         });
         if let Err(e) = question {

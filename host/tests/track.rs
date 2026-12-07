@@ -35,9 +35,10 @@ struct Player {
     pace: f64,
     /// Its track's `mpris:length` in µs; None leaves it out, as a live stream may.
     length: Option<i64>,
-    /// How often it has been asked for its metadata and its position.
+    /// How often it has been asked for its metadata, its position and its rate.
     metadata_reads: AtomicU32,
     position_reads: AtomicU32,
+    rate_reads: AtomicU32,
 }
 
 impl Player {
@@ -103,6 +104,7 @@ impl Player {
     #[zbus(property)]
     fn rate(&self) -> f64 {
         self.answer();
+        self.rate_reads.fetch_add(1, Ordering::SeqCst);
         self.rate
     }
 }
@@ -167,6 +169,7 @@ fn song_a() -> Player {
         length: Some(215_000_000),
         metadata_reads: AtomicU32::new(0),
         position_reads: AtomicU32::new(0),
+        rate_reads: AtomicU32::new(0),
     }
 }
 
@@ -947,6 +950,7 @@ fn each_beat_asks_only_the_followed_player_and_only_where_it_is() {
         (
             player.metadata_reads.load(Ordering::SeqCst),
             player.position_reads.load(Ordering::SeqCst),
+            player.rate_reads.load(Ordering::SeqCst),
         )
     };
     let (followed_before, other_before) = (reads(&followed), reads(&other));
@@ -966,6 +970,8 @@ fn each_beat_asks_only_the_followed_player_and_only_where_it_is() {
         followed_after.0, followed_before.0,
         "a beat read its metadata"
     );
+    // Its rate it announces, as it does its track: a beat is one read, made at the beat.
+    assert_eq!(followed_after.2, followed_before.2, "a beat read its rate");
     assert_eq!(other_after, other_before, "a beat asked the other player");
 }
 
