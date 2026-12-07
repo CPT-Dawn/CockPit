@@ -544,8 +544,20 @@ fun Graph(
                 var anchor = 0L
                 // A series shows once its samples span a short line: before that (one sample, or two a
                 // beat apart, a sliver of a pixel on a ten-minute sparkline) it would read as a stray tick.
+                // A gap spans nothing, so the line is a run of samples with none missing.
                 val minSpanMs = MIN_LINE.toPx() / (w / (windowSeconds * 1000f))
-                fun History.drawn() = size >= 2 && millisAt(size - 1) - millisAt(0) >= minSpanMs
+                fun History.drawn(): Boolean {
+                    var start = -1
+                    for (i in 0 until size) {
+                        if (valueAt(i).isNaN()) {
+                            start = -1
+                        } else {
+                            if (start < 0) start = i
+                            if (millisAt(i) - millisAt(start) >= minSpanMs) return true
+                        }
+                    }
+                    return false
+                }
                 onDrawBehind {
                     motion.frame()
                     val now = motion.hostMillis() ?: return@onDrawBehind
