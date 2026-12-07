@@ -220,7 +220,7 @@ struct Host {
     /// Host sends only then, and on a link it has just dialled its first.
     news: bool,
     judge: Judge,
-    /// The alerts (source and tone) the apps last heard of: one that arises or clears is news.
+    /// The alerts (source and tone) the app last heard of: one that arises or clears is news.
     called: Vec<(String, Tone)>,
 }
 
@@ -251,8 +251,8 @@ struct Slot {
 }
 
 impl App {
-    /// Keeps `stream` as the app's link, with its writer and its listener started, the
-    /// listener sending `Hangup` to `events` once the link ends; an error when the stream
+    /// Keeps `stream` as the app's link, with its writer and its watcher started, the
+    /// watcher sending `Hangup` to `events` once the link ends; an error when the stream
     /// cannot be shared or a thread cannot start (the link is then closed).
     fn start(stream: TcpStream, events: Sender<Event>) -> std::io::Result<App> {
         let _ = stream.set_nodelay(true);
@@ -267,10 +267,10 @@ impl App {
             outbox,
             fresh: true,
         };
-        let listener = app.stream.try_clone()?;
+        let watcher = app.stream.try_clone()?;
         let shared = app.outbox.clone();
         thread::Builder::new().spawn(move || {
-            hear_hangup(listener, &shared);
+            hear_hangup(watcher, &shared);
             let _ = events.send(Event::Hangup);
         })?;
         Ok(app)
@@ -309,7 +309,7 @@ impl Drop for App {
     }
 }
 
-/// The link's listener: returns once the link has ended, from either side, and marks it closed.
+/// The link's watcher: returns once the link has ended, from either side, and marks it closed.
 /// The app sends nothing; whatever it might send is read and dropped.
 fn hear_hangup(mut stream: TcpStream, outbox: &Outbox) {
     let mut buffer = [0u8; 512];

@@ -116,8 +116,8 @@ fn lists_ready(list: &str, serial: &str) -> bool {
 /// Opens a stream to `port` on the tablet's loopback, where the app listens, through the adb
 /// server, as `adb forward` does inside: `host:transport:<serial>` picks the tablet, then
 /// `tcp:<port>` opens the stream, which the server then carries both ways. No listening socket
-/// opens on the PC, not the Host's and not the adb server's. The server is the one adb itself
-/// uses: on localhost, at ANDROID_ADB_SERVER_PORT or 5037.
+/// opens on the PC for it: the adb server's own port, there for any use of adb, is the only one.
+/// The server is the one adb itself uses: on localhost, at ANDROID_ADB_SERVER_PORT or 5037.
 pub fn dial(serial: &str, port: u16) -> Result<TcpStream, String> {
     let server = std::env::var("ANDROID_ADB_SERVER_PORT")
         .ok()

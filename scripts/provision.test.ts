@@ -17,7 +17,7 @@ beforeEach(() => {
   log = join(dir, "log");
   for (const d of [join(dir, "bin"), log, join(home, ".config/cockpit")]) mkdirSync(d, { recursive: true });
   cpSync(join(scripts, "fakes/adb"), join(dir, "bin/adb"));
-  writeFileSync(join(home, ".config/cockpit/host.toml"), `serial = "${SERIAL}"\nport = 47800\n`);
+  writeFileSync(join(home, ".config/cockpit/host.toml"), `serial = "${SERIAL}"\n`);
 });
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
