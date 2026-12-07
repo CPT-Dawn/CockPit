@@ -1215,3 +1215,120 @@ fn a_track_change_while_a_beat_asks_where_it_is_never_lends_the_old_track_the_ne
         assert!(Instant::now() < deadline, "Song C never got its position");
     }
 }
+
+/// A paused player that answers by hand and moves on to its next song, k (from 0) at k × 10 s, each
+/// time it is asked where it is while armed: it says so as an invalidation of its track just
+/// before it answers, so the signal reaches the Host right ahead of the answer it overtakes.
+fn moving_on_player(bus: &Bus) -> (Connection, Arc<Mutex<(u32, bool)>>) {
+    let music = Connection::session_at(bus);
+    let calls = zbus::blocking::MessageIterator::from(&music);
+    let state = Arc::new(Mutex::new((0, false)));
+    let (answering, playing) = (music.clone(), state.clone());
+    std::thread::spawn(move || {
+        for call in calls.flatten() {
+            let header = call.header();
+            if header.member().map(|m| m.as_str()) != Some("Get") {
+                continue;
+            }
+            let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
+                continue;
+            };
+            let mut state = playing.lock().unwrap();
+            let answer = match property.as_str() {
+                "PlaybackStatus" => Variant::from("Paused"),
+                "Metadata" => metadata_titled(&format!("Song {}", state.0)),
+                "Rate" => Variant::from(1.0),
+                "Position" => {
+                    if state.1 {
+                        *state = (state.0 + 1, false);
+                        invalidate(&answering);
+                    }
+                    Variant::from(i64::from(state.0) * 10_000_000)
+                }
+                _ => continue,
+            };
+            let _ = answering.reply(&header, &answer);
+        }
+    });
+    music.request_name(NAME).unwrap();
+    (music, state)
+}
+
+#[test]
+fn an_answer_never_overtakes_the_track_change_the_player_said_before_it() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    let (music, state) = moving_on_player(&bus);
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(0));
+
+    // The race is the Host's own, between its threads: enough rounds to lose it without a fence.
+    for song in 1..=300 {
+        state.lock().unwrap().1 = true;
+        invalidate(&music);
+        let wanted = format!("Song {song}");
+        let deadline = Instant::now() + SOON;
+        loop {
+            let snapshot = app.next_snapshot();
+            if let (Some(title), Some(at)) = (title(&snapshot), position_ms(&snapshot)) {
+                let own: i64 = title["Song ".len()..].parse::<i64>().unwrap() * 10_000;
+                assert_eq!(at, own, "{title} went out at another song's {at} ms");
+                if title == wanted {
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "{wanted} never got its position");
+        }
+    }
+}
+
+#[test]
+fn a_look_alike_of_another_length_never_carries_the_last_recordings_position() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(
+        &bus,
+        "fake",
+        Player {
+            status: "Paused",
+            position: Some(60_000_000),
+            length: Some(120_000_000),
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(60_000));
+
+    // Slow to answer, it moves to a one-minute recording of the same title, artists and album, a
+    // third of the way in, and says what it now plays.
+    music
+        .object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .delay = Duration::from_millis(250);
+    change(&music, |p| {
+        p.position = Some(20_000_000);
+        p.length = Some(60_000_000);
+    });
+
+    let deadline = Instant::now() + SOON;
+    loop {
+        let snapshot = app.next_snapshot();
+        if snapshot["track"]["length_ms"] == 60_000 {
+            match position_ms(&snapshot) {
+                Some(20_000) => break,
+                None => {}
+                Some(at) => panic!("the one-minute recording went out at {at} ms"),
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the one-minute recording never got its position"
+        );
+    }
+}

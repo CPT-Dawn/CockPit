@@ -4,19 +4,21 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use zbus::blocking::fdo::DBusProxy;
-use zbus::blocking::{Connection, MessageIterator, Proxy};
-use zbus::message::Type;
+use zbus::blocking::{Connection, MessageIterator};
+use zbus::message::{Sequence, Type};
 use zbus::zvariant::OwnedValue;
-use zbus::{MatchRule, Message, proxy::CacheProperties};
+use zbus::{MatchRule, Message};
 
 const PLAYER_PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PLAYER_PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
+const PROPERTIES_IFACE: &str = "org.freedesktop.DBus.Properties";
 /// How long a player may take to answer before the Host passes over it.
 const ANSWER: Duration = Duration::from_secs(2);
 
@@ -187,6 +189,29 @@ impl Player {
     }
 }
 
+/// How far the forwarding of signals to the watcher has got through what the bus connection
+/// received. An answer waits until it has passed the answer's last reply, so the watcher takes
+/// every signal the player sent before that reply ahead of the answer, as the bus ordered them.
+#[derive(Clone, Default)]
+struct Fence(Arc<(Mutex<Sequence>, Condvar)>);
+
+impl Fence {
+    fn passed(&self, at: Sequence) {
+        let (forwarded, moved) = &*self.0;
+        let mut forwarded = forwarded.lock().unwrap_or_else(|e| e.into_inner());
+        *forwarded = (*forwarded).max(at);
+        moved.notify_all();
+    }
+
+    /// Waits until the forwarding has passed `at`, for at most as long as a player may take to
+    /// answer: a stalled forwarding holds back no answer for good.
+    fn wait_past(&self, at: Sequence) {
+        let (forwarded, moved) = &*self.0;
+        let forwarded = forwarded.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = moved.wait_timeout_while(forwarded, ANSWER, |forwarded| *forwarded < at);
+    }
+}
+
 /// A player's rate as the Host runs its position on: 1 when it gives none it can use.
 fn rate(rate: Option<f64>) -> f64 {
     rate.filter(|rate| rate.is_finite()).unwrap_or(1.0)
@@ -257,14 +282,19 @@ fn follow(
     let mut watcher = Watcher {
         bus,
         inbox,
+        fence: Fence::default(),
         clock: 0,
         questions: HashMap::new(),
     };
-    let forward = watcher.inbox.clone();
+    let (forward, fence) = (watcher.inbox.clone(), watcher.fence.clone());
     thread::spawn(move || {
         for message in signals {
+            let at = message.as_ref().ok().map(Message::recv_position);
             if forward.send(Heard::Signal(message)).is_err() {
                 return;
+            }
+            if let Some(at) = at {
+                fence.passed(at);
             }
         }
     });
@@ -296,6 +326,8 @@ fn follow(
 struct Watcher {
     bus: Connection,
     inbox: Sender<Heard>,
+    /// How far the signals have been forwarded, which each answer waits on.
+    fence: Fence,
     /// Ticks once for each signal and each player that appears, so it orders what the watcher
     /// learns against the questions it asks.
     clock: u64,
@@ -495,32 +527,41 @@ impl Watcher {
         }
         self.questions.insert(owner.clone(), None);
         let asked_at = self.clock;
-        let (bus, inbox) = (self.bus.clone(), self.inbox.clone());
+        let (bus, inbox, fence) = (self.bus.clone(), self.inbox.clone(), self.fence.clone());
         let asked = owner.clone();
         let question = thread::Builder::new().spawn(move || {
-            let proxy: Option<Proxy> = zbus::blocking::proxy::Builder::new(&bus)
-                .destination(owner.clone())
-                .and_then(|b| b.path(PLAYER_PATH))
-                .and_then(|b| b.interface(PLAYER_IFACE))
-                .map(|b| b.cache_properties(CacheProperties::No))
-                .and_then(|b| b.build())
-                .ok();
+            // Where the last reply came in the bus connection's stream.
+            let mut last = None;
+            let mut get = |property: &str| {
+                let reply = match bus.call_method(
+                    Some(owner.as_str()),
+                    PLAYER_PATH,
+                    Some(PROPERTIES_IFACE),
+                    "Get",
+                    &(PLAYER_IFACE, property),
+                ) {
+                    Ok(reply) | Err(zbus::Error::MethodError(_, _, reply)) => reply,
+                    Err(_) => return None,
+                };
+                last = Some(reply.recv_position());
+                reply.body().deserialize::<OwnedValue>().ok()
+            };
             let listing = (ask == Ask::All).then(|| {
-                let status = proxy
-                    .as_ref()
-                    .and_then(|p| p.get_property("PlaybackStatus").ok());
-                let metadata = proxy
-                    .as_ref()
-                    .and_then(|p| p.get_property("Metadata").ok())
+                let status = get("PlaybackStatus").and_then(|v| String::try_from(v).ok());
+                let metadata = get("Metadata")
+                    .and_then(|v| HashMap::try_from(v).ok())
                     .unwrap_or_default();
                 (status, metadata)
             });
-            let rate = proxy.as_ref().and_then(|p| p.get_property("Rate").ok());
+            let rate = get("Rate").and_then(|v| f64::try_from(v).ok());
             // Asked last, and timed as it answers, so it runs on from the moment it was true.
-            let position = proxy
-                .as_ref()
-                .and_then(|p| p.get_property::<i64>("Position").ok())
+            let position = get("Position")
+                .and_then(|v| i64::try_from(v).ok())
                 .map(|us| (us, Instant::now()));
+            // Whatever the player signalled before its last reply goes to the watcher first.
+            if let Some(last) = last {
+                fence.wait_past(last);
+            }
             let _ = inbox.send(Heard::Answer {
                 owner,
                 asked_at,
@@ -598,9 +639,18 @@ fn track(player: &Player) -> Option<Track> {
     })
 }
 
-/// Whether two of a player's metadata name the same track: its id, address and title.
+/// Whether two of a player's metadata name the same track: its id, address, title, artists, album
+/// and length, so a recording that looks the same but runs another length is another track, as
+/// the app takes it.
 fn same_track(a: &HashMap<String, OwnedValue>, b: &HashMap<String, OwnedValue>) -> bool {
-    ["mpris:trackid", "xesam:url", "xesam:title"]
-        .iter()
-        .all(|key| a.get(*key) == b.get(*key))
+    [
+        "mpris:trackid",
+        "xesam:url",
+        "xesam:title",
+        "xesam:artist",
+        "xesam:album",
+        "mpris:length",
+    ]
+    .iter()
+    .all(|key| a.get(*key) == b.get(*key))
 }
