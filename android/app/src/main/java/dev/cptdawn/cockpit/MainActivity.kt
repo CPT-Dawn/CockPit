@@ -27,8 +27,9 @@ import java.time.ZoneId
 
 /**
  * Shows the CockPit. The link runs while the activity is visible and keeps no state of its own.
- * As device owner it pins itself in lock-task mode (Kiosk). It acts on no touch or key Android
- * hands it; the power button never reaches an app.
+ * As device owner it pins itself in lock-task mode (Kiosk). Only the full view takes touch, for its
+ * Controls (ADR 0002); Standby and the black screen swallow every touch, and every key is
+ * swallowed; the power button never reaches an app.
  */
 class MainActivity : ComponentActivity() {
     private var screen by mutableStateOf<Screen>(Screen.LinkLost)
@@ -77,10 +78,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val link = Link { event ->
+    /** The full view's Controls, whose Commands go up the current link. */
+    private val controls = Controls(send = { link.send(it) })
+
+    private val link: Link = Link { event ->
         val heardAt = SystemClock.elapsedRealtime()
         runOnUiThread {
             show(screen.after(event).withTablet(tabletAlerts, tabletBattery))
+            controls.after(event, screen)
             (screen as? Screen.Readings)?.let {
                 clock.heard(it.generatedAt, heardAt)
                 telemetry.heard(it)
@@ -118,10 +123,10 @@ class MainActivity : ComponentActivity() {
         // The still view keeps its pixels in a hardware layer; the live view on top draws what moves.
         val still = ComposeView(this).apply {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(screen, telemetry) } }
+            setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(screen, telemetry, controls = controls) } }
         }
         val live = ComposeView(this).apply {
-            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(screen, telemetry, scrim) } }
+            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(screen, telemetry, scrim, controls) } }
         }
         val stillFrame = FrameLayout(this).apply {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
@@ -160,8 +165,8 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    // The CockPit only shows: every touch, swipe and key that reaches it ends here, unhandled.
-    override fun dispatchTouchEvent(event: MotionEvent) = true
+    // Only the full view's Controls take touch; every other touch, swipe and key ends here, unhandled.
+    override fun dispatchTouchEvent(event: MotionEvent) = if (screen.view == dev.cptdawn.cockpit.View.FULL) super.dispatchTouchEvent(event) else true
 
     override fun dispatchGenericMotionEvent(event: MotionEvent) = true
 

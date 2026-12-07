@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
@@ -56,6 +57,10 @@ sealed interface Screen {
         val thresholds: Thresholds = Thresholds(),
         /** The PC's backlight, 0 to 1, which the tablet's brightness follows; null keeps the tablet's own. */
         val pcBacklight: Double? = null,
+        /** The PC's fans; null on a PC without fan control, which then gets no fan Control. */
+        val fans: Fans? = null,
+        /** The Host's answer to the last Command on this link; null before the first. */
+        val answer: Answer? = null,
     ) : Screen {
         /** Everything called out, the Host's and the tablet's own: critical first, else in order. */
         val called: List<Alert>
@@ -78,6 +83,15 @@ data class Thresholds(
     /** RAM warns with less than this available, in units of 2^30 bytes. */
     val ramAvailableBelowGib: Double = 2.0,
 )
+
+/** The Fan mode, as Linuwu-Sense holds it: the firmware's own curve, or both fans pinned at full speed. */
+enum class FanMode { AUTO, MAX }
+
+/** The PC's fans: [mode] is null for a custom speed set elsewhere, a speed null when the Host could not read it. */
+data class Fans(val mode: FanMode?, val cpuRpm: Int?, val gpuRpm: Int?)
+
+/** The Host's answer to a Command: [id] is the Command's, null when its line carried none; [error] says why it failed. */
+data class Answer(val id: String?, val ok: Boolean, val error: String?)
 
 /** Whether someone is at the PC, as the Host learns it from Wayland and logind. */
 enum class Presence { ACTIVE, IDLE, LOCKED }
@@ -282,7 +296,27 @@ private fun read(line: String): Screen? {
         },
         thresholds = (snapshot["thresholds"] as? JsonObject)?.let(::thresholds) ?: Thresholds(),
         pcBacklight = system.number("backlight_fraction")?.doubleOrNull?.takeIf { it.isFinite() },
+        fans = (snapshot["fans"] as? JsonObject)?.let(::fans),
+        answer = (snapshot["answer"] as? JsonObject)?.let(::answer),
     )
+}
+
+/** The fans the Host sent; a mode the app does not know reads as a custom speed. */
+private fun fans(fans: JsonObject): Fans =
+    Fans(
+        mode = when (fans.text("mode")) {
+            "auto" -> FanMode.AUTO
+            "max" -> FanMode.MAX
+            else -> null
+        },
+        cpuRpm = fans.number("cpu_rpm")?.intOrNull,
+        gpuRpm = fans.number("gpu_rpm")?.intOrNull,
+    )
+
+/** The Host's answer, or null without its ok. */
+private fun answer(answer: JsonObject): Answer? {
+    val ok = answer.number("ok")?.booleanOrNull ?: return null
+    return Answer(answer.text("id"), ok, answer.text("error"))
 }
 
 /** The Host's thresholds; one missing or not a finite number keeps its default. */

@@ -117,6 +117,22 @@ class FullViewTest {
     }
 
     @Test
+    fun eachFanBayShowsItsSpeedAndTheFanModeWholeAndAPcWithoutFanControlShowsNone() {
+        val full = readings("v1/full.json")
+        val bays = each(
+            full,
+            full.copy(fans = Fans(mode = FanMode.MAX, cpuRpm = 12_345, gpuRpm = null)),
+            full.copy(fans = Fans(mode = null, cpuRpm = 2_650, gpuRpm = 2_900)),
+            readings("v1/readings-missing.json"),
+        ) { audit -> audit.texts().filter { it == "FAN" || it.endsWith("RPM") || it in listOf("AUTO", "MAX", "CUSTOM") }.sorted() }
+
+        assertEquals(listOf("FAN", "2650 RPM", "AUTO", "FAN", "2900 RPM", "AUTO").sorted(), bays[0])
+        assertEquals(listOf("FAN", "12345 RPM", "MAX", "FAN", "-- RPM", "MAX").sorted(), bays[1])
+        assertEquals(listOf("FAN", "2650 RPM", "CUSTOM", "FAN", "2900 RPM", "CUSTOM").sorted(), bays[2])
+        assertEquals(emptyList<String>(), bays[3])
+    }
+
+    @Test
     fun everyReadingOfAFullSnapshotShowsWhole() {
         val texts = shown(readings("v1/full.json"))
         val expected = listOf(

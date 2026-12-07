@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.State
 import dev.cptdawn.cockpit.Disk
+import dev.cptdawn.cockpit.Fans
 import dev.cptdawn.cockpit.Gpu
 import dev.cptdawn.cockpit.Network
 import dev.cptdawn.cockpit.Ram
@@ -138,8 +139,8 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             val turn = pageTurn(readings.time.epochSecond)
             PanelGlows(lights.panels)
             val limits = readings.thresholds
-            CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, limits, telemetry)
-            GpuPanel(readings.gpu, limits, telemetry)
+            CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, limits, telemetry, readings.fans)
+            GpuPanel(readings.gpu, limits, telemetry, readings.fans)
             MemoryPanel(readings.ram, limits, telemetry)
             NetworkPanel(readings.network, telemetry)
             DisksPanel(readings.disks, telemetry)
@@ -369,7 +370,7 @@ private fun heroWidth(digits: Glyphs, unit: Glyphs, gap: Float): Float = digits.
 private fun percentText(percent: Double?): String = percent?.let { "%.0f%%".format(Locale.ROOT, it) } ?: "--%"
 
 @Composable
-private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Double?, limits: Thresholds, telemetry: Telemetry) {
+private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Double?, limits: Thresholds, telemetry: Telemetry, fans: Fans?) {
     // The Host's own alert thresholds, so the gauge turns as the CPU's alert does.
     val heat = remember(limits.cpuWarnCelsius, limits.cpuCriticalCelsius) { limits.cpuHeat() }
     val heatTone = heat.tone(temperatureCelsius)
@@ -377,7 +378,9 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
     Panel(Grid.cpu, title = "CPU", trailing = if (cores > 0) "$cores cores" else "cores --") {
         val room = rememberReadoutRoom()
         val density = LocalDensity.current
-        Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, Modifier.fillMaxSize(), room = with(density) { room.radius.toDp() }) { free ->
+        // A PC with fan control ends the panel in its CPU fan's bay.
+        val dial = if (fans == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth().weight(1f)
+        Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, dial, room = with(density) { room.radius.toDp() }) { free ->
             // The GPU's readout at the GPU's size, with its temperature trace, set where it sits widest in the free circle.
             val shift = remember(room, free, density) { with(density) { room.shift(free.toPx()).toDp() } }
             Column(Modifier.offset(y = shift), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -389,6 +392,7 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
                 TemperatureTrace(telemetry.cpuTemperature, "cpu-temperature")
             }
         }
+        if (fans != null) FanBay("cpu", fans.cpuRpm, fans, Palette.mint)
     }
 }
 
@@ -488,7 +492,7 @@ private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading, name: String)
 private fun Float.orZero() = if (isNaN()) 0f else this
 
 @Composable
-private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
+private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry, fans: Fans?) {
     val heat = remember(limits.gpuWarnCelsius, limits.gpuCriticalCelsius) { limits.gpuHeat() }
     val heatTone = heat.tone(gpu?.temperatureCelsius)
     Panel(Grid.gpu, title = "GPU", accent = Palette.violet, trailing = if (gpu == null) "none" else null) {
@@ -539,6 +543,10 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
         // Behind the CPU's line, each core's own, faint: together a haze as wide as the cores spread.
         val cores = remember(telemetry) { Haze({ telemetry.coreHistories }, Palette.mint.copy(alpha = 0.16f)) }
         Graph(series, { 1f }, Modifier.fillMaxWidth().weight(1f), haze = cores, fill = false)
+        if (fans != null) {
+            Spacer(Modifier.height(4.dp))
+            FanBay("gpu", fans.gpuRpm, fans, Palette.violet)
+        }
     }
 }
 
