@@ -246,8 +246,6 @@ enum Heard {
 /// beat or for a change the player signalled, or all of that and its status and track too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Ask {
-    /// Only while the player is the followed one and plays, when it comes to be asked.
-    Beat,
     Position,
     All,
 }
@@ -395,19 +393,20 @@ impl Watcher {
                         player.seeked_at = None;
                     }
                 }
-                let beaten = again == Some(Ask::Beat)
-                    && followed(players).is_none_or(|(by, track)| by != owner || !track.playing);
-                if let Some(again) = again.filter(|_| !beaten) {
+                if let Some(again) = again {
                     self.ask(owner, again);
                 }
                 return Ok(changed);
             }
-            // Only the player whose track the Snapshots carry is asked, and only while it plays.
+            // Only the player whose track the Snapshots carry is asked, only while it plays, and
+            // only at the beat: one that comes while it is being asked is no question of its own,
+            // since that answer is as new, and kept for later it could poll in Standby.
             Heard::Beat => {
                 if let Some((owner, track)) = followed(players)
                     && track.playing
+                    && !self.questions.contains_key(owner)
                 {
-                    self.ask(owner.to_string(), Ask::Beat);
+                    self.ask(owner.to_string(), Ask::Position);
                 }
                 return Ok(false);
             }

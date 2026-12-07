@@ -1415,3 +1415,51 @@ fn a_position_read_before_a_seek_never_goes_out_after_it() {
         .unwrap();
     app.snapshot_where(SOON, |s| position_ms(s).is_some_and(|at| at >= 100_000));
 }
+
+#[test]
+fn a_beat_that_waited_on_a_slow_answer_reads_nothing_once_the_pc_locks() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let logind = Logind::start(&rig);
+    let music = player(&bus, "fake", song_a());
+    let mut cmd = rig.command();
+    cmd.env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", &logind.bus.address);
+    let host = rig.spawn(cmd);
+    logind.wait_inhibitors(1);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    let position_reads = || {
+        music
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap()
+            .get()
+            .position_reads
+            .load(Ordering::SeqCst)
+    };
+
+    // Each read of its rate and position now takes 1.5 s: a beat asks it, and the next beat
+    // comes while that answer is still on its way.
+    after_a_beat(&mut app);
+    music
+        .object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .delay = Duration::from_millis(1_500);
+    after_a_beat(&mut app);
+    after_a_beat(&mut app);
+    // Then the PC locks before the answer comes: Standby polls no player.
+    logind.lock();
+    app.snapshot_where(SOON, |s| s["presence"] == "locked");
+    std::thread::sleep(Duration::from_millis(1_500));
+    let answered = position_reads();
+    std::thread::sleep(Duration::from_millis(4_000));
+    assert_eq!(
+        position_reads(),
+        answered,
+        "a beat read the player's position in Standby"
+    );
+}
