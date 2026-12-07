@@ -213,6 +213,32 @@ impl Rig {
         fs::rename(tmp, self.gpu_file()).unwrap();
     }
 
+    /// Makes `gpu_file` a named pipe that the rig answers, each time the Host reads it, with a
+    /// GPU reading, after holding the read for the milliseconds the returned value holds then;
+    /// each slow read resets it to 0. The Host's measuring then takes that long.
+    pub fn serve_gpu_slowly(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let pipe = self.gpu_file();
+        let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success(), "mkfifo failed");
+        let hold = Arc::new(AtomicU64::new(0));
+        let held = hold.clone();
+        // Lives as long as the test process, blocked on the pipe once the Host is gone.
+        thread::spawn(move || {
+            loop {
+                let Ok(mut reader) = fs::OpenOptions::new().write(true).open(&pipe) else {
+                    return;
+                };
+                thread::sleep(Duration::from_millis(held.swap(0, Ordering::SeqCst)));
+                let _ = std::io::Write::write_all(&mut reader, br#"{"load_percent": 5}"#);
+                drop(reader);
+                // Lets the Host see the end of this reading before the next opens the pipe.
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        hold
+    }
+
     pub fn write_config(&self, text: &str) {
         fs::write(self.config(), text).unwrap();
     }

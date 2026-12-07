@@ -1043,6 +1043,31 @@ fn sends_nothing_between_beats_of_a_slow_cadence_without_news() {
 }
 
 #[test]
+fn a_slow_measurement_brings_the_next_beat_no_closer() {
+    let rig = Rig::new();
+    rig.write_config(&format!(
+        "{}fake_gpu = \"{}\"\ncadence_ms = 1000\n",
+        rig.base_config(),
+        rig.gpu_file().display()
+    ));
+    let slow = rig.serve_gpu_slowly();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+    app.next_snapshot();
+
+    // The next beat takes 700 ms to measure; the ones after it are quick again.
+    slow.store(700, std::sync::atomic::Ordering::SeqCst);
+    let gaps = gaps(&mut app, 3);
+
+    assert!(
+        gaps.iter().all(|gap| *gap >= Duration::from_millis(900)),
+        "Snapshots came {gaps:?} apart at a 1 s cadence"
+    );
+}
+
+#[test]
 fn refuses_a_cadence_under_a_tenth_of_a_second() {
     let rig = Rig::new();
     rig.write_config(&format!("{}cadence_ms = 50\n", rig.base_config()));

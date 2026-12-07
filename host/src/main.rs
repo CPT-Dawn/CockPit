@@ -638,11 +638,6 @@ impl Host {
             // In use, a tick off the beat with no news and no new link has nothing to send.
             Some(_) if !standby && !beat && !self.news && !fresh => {}
             Some(meter) => {
-                if !standby {
-                    // The next beat: a full cadence after this Snapshot, beat or news, so no
-                    // two Snapshots in use come closer than the cadence without news between.
-                    live.beat = now + self.cadence;
-                }
                 // Measured in Standby too, where an alert that arises or clears is news.
                 let system = meter.read();
                 let alerts = self.judge.judge(&system, self.feed.last.as_deref());
@@ -672,6 +667,12 @@ impl Host {
                         thresholds: self.judge.thresholds(),
                     };
                     send(&mut self.app, &snapshot);
+                    if !standby {
+                        // The next beat: a full cadence after this Snapshot went out, beat or
+                        // news, however long measuring it took, so no two Snapshots in use come
+                        // closer than the cadence without news between.
+                        live.beat = Instant::now() + self.cadence;
+                    }
                 }
             }
         }
