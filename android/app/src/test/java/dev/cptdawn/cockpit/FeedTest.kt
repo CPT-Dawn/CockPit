@@ -5,7 +5,9 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -131,9 +133,84 @@ class FeedTest {
     @Test
     fun aFeedOfAnotherVersionIsNotRead() {
         val line = """{"version": 1, "generated_at": "2026-12-06T18:00:00Z", "system": {},
-            "bar_feed": {"stale": false, "feed": {"version": 3, "glance": [{"id": "a", "label": "a", "text": "1", "tone": "ok"}], "sections": []}}}"""
+            "bar_feed": {"stale": false, "feed": {"version": 4, "glance": [{"id": "a", "label": "a", "text": "1", "tone": "ok"}], "sections": []}}}"""
 
         assertNull((Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings).feed)
+    }
+
+    /** The v3 Snapshot example with its feed swapped for the cockpit feed v3 example [name]. */
+    private fun withFeedV3(name: String): Screen.Readings {
+        val snapshot = Json.parseToJsonElement(File(contract, "examples/v1/cockpit-feed-v3.json").readText()).jsonObject
+        val feed = Json.parseToJsonElement(File(contract, "examples/cockpit-feed-v3/$name").readText())
+        val barFeed = JsonObject(snapshot.getValue("bar_feed").jsonObject + ("feed" to feed))
+        return Screen.LinkLost.after(LinkEvent.Line(JsonObject(snapshot + ("bar_feed" to barFeed)).toString())) as Screen.Readings
+    }
+
+    @Test
+    fun aSnapshotCarryingTheCockpitFeedV3ReadsItsDocketAndCountsCisGreenRepos() {
+        val feed = readings("v1/cockpit-feed-v3.json").feed!!
+
+        assertEquals(listOf("systems", "leads", "queue", "harnesses", "lab", "ci"), feed.chips.map { it.id })
+        // The Docket has its own panel, so it is no section of rows.
+        assertEquals(listOf("Systems", "Leads", "Queue", "Harnesses", "Lab", "CI"), feed.sections.map { it.title })
+        assertEquals(
+            Section(
+                "CI",
+                listOf(Row.Text("OWNER/REPO", "red", Tone.CRITICAL), Row.Text("OWNER/OTHER-REPO", "unknown", Tone.MUTED)),
+                error = "vps runners unreachable",
+                staleSince = Instant.parse("2026-12-07T17:50:00Z"),
+                green = 31,
+            ),
+            feed.sections[5],
+        )
+        assertEquals(
+            Docket(
+                Docket.Counts(
+                    yours = Docket.Yours(triage = 4, build = 2, review = 3, openedToday = 2, closedToday = 5),
+                    agents = Docket.Agents(waiting = 6, inProgress = 2, openedToday = 3, closedToday = 4),
+                    parked = 3,
+                    repos = listOf(Docket.Repo("OWNER/REPO", 4, 5), Docket.Repo("OWNER/OTHER-REPO", 3, 2), Docket.Repo("OWNER/THIRD-REPO", 2, 1)),
+                ),
+            ),
+            feed.docket,
+        )
+        assertEquals(9, feed.docket!!.counts!!.yours.total)
+        assertEquals(8, feed.docket!!.counts!!.agents.total)
+        // Its rows keep the Host's names: the CI row is still the one its Alert names.
+        assertEquals(mapOf((5 to 0) to Tone.CRITICAL), lights(listOf(Alert(Tone.CRITICAL, "CI OWNER/REPO red", "feed:ci:OWNER/REPO")), feed).rows)
+    }
+
+    @Test
+    fun aStaleDocketKeepsItsLastCountsAndOneNeverReadHasNone() {
+        val stale = withFeedV3("docket-stale.json").feed!!.docket!!
+        assertEquals("github unreachable", stale.error)
+        assertEquals(Instant.parse("2026-12-07T17:35:00Z"), stale.staleSince)
+        assertEquals(9, stale.counts!!.yours.total)
+
+        val down = withFeedV3("daemon-down.json").feed!!
+        assertEquals(Docket(counts = null, error = "daemon down"), down.docket)
+        assertEquals(null, down.sections.single { it.id == "ci" }.green)
+
+        val longest = withFeedV3("docket-longest.json").feed!!.docket!!.counts!!
+        assertEquals(29997, longest.yours.total)
+        assertEquals(19998, longest.agents.total)
+    }
+
+    @Test
+    fun aDocketWithCountsItCannotReadHasNoneAndAV2FeedHasNoDocket() {
+        val snapshot = Json.parseToJsonElement(File(contract, "examples/v1/cockpit-feed-v3.json").readText()).jsonObject
+        val barFeed = snapshot.getValue("bar_feed").jsonObject
+        val feed = barFeed.getValue("feed").jsonObject
+        // A count below 0 is no count: the Docket keeps none rather than show a wrong one.
+        val sections = (feed.getValue("sections") as JsonArray).map { section ->
+            if ((section.jsonObject["id"] as? JsonPrimitive)?.content != "docket") section else JsonObject(section.jsonObject + ("parked" to JsonPrimitive(-1)))
+        }
+        val line = JsonObject(snapshot + ("bar_feed" to JsonObject(barFeed + ("feed" to JsonObject(feed + ("sections" to JsonArray(sections))))))).toString()
+        assertEquals(Docket(counts = null), (Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings).feed!!.docket)
+
+        val v2 = readings("v1/cockpit-feed.json").feed!!
+        assertNull(v2.docket)
+        assertEquals(listOf<Int?>(null), v2.sections.filter { it.id == "ci" }.map { it.green })
     }
 
     @Test
