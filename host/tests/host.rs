@@ -896,3 +896,62 @@ fn dials_a_link_that_keeps_dropping_at_most_once_a_second() {
     let dials = rig.dials().len();
     assert!(dials <= 5, "{dials} dials in about 3 s");
 }
+
+/// The gaps between the next `count` Snapshots, as the app hears them.
+fn gaps(app: &mut App, count: usize) -> Vec<Duration> {
+    app.next_snapshot();
+    let mut last = std::time::Instant::now();
+    (0..count)
+        .map(|_| {
+            app.next_snapshot();
+            let gap = last.elapsed();
+            last = std::time::Instant::now();
+            gap
+        })
+        .collect()
+}
+
+#[test]
+fn sends_a_snapshot_every_two_seconds_by_default() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+
+    let gaps = gaps(&mut app, 3);
+
+    let mean = gaps.iter().sum::<Duration>() / 3;
+    assert!(
+        mean >= Duration::from_millis(1800) && mean <= Duration::from_millis(2600),
+        "Snapshots came {gaps:?} apart"
+    );
+}
+
+#[test]
+fn sends_at_the_cadence_its_config_names() {
+    let rig = Rig::new();
+    rig.write_config(&format!("{}cadence_ms = 500\n", rig.base_config()));
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+
+    let gaps = gaps(&mut app, 4);
+
+    let mean = gaps.iter().sum::<Duration>() / 4;
+    assert!(
+        mean >= Duration::from_millis(400) && mean <= Duration::from_millis(900),
+        "Snapshots came {gaps:?} apart"
+    );
+}
+
+#[test]
+fn refuses_a_cadence_under_a_tenth_of_a_second() {
+    let rig = Rig::new();
+    rig.write_config(&format!("{}cadence_ms = 50\n", rig.base_config()));
+    let out = rig.command().output().unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("cadence_ms must be"), "{stderr}");
+}

@@ -1,5 +1,5 @@
-//! The CockPit Host: while the tablet is plugged in, it measures the PC about once a second
-//! and sends each Snapshot as one line of JSON to the app, over a link it dials through adb.
+//! The CockPit Host: while the tablet is plugged in, it measures the PC at its cadence (every
+//! 2 s by default) and sends each Snapshot as one line of JSON to the app, over a link it dials through adb.
 
 mod adb;
 mod alerts;
@@ -29,7 +29,9 @@ use measure::{Meter, System};
 use presence::Login;
 use track::Track;
 
-const TICK: Duration = Duration::from_secs(1);
+/// The least time between two dials of the app, so an app that keeps dropping its link is not
+/// hammered.
+const DIAL_PACE: Duration = Duration::from_secs(1);
 /// How long the Host waits for Wayland's first word before it sends without it. logind's it
 /// always waits for: each of its answers comes within its own timeout, or fails.
 const PRESENCE_GRACE: Duration = Duration::from_secs(15);
@@ -140,6 +142,7 @@ fn run() -> Result<(), String> {
         track: None,
         feed: Feed::default(),
         feed_timeout: Duration::from_secs(config.feed_timeout_seconds),
+        cadence: config.cadence(),
         gpu: config.gpu(),
         serial: config.serial,
         root: config.root,
@@ -195,6 +198,8 @@ struct Host {
     events: Sender<Event>,
     feed: Feed,
     feed_timeout: Duration,
+    /// How often the Host measures and sends while the PC is in use.
+    cadence: Duration,
     track: Option<Track>,
     serial: String,
     root: PathBuf,
@@ -533,8 +538,8 @@ impl Host {
         }
     }
 
-    /// The tick's work: dials the app while there is no link, then measures and sends: each
-    /// second while the PC is in use, only on news in Standby. Nothing here waits on adb or the
+    /// The tick's work: dials the app while there is no link, then measures and sends: at the
+    /// cadence while the PC is in use, only on news in Standby. Nothing here waits on adb or the
     /// app: a dial runs on a thread of its own and ends in `Event::Dialled`.
     fn tick(&mut self) {
         let presence = self.presence();
@@ -550,7 +555,7 @@ impl Host {
         }
         let now = Instant::now();
         if self.app.is_none() && live.dial.is_none() && now >= live.next_dial {
-            live.next_dial = now + TICK;
+            live.next_dial = now + DIAL_PACE;
             let call = Arc::new(adb::Call::default());
             let (events, serial, ours) = (self.events.clone(), self.serial.clone(), call.clone());
             let dial = thread::Builder::new().spawn(move || {
@@ -617,9 +622,9 @@ impl Host {
         }
         let now = Instant::now();
         live.next = if !ready {
-            // Each second, and at the latest when the Host stops waiting for Wayland; logind's
+            // At the cadence, and at the latest when the Host stops waiting for Wayland; logind's
             // word wakes it.
-            let next = live.next + TICK;
+            let next = live.next + self.cadence;
             let deadline = self.started + PRESENCE_GRACE;
             if deadline > now {
                 next.min(deadline)
@@ -628,9 +633,10 @@ impl Host {
             }
             .max(now)
         } else if !standby || self.app.is_none() || self.news {
-            // Each second while in use; in Standby, each second to dial the app until it
-            // answers or, with the first sample just taken, once more to send the first Snapshot.
-            (live.next + TICK).max(now)
+            // At the cadence while in use; in Standby, to dial the app until it answers (at the
+            // dial's pace, below) or, with the first sample just taken, once more to send the
+            // first Snapshot.
+            (live.next + self.cadence).max(now)
         } else {
             // The feed's next run, or its end, which wakes the Host; and a look for alerts.
             let feed = if self.feed.running {

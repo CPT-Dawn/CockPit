@@ -251,8 +251,8 @@ class DiskTelemetry(window: Duration) {
 
 /**
  * One reading's recent samples, oldest first, timed by the Host: about the last [window] of them.
- * A sample the Host left out is kept as NaN, so a graph shows the gap. Samples come at about one
- * a second, so the ring starts with room for 17 minutes of them and doubles if they come faster.
+ * A sample the Host left out is kept as NaN, so a graph shows the gap. Samples come every 2 s by
+ * default, so the ring starts with room for 34 minutes of them and doubles if they come faster.
  */
 class History(val window: Duration = HISTORY_WINDOW, capacity: Int = 1_024) {
     private var times = LongArray(capacity.coerceAtLeast(2))
