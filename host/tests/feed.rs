@@ -1,4 +1,4 @@
-//! The bar feed: the Host runs `factory bar --json` and relays its document in each Snapshot.
+//! The bar feed: the Host runs `factory cockpit --json` and relays its document in each Snapshot.
 
 mod support;
 
@@ -49,7 +49,45 @@ fn relays_the_bar_feed_unchanged_inside_each_snapshot() {
         line.contains(&format!(r#""feed":{RELAYED}"#)),
         "the feed was not relayed as written: {line}"
     );
-    assert_eq!(rig.factory_runs()[0].1, "bar --json");
+    assert_eq!(rig.factory_runs()[0].1, "cockpit --json");
+}
+
+/// The contract's own v2 example, as `factory cockpit --json` prints it: relayed as it came (in a
+/// Snapshot the rig checks against v1), with each critical row an alert and no critical chip whose section
+/// already has one.
+#[test]
+fn relays_the_cockpit_feed_v2_and_alerts_its_critical_rows() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    let example = contract_dir().join("examples/cockpit-feed-v2/full.json");
+    std::fs::copy(&example, rig.factory_dir().join("feed.json")).unwrap();
+    let expected: Value =
+        serde_json::from_str(&std::fs::read_to_string(&example).unwrap()).unwrap();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+
+    assert_eq!(snapshot["bar_feed"]["stale"], false);
+    assert_eq!(snapshot["bar_feed"]["feed"], expected);
+    let feed_alerts: Vec<&Value> = snapshot["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| {
+            a["source"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("feed:") || s.starts_with("glance:"))
+        })
+        .collect();
+    assert_eq!(
+        feed_alerts,
+        vec![
+            &serde_json::json!({"source": "feed:systems:docker", "tone": "critical", "text": "Systems docker down"}),
+            &serde_json::json!({"source": "feed:ci:OWNER/REPO", "tone": "critical", "text": "CI OWNER/REPO red"}),
+        ]
+    );
 }
 
 #[test]
@@ -179,7 +217,7 @@ fn marks_the_last_good_feed_stale_when_its_run_cannot_start() {
 
     assert_eq!(snapshot["bar_feed"]["feed"], fixture());
     assert_eq!(rig.factory_runs().len(), 1, "{:?}", rig.factory_runs());
-    host.wait_log("cannot start factory bar");
+    host.wait_log("cannot start factory cockpit");
 }
 
 /// No `sleep 1000` the fake factory started outlives a timeout.

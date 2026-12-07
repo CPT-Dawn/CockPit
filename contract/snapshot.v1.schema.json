@@ -201,7 +201,7 @@
       }
     },
     "bar_feed": {
-      "description": "The factory's bar feed, from `factory bar --json`, which the Host runs at most every 30 s. Absent until a run has succeeded.",
+      "description": "The factory's bar feed, from `factory cockpit --json`, which the Host runs at most every 30 s. Absent until a run has succeeded.",
       "type": "object",
       "required": [
         "stale",
