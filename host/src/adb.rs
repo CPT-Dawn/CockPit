@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -118,7 +119,7 @@ fn lists_ready(list: &str, serial: &str) -> bool {
 /// `tcp:<port>` opens the stream, which the server then carries both ways. No listening socket
 /// opens on the PC for it: the adb server's own port, there for any use of adb, is the only one.
 /// The server is the one adb itself uses: on localhost, at ANDROID_ADB_SERVER_PORT or 5037.
-pub fn dial(serial: &str, port: u16) -> Result<TcpStream, String> {
+pub fn dial(serial: &str, port: u16, call: &Call) -> Result<TcpStream, String> {
     let server = std::env::var("ANDROID_ADB_SERVER_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
@@ -126,6 +127,7 @@ pub fn dial(serial: &str, port: u16) -> Result<TcpStream, String> {
     // adb names the device in its errors; the serial stays out of the journal.
     let mask = |e: String| e.replace(serial, "<tablet>");
     let mut stream = connect(server).map_err(|e| format!("cannot reach the adb server: {e}"))?;
+    call.hold(&stream)?;
     let setup = (|| {
         stream.set_read_timeout(Some(DIAL_TIMEOUT))?;
         stream.set_write_timeout(Some(DIAL_TIMEOUT))?;
@@ -139,6 +141,45 @@ pub fn dial(serial: &str, port: u16) -> Result<TcpStream, String> {
         .set_read_timeout(None)
         .map_err(|e| format!("cannot set up the app's link: {e}"))?;
     Ok(stream)
+}
+
+/// A dial the Host can call off from another thread, at any point: before it reaches the adb
+/// server, while it waits on the server, or once it has opened the link and the Host has not yet
+/// taken it in. Calling it off shuts the dial's stream, so the server opens nothing on the tablet,
+/// or closes what it opened.
+#[derive(Default)]
+pub struct Call {
+    state: Mutex<CallState>,
+}
+
+#[derive(Default)]
+struct CallState {
+    off: bool,
+    /// A handle on the dial's stream: shutting it shuts the stream for every handle.
+    stream: Option<TcpStream>,
+}
+
+impl Call {
+    pub fn call_off(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.off = true;
+        if let Some(stream) = state.stream.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// Keeps a handle on `stream`, the dial's link to the adb server; an error once called off.
+    fn hold(&self, stream: &TcpStream) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.off {
+            return Err("the dial was called off".into());
+        }
+        let handle = stream
+            .try_clone()
+            .map_err(|e| format!("cannot keep a handle on the dial: {e}"))?;
+        state.stream = Some(handle);
+        Ok(())
+    }
 }
 
 /// The adb server on localhost: IPv4 first, as adb itself tries.

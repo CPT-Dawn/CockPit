@@ -184,6 +184,7 @@ fn closes_the_apps_link_before_the_pc_sleeps_and_sends_again_on_waking() {
     let host = start_on_logind(&rig, &logind);
     let mut app = host.app();
     app.next_snapshot();
+    app.catch_up();
     logind.prepare_for_sleep(true);
     app.assert_closed(SOON);
     let dialled = rig.dials().len();
@@ -203,6 +204,22 @@ fn closes_the_apps_link_before_the_pc_sleeps_and_sends_again_on_waking() {
 }
 
 #[test]
+fn opens_no_link_when_the_pc_sleeps_during_a_dial() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    std::fs::write(rig.adb_dir().join("dial-delay"), "1.5").unwrap();
+    let logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.app();
+    rig.wait_dials(1);
+
+    logind.prepare_for_sleep(true);
+    logind.wait_released(0);
+
+    app.assert_unlinked(Duration::from_secs(3));
+}
+
+#[test]
 fn delays_sleep_only_until_the_apps_link_is_closed() {
     let rig = Rig::new();
     rig.tablet_present();
@@ -217,6 +234,7 @@ fn delays_sleep_only_until_the_apps_link_is_closed() {
     });
     let mut app = host.app();
     app.next_snapshot();
+    app.catch_up();
     logind.prepare_for_sleep(true);
     logind.wait_released(0);
     // By the time the PC may sleep, the link is already closed.
@@ -377,6 +395,7 @@ fn blacks_out_before_sleep_even_without_a_display_session() {
     let host = start_on_logind(&rig, &logind);
     let mut app = host.app();
     assert_eq!(presence(&app.next_snapshot()), "active");
+    app.catch_up();
     logind.prepare_for_sleep(true);
     logind.wait_released(0);
     app.assert_closed(Duration::from_millis(100));
@@ -390,6 +409,7 @@ fn wakes_up_when_logind_goes_away_while_the_pc_was_about_to_sleep() {
     let host = start_on_logind(&rig, &logind);
     let mut app = host.app();
     app.next_snapshot();
+    app.catch_up();
     logind.prepare_for_sleep(true);
     app.assert_closed(SOON);
     // Its word that the PC woke will never come: the Host must not stay dark for want of it.
@@ -428,6 +448,7 @@ fn closes_the_link_before_sleep_when_the_display_session_has_just_moved() {
     let mut app = host.app();
     app.next_snapshot();
     logind.set_display(OTHER_SESSION_PATH);
+    app.catch_up();
     logind.prepare_for_sleep(true);
     logind.wait_released(0);
     app.assert_closed(Duration::from_millis(100));
@@ -441,6 +462,7 @@ fn wakes_when_the_display_session_moves_while_the_pc_sleeps() {
     let host = start_on_logind(&rig, &logind);
     let mut app = host.app();
     app.next_snapshot();
+    app.catch_up();
     logind.prepare_for_sleep(true);
     app.assert_closed(SOON);
     logind.set_display(OTHER_SESSION_PATH);
@@ -510,6 +532,7 @@ fn closes_the_link_before_sleep_when_the_moved_display_session_cannot_be_read() 
     let mut app = host.app();
     app.next_snapshot();
     logind.set_display(GONE_SESSION_PATH);
+    app.catch_up();
     logind.prepare_for_sleep(true);
     logind.wait_released(0);
     // By the time the PC may sleep, the link is already closed.
@@ -562,6 +585,7 @@ fn sends_nothing_before_it_listens_for_sleep() {
         .next_line(Duration::from_secs(10))
         .expect("no Snapshot once the Host listened");
     check_snapshot(&line);
+    app.catch_up();
     logind.prepare_for_sleep(true);
     app.assert_closed(SOON);
 }

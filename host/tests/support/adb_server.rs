@@ -69,9 +69,21 @@ fn serve(mut stream: TcpStream, dir: &Path, heard: &Mutex<Vec<String>>, links: &
     if dir.join("app-down").exists() {
         return fail(&mut stream, "closed");
     }
+    // Like adb's, a server whose client has gone opens nothing on the tablet.
+    if !waiting(&stream) {
+        return;
+    }
     if stream.write_all(b"OKAY").is_ok() {
         let _ = links.send(stream);
     }
+}
+
+/// True while the client still waits for its answer: it has neither hung up nor shut its end.
+fn waiting(stream: &TcpStream) -> bool {
+    stream.set_nonblocking(true).unwrap();
+    let peeked = stream.peek(&mut [0u8; 1]);
+    stream.set_nonblocking(false).unwrap();
+    matches!(peeked, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
 }
 
 /// True when the fake device list shows `serial` in the `device` state.

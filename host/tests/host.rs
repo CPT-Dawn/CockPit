@@ -694,7 +694,7 @@ fn keeps_dialling_until_the_app_listens_then_stops() {
 }
 
 #[test]
-fn dials_again_at_once_when_the_app_drops_the_link() {
+fn dials_again_soon_after_the_app_drops_the_link() {
     let rig = Rig::new();
     let host = rig.start();
     let mut app = host.app();
@@ -847,7 +847,7 @@ fn dials_no_more_once_the_tablet_leaves_during_its_retries() {
 }
 
 #[test]
-fn closes_a_link_that_opens_after_the_tablet_left() {
+fn opens_no_link_when_the_tablet_leaves_during_a_dial() {
     let rig = Rig::new();
     let host = rig.start();
     let mut app = host.app();
@@ -857,5 +857,21 @@ fn closes_a_link_that_opens_after_the_tablet_left() {
 
     rig.tablet_absent();
 
-    app.assert_closed(Duration::from_secs(5));
+    app.assert_unlinked(Duration::from_secs(3));
+}
+
+#[test]
+fn dials_a_link_that_keeps_dropping_at_most_once_a_second() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(3) {
+        app.hang_up();
+    }
+
+    let dials = rig.dials().len();
+    assert!(dials <= 5, "{dials} dials in about 3 s");
 }

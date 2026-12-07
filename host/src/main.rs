@@ -87,9 +87,9 @@ struct BarFeed<'a> {
 
 enum Event {
     Tablet(bool),
-    /// A dial for the tablet's `arrival`th arrival has ended, with the app's link or why not.
+    /// The dial `call` has ended, with the app's link or why not.
     Dialled {
-        arrival: u64,
+        call: Arc<adb::Call>,
         result: Result<TcpStream, String>,
     },
     /// A link to the app has ended, from either side.
@@ -145,7 +145,6 @@ fn run() -> Result<(), String> {
         root: config.root,
         app: None,
         live: None,
-        arrivals: 0,
         idle: None,
         locked: None,
         started: Instant::now(),
@@ -172,8 +171,9 @@ struct Live {
     /// None until the first tick after an arrival has taken a CPU sample.
     meter: Option<Meter>,
     next: Instant,
-    /// A dial to the app is under way.
-    dialling: bool,
+    /// The dial to the app under way, which the Host calls off when the tablet leaves or the PC
+    /// is about to sleep.
+    dial: Option<Arc<adb::Call>>,
     /// When the next dial may start: a second after the last one started.
     next_dial: Instant,
     /// The dials since the last link have failed, which is logged once.
@@ -203,8 +203,6 @@ struct Host {
     app: Option<App>,
     /// Some while the tablet is present.
     live: Option<Live>,
-    /// Counts arrivals, so a dial can tell that the tablet left and came back meanwhile.
-    arrivals: u64,
     /// Whether Wayland says the seat has gone without input for the idle time; None until it
     /// has said, or failed to.
     idle: Option<bool>,
@@ -226,7 +224,7 @@ struct Host {
 
 /// The link to the app. A thread of its own writes its lines, so an app that reads slowly or
 /// not at all never holds up the Host, nor the PC that waits to sleep; another hears the link
-/// end, so the Host dials again at once, in Standby too.
+/// end, so the Host dials again soon, at most once a second, in Standby too.
 struct App {
     /// For shutting the link down, which also wakes a writer stuck in a write.
     stream: TcpStream,
@@ -353,7 +351,7 @@ impl Host {
     /// Takes in one event. Nothing here blocks, so presence is always current.
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Dialled { arrival, result } => self.dialled(arrival, result),
+            Event::Dialled { call, result } => self.dialled(&call, result),
             Event::Hangup => {
                 if self.app.as_ref().is_some_and(App::closed) {
                     eprintln!("cockpit-host: the app's link ended; dialling again");
@@ -363,12 +361,11 @@ impl Host {
             }
             Event::Tablet(true) => {
                 eprintln!("cockpit-host: tablet ready; dialling the app and measuring");
-                self.arrivals += 1;
                 let now = Instant::now();
                 self.live = Some(Live {
                     meter: None,
                     next: now,
-                    dialling: false,
+                    dial: None,
                     next_dial: now,
                     failing: false,
                 });
@@ -424,8 +421,10 @@ impl Host {
                 eprintln!("cockpit-host: the PC is going to sleep; closing the app's link");
                 self.sleeping = Some(true);
                 // Dropping the app shuts its link down at once, even while its writer is stuck
-                // writing to an app that does not read: nothing here waits on the app.
+                // writing to an app that does not read: nothing here waits on the app. A dial
+                // under way is called off, so no link opens once the PC may sleep.
                 self.app = None;
+                self.call_off_dial();
                 // Only now may the PC sleep.
                 drop(delay);
             }
@@ -439,6 +438,7 @@ impl Host {
                 Some(false) => {}
             },
             Event::Tablet(false) => {
+                self.call_off_dial();
                 if self.live.take().is_some() {
                     eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
                 }
@@ -448,13 +448,24 @@ impl Host {
         }
     }
 
-    /// Takes in the end of a dial: keeps the link it brought, unless the tablet has left since
-    /// the dial started, or the PC is going to sleep, which closes it.
-    fn dialled(&mut self, arrival: u64, result: Result<TcpStream, String>) {
-        let Some(live) = self.live.as_mut().filter(|_| arrival == self.arrivals) else {
+    /// Calls off the dial under way, if any.
+    fn call_off_dial(&mut self) {
+        if let Some(call) = self.live.as_mut().and_then(|live| live.dial.take()) {
+            call.call_off();
+        }
+    }
+
+    /// Takes in the end of a dial: keeps the link it brought, unless the dial was called off
+    /// meanwhile, which has shut that link.
+    fn dialled(&mut self, call: &Arc<adb::Call>, result: Result<TcpStream, String>) {
+        let Some(live) = self.live.as_mut().filter(|live| {
+            live.dial
+                .as_ref()
+                .is_some_and(|dial| Arc::ptr_eq(dial, call))
+        }) else {
             return;
         };
-        live.dialling = false;
+        live.dial = None;
         let stream = match result {
             Ok(stream) => stream,
             Err(e) => {
@@ -465,9 +476,6 @@ impl Host {
                 return;
             }
         };
-        if self.sleeping == Some(true) {
-            return;
-        }
         live.failing = false;
         match App::start(stream, self.events.clone()) {
             Ok(app) => {
@@ -541,18 +549,19 @@ impl Host {
             return;
         }
         let now = Instant::now();
-        if self.app.is_none() && !live.dialling && now >= live.next_dial {
-            live.dialling = true;
+        if self.app.is_none() && live.dial.is_none() && now >= live.next_dial {
             live.next_dial = now + TICK;
-            let (events, serial, arrival) =
-                (self.events.clone(), self.serial.clone(), self.arrivals);
+            let call = Arc::new(adb::Call::default());
+            let (events, serial, ours) = (self.events.clone(), self.serial.clone(), call.clone());
             let dial = thread::Builder::new().spawn(move || {
-                let result = adb::dial(&serial, TABLET_PORT);
-                let _ = events.send(Event::Dialled { arrival, result });
+                let result = adb::dial(&serial, TABLET_PORT, &ours);
+                let _ = events.send(Event::Dialled { call: ours, result });
             });
-            if let Err(e) = dial {
-                eprintln!("cockpit-host: cannot start a dial: {e}; trying again in a second");
-                live.dialling = false;
+            match dial {
+                Ok(_) => live.dial = Some(call),
+                Err(e) => {
+                    eprintln!("cockpit-host: cannot start a dial: {e}; trying again in a second")
+                }
             }
         }
         if !self.feed.running && self.feed.next.is_none_or(|next| now >= next) {

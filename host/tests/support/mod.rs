@@ -621,6 +621,12 @@ impl App {
         }
     }
 
+    /// Reads the Snapshots already sent, so that what the app reads next was sent after now:
+    /// the Host dials as soon as the tablet is present, so Snapshots wait before a test reads.
+    pub fn catch_up(&mut self) {
+        self.drain(Duration::from_millis(100));
+    }
+
     /// Closes the app's end of the link, as an app that stops does; waits for a link first.
     pub fn hang_up(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -690,6 +696,15 @@ impl App {
             if Instant::now() >= deadline {
                 return;
             }
+        }
+    }
+
+    /// Asserts that no link from the Host reaches the app within `within`: it holds none, and
+    /// none that the Host dials opens.
+    pub fn assert_unlinked(&mut self, within: Duration) {
+        assert!(self.link.is_none(), "the app already holds a link");
+        if self.links.lock().unwrap().recv_timeout(within).is_ok() {
+            panic!("a link from the Host reached the app");
         }
     }
 
