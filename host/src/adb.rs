@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const RETRY: Duration = Duration::from_secs(1);
 /// The adb server's port when ANDROID_ADB_SERVER_PORT names none, as adb itself has it.
@@ -120,6 +120,7 @@ fn lists_ready(list: &str, serial: &str) -> bool {
 /// opens on the PC for it: the adb server's own port, there for any use of adb, is the only one.
 /// The server is the one adb itself uses: on localhost, at ANDROID_ADB_SERVER_PORT or 5037.
 pub fn dial(serial: &str, port: u16, call: &Call) -> Result<TcpStream, String> {
+    call.start()?;
     let mut stream = transport(serial, call)?;
     request(&mut stream, &format!("tcp:{port}")).map_err(|e| mask(serial, e))?;
     // From here the stream is the app's: no read gives up, and the Host sets its own writes.
@@ -201,17 +202,37 @@ pub struct Call {
 #[derive(Default)]
 struct CallState {
     off: bool,
+    /// When the dial itself started, once any look for a reverse was over.
+    started: Option<Instant>,
     /// A handle on the dial's stream: shutting it shuts the stream for every handle.
     stream: Option<TcpStream>,
 }
 
 impl Call {
-    pub fn call_off(&self) {
+    /// Calls the dial off; returns when the dial itself started, if it had.
+    pub fn call_off(&self) -> Option<Instant> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.off = true;
         if let Some(stream) = state.stream.take() {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
+        state.started
+    }
+
+    /// When the dial itself started, if it has.
+    pub fn started(&self) -> Option<Instant> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).started
+    }
+
+    /// Notes that the dial itself starts now; an error once called off, so a dial the Host no
+    /// longer counts on never starts.
+    fn start(&self) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.off {
+            return Err("the dial was called off".into());
+        }
+        state.started = Some(Instant::now());
+        Ok(())
     }
 
     /// Keeps a handle on `stream`, the dial's link to the adb server; an error once called off.

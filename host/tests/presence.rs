@@ -243,6 +243,50 @@ fn asks_the_tablet_nothing_more_once_the_pc_sleeps_during_the_look_for_a_reverse
 }
 
 #[test]
+fn keeps_its_dial_pace_across_a_dial_the_pcs_sleep_called_off() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    std::fs::write(rig.adb_dir().join("reverse-delay"), "0.8").unwrap();
+    std::fs::write(rig.adb_dir().join("dial-delay"), "1.5").unwrap();
+    let logind = Logind::start(&rig);
+    let _host = start_on_logind(&rig, &logind);
+    rig.wait_dials(1);
+    // The next look for a reverse is quick: the dial after waking may follow at once.
+    std::fs::remove_file(rig.adb_dir().join("reverse-delay")).unwrap();
+
+    logind.prepare_for_sleep(true);
+    logind.wait_released(0);
+    logind.prepare_for_sleep(false);
+    rig.wait_dials(2);
+
+    let times = rig.dial_times();
+    assert!(
+        times[1] - times[0] >= Duration::from_millis(900),
+        "the Host dialled the app again {:?} after its last dial",
+        times[1] - times[0]
+    );
+}
+
+#[test]
+fn back_from_standby_sends_the_news_then_keeps_the_cadence() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.app();
+    app.next_snapshot();
+    logind.set_locked_hint(true);
+    app.snapshot_where(SOON, |s| presence(s) == "locked");
+    // Long enough for the in-use cadence to fall more than a beat behind.
+    std::thread::sleep(Duration::from_secs(5));
+
+    logind.set_locked_hint(false);
+    app.snapshot_where(SOON, |s| presence(s) == "active");
+
+    app.assert_silent(Duration::from_millis(1500));
+}
+
+#[test]
 fn delays_sleep_only_until_the_apps_link_is_closed() {
     let rig = Rig::new();
     rig.tablet_present();

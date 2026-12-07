@@ -94,8 +94,6 @@ enum Event {
         call: Arc<adb::Call>,
         /// The dial looked for a leftover `adb reverse` first, and got an answer.
         swept: bool,
-        /// When the dial itself started, once any look for a reverse was over.
-        started: Instant,
         result: Result<TcpStream, String>,
     },
     /// A link to the app has ended, from either side.
@@ -191,6 +189,16 @@ struct Live {
     /// A leftover `adb reverse` of the app's port has been looked for, and cleared, since the
     /// tablet arrived. Each dial looks first until one look gets an answer.
     swept: bool,
+}
+
+impl Live {
+    /// Keeps the next dial a pace after `call`'s, counted from the dial itself, however long
+    /// the look for a reverse before it took, and whether it ended or was called off.
+    fn paced(&mut self, call: &adb::Call) {
+        if let Some(started) = call.started() {
+            self.next_dial = self.next_dial.max(started + DIAL_PACE);
+        }
+    }
 }
 
 /// The bar feed as the Host relays it.
@@ -369,9 +377,8 @@ impl Host {
             Event::Dialled {
                 call,
                 swept,
-                started,
                 result,
-            } => self.dialled(&call, swept, started, result),
+            } => self.dialled(&call, swept, result),
             Event::Hangup => {
                 if self.app.as_ref().is_some_and(App::closed) {
                     eprintln!("cockpit-host: the app's link ended; dialling again");
@@ -475,20 +482,17 @@ impl Host {
 
     /// Calls off the dial under way, if any.
     fn call_off_dial(&mut self) {
-        if let Some(call) = self.live.as_mut().and_then(|live| live.dial.take()) {
+        if let Some(live) = self.live.as_mut()
+            && let Some(call) = live.dial.take()
+        {
             call.call_off();
+            live.paced(&call);
         }
     }
 
     /// Takes in the end of a dial: keeps the link it brought, unless the dial was called off
     /// meanwhile, which has shut that link.
-    fn dialled(
-        &mut self,
-        call: &Arc<adb::Call>,
-        swept: bool,
-        started: Instant,
-        result: Result<TcpStream, String>,
-    ) {
+    fn dialled(&mut self, call: &Arc<adb::Call>, swept: bool, result: Result<TcpStream, String>) {
         let Some(live) = self.live.as_mut().filter(|live| {
             live.dial
                 .as_ref()
@@ -498,8 +502,7 @@ impl Host {
         };
         live.dial = None;
         live.swept |= swept;
-        // The pace counts from the dial itself, however long the look for a reverse took.
-        live.next_dial = live.next_dial.max(started + DIAL_PACE);
+        live.paced(call);
         let stream = match result {
             Ok(stream) => stream,
             Err(e) => {
@@ -609,12 +612,10 @@ impl Host {
             let sweep = !live.swept;
             let dial = thread::Builder::new().spawn(move || {
                 let swept = sweep && sweep_reverse(&serial, &ours);
-                let started = Instant::now();
                 let result = adb::dial(&serial, TABLET_PORT, &ours);
                 let _ = events.send(Event::Dialled {
                     call: ours,
                     swept,
-                    started,
                     result,
                 });
             });
@@ -641,13 +642,14 @@ impl Host {
             Some(_) if !standby && !beat && !self.news && !fresh => {}
             Some(meter) => {
                 if !standby {
-                    // The next beat: a cadence after this one, or after this news.
-                    live.beat = if beat {
-                        live.beat + self.cadence
+                    // The next beat: a cadence after this one, or after this news. A beat more
+                    // than a cadence late (the PC was in Standby) starts afresh.
+                    let on_time = live.beat + self.cadence;
+                    live.beat = if beat && on_time > now {
+                        on_time
                     } else {
                         now + self.cadence
-                    }
-                    .max(now);
+                    };
                 }
                 // Measured in Standby too, where an alert that arises or clears is news.
                 let system = meter.read();
