@@ -289,7 +289,7 @@ impl Rig {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, request)| !request.starts_with("host:"))
+            .filter(|(_, request)| request.starts_with("tcp:"))
             .map(|(at, _)| *at)
             .collect()
     }
@@ -299,7 +299,7 @@ impl Rig {
     pub fn dials(&self) -> Vec<String> {
         self.adb_requests()
             .into_iter()
-            .filter(|r| !r.starts_with("host:"))
+            .filter(|r| r.starts_with("tcp:"))
             .collect()
     }
 
@@ -318,6 +318,22 @@ impl Rig {
             );
             thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Gives the tablet these `adb reverse` listeners, such as "tcp:47800", as a Host before
+    /// the dial left behind.
+    pub fn set_reverses(&self, listeners: &[&str]) {
+        let text: String = listeners.iter().map(|l| format!("{l}\n")).collect();
+        fs::write(self.adb_dir().join("reverses"), text).unwrap();
+    }
+
+    /// The tablet's `adb reverse` listeners.
+    pub fn reverses(&self) -> Vec<String> {
+        fs::read_to_string(self.adb_dir().join("reverses"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
     }
 
     /// Sets whether the app listens: while it does not, the adb server fails each dial.

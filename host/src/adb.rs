@@ -120,26 +120,68 @@ fn lists_ready(list: &str, serial: &str) -> bool {
 /// opens on the PC for it: the adb server's own port, there for any use of adb, is the only one.
 /// The server is the one adb itself uses: on localhost, at ANDROID_ADB_SERVER_PORT or 5037.
 pub fn dial(serial: &str, port: u16, call: &Call) -> Result<TcpStream, String> {
-    let server = std::env::var("ANDROID_ADB_SERVER_PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(DEFAULT_SERVER_PORT);
     // adb names the device in its errors; the serial stays out of the journal.
     let mask = |e: String| e.replace(serial, "<tablet>");
-    let mut stream = connect(server).map_err(|e| format!("cannot reach the adb server: {e}"))?;
+    let mut stream = server_link()?;
     call.hold(&stream)?;
-    let setup = (|| {
-        stream.set_read_timeout(Some(DIAL_TIMEOUT))?;
-        stream.set_write_timeout(Some(DIAL_TIMEOUT))?;
-        io::Result::Ok(())
-    })();
-    setup.map_err(|e| format!("cannot set up the adb server's link: {e}"))?;
     request(&mut stream, &format!("host:transport:{serial}")).map_err(mask)?;
     request(&mut stream, &format!("tcp:{port}")).map_err(mask)?;
     // From here the stream is the app's: no read gives up, and the Host sets its own writes.
     stream
         .set_read_timeout(None)
         .map_err(|e| format!("cannot set up the app's link: {e}"))?;
+    Ok(stream)
+}
+
+/// Removes a leftover `adb reverse` of `port` from the tablet: true when there was one. Hosts
+/// before the dial set one up, and adbd's listener for it holds the app's port on the tablet,
+/// so every dial would reach adbd, which hangs up at once, instead of the app.
+pub fn clear_reverse(serial: &str, port: u16) -> Result<bool, String> {
+    let mask = |e: String| e.replace(serial, "<tablet>");
+    let mut stream = server_link()?;
+    request(&mut stream, &format!("host:transport:{serial}")).map_err(mask)?;
+    // adbd answers twice: once it has opened the service, then for the removal itself.
+    let service = format!("reverse:killforward:tcp:{port}");
+    request(&mut stream, &service).map_err(mask)?;
+    let mut status = [0u8; 4];
+    stream
+        .read_exact(&mut status)
+        .map_err(|e| format!("the adb server did not answer reverse: {e}"))?;
+    match &status {
+        b"OKAY" => Ok(true),
+        b"FAIL" => {
+            let reason = read_message(&mut stream)
+                .map_err(|e| format!("the adb server did not answer reverse: {e}"))?
+                .unwrap_or_default();
+            if reason.contains("not found") {
+                Ok(false)
+            } else {
+                Err(mask(format!(
+                    "the adb server refused reverse: {}",
+                    reason.trim()
+                )))
+            }
+        }
+        _ => Err(format!(
+            "the adb server answered reverse with {:?}",
+            String::from_utf8_lossy(&status)
+        )),
+    }
+}
+
+/// A link to the adb server whose reads and writes give up after DIAL_TIMEOUT.
+fn server_link() -> Result<TcpStream, String> {
+    let server = std::env::var("ANDROID_ADB_SERVER_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(DEFAULT_SERVER_PORT);
+    let stream = connect(server).map_err(|e| format!("cannot reach the adb server: {e}"))?;
+    let setup = (|| {
+        stream.set_read_timeout(Some(DIAL_TIMEOUT))?;
+        stream.set_write_timeout(Some(DIAL_TIMEOUT))?;
+        io::Result::Ok(())
+    })();
+    setup.map_err(|e| format!("cannot set up the adb server's link: {e}"))?;
     Ok(stream)
 }
 

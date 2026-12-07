@@ -80,9 +80,38 @@ fn dials_the_apps_port_on_the_tablet_through_the_adb_server() {
     assert_eq!(
         rig.adb_requests(),
         vec![
+            // First a look for a leftover adb reverse that would hold the app's port.
+            format!("host:transport:{SERIAL}"),
+            format!("reverse:killforward:tcp:{TABLET_PORT}"),
             format!("host:transport:{SERIAL}"),
             format!("tcp:{TABLET_PORT}")
         ]
+    );
+}
+
+#[test]
+fn clears_a_leftover_adb_reverse_of_the_apps_port_and_says_so_once() {
+    let rig = Rig::new();
+    rig.set_reverses(&[&format!("tcp:{TABLET_PORT}"), "tcp:5000"]);
+    let mut host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    app.next_snapshot();
+    app.next_snapshot();
+
+    assert_eq!(rig.reverses(), vec!["tcp:5000".to_string()]);
+    let said: Vec<_> = host
+        .logged()
+        .iter()
+        .filter(|l| l.contains("adb reverse"))
+        .cloned()
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        !host.logged().iter().any(|l| l.contains("link ended")),
+        "the link flapped: {:?}",
+        host.logged()
     );
 }
 

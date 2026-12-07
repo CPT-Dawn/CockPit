@@ -5,7 +5,10 @@
 //! adb on PATH, and these files in that directory:
 //! - `app-down`: the app is not listening, so `tcp:` fails as adb's does, with "closed";
 //! - `dial-delay`: seconds to wait before answering `tcp:`;
-//! - `transport-fails`: `host:transport:` fails, naming the device as adb does.
+//! - `transport-fails`: `host:transport:` fails, naming the device as adb does;
+//! - `reverses`: the tablet's `adb reverse` listeners, one `tcp:<port>` a line. Like adbd's, one
+//!   holds its port on the tablet, so a `tcp:` dial of that port reaches adbd, which hangs up at
+//!   once, and never the app. `reverse:killforward:tcp:<port>` removes it as adbd does.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -68,11 +71,32 @@ fn serve(
     if let Ok(delay) = fs::read_to_string(dir.join("dial-delay")) {
         thread::sleep(Duration::from_secs_f64(delay.trim().parse().unwrap()));
     }
+    if let Some(listener) = service.strip_prefix("reverse:killforward:") {
+        // adbd opens the service, then answers the request itself.
+        stream.write_all(b"OKAY").unwrap();
+        let reverses = reverses(dir);
+        if !reverses.iter().any(|r| r == listener) {
+            return fail(&mut stream, &format!("listener '{listener}' not found"));
+        }
+        let left: String = reverses
+            .iter()
+            .filter(|r| *r != listener)
+            .map(|r| format!("{r}\n"))
+            .collect();
+        fs::write(dir.join("reverses"), left).unwrap();
+        let _ = stream.write_all(b"OKAY");
+        return;
+    }
     if !service.starts_with("tcp:") {
         return fail(&mut stream, &format!("unknown service {service}"));
     }
     if dir.join("app-down").exists() {
         return fail(&mut stream, "closed");
+    }
+    if reverses(dir).contains(&service) {
+        // adbd's reverse listener holds the port: the stream opens, and ends at once.
+        let _ = stream.write_all(b"OKAY");
+        return;
     }
     // Like adb's, a server whose client has gone opens nothing on the tablet.
     if !waiting(&stream) {
@@ -89,6 +113,15 @@ fn waiting(stream: &TcpStream) -> bool {
     let peeked = stream.peek(&mut [0u8; 1]);
     stream.set_nonblocking(false).unwrap();
     matches!(peeked, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+/// The tablet's `adb reverse` listeners, such as "tcp:47800".
+fn reverses(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("reverses"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
 }
 
 /// True when the fake device list shows `serial` in the `device` state.
