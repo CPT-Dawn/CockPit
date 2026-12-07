@@ -1609,3 +1609,233 @@ fn a_seek_from_a_player_without_a_position_sends_none() {
         assert!(track.get("rate").is_none(), "{track}");
     }
 }
+
+/// Says the player's rate changed to `rate`, as a player does when it plays faster or slower.
+fn signal_rate(connection: &Connection, rate: f64) {
+    let mut changed = HashMap::new();
+    changed.insert("Rate".to_string(), Variant::from(rate));
+    connection
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            &(
+                "org.mpris.MediaPlayer2.Player",
+                changed,
+                Vec::<String>::new(),
+            ),
+        )
+        .unwrap();
+}
+
+/// A player earlier by name than the scripted one, playing First Song from 100 s.
+fn first_player(bus: &Bus) -> Connection {
+    player(
+        bus,
+        "aaa_first",
+        Player {
+            title: "First Song",
+            position: Some(100_000_000),
+            ..song_a()
+        },
+    )
+}
+
+/// Reads every Snapshot for `within`, each of which must carry First Song from 100 s on.
+fn assert_first_song_runs_on(app: &mut App, within: Duration) {
+    let deadline = Instant::now() + within;
+    while let Some(line) = app.next_line(deadline.saturating_duration_since(Instant::now())) {
+        let snapshot = check_snapshot(&line);
+        assert_eq!(title(&snapshot), Some("First Song"), "{snapshot}");
+        let at = position_ms(&snapshot).unwrap();
+        assert!(at >= 100_000, "another player's position went out: {at} ms");
+    }
+}
+
+#[test]
+fn a_player_no_longer_followed_is_not_asked_where_it_is_after_its_rate() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // Song A plays from 30 s; once it signals a new rate, the read of that rate is held back.
+    let position_reads = Arc::new(AtomicU32::new(0));
+    let reads = position_reads.clone();
+    let (music, held) = scripted_player(&bus, move |property, n| match property {
+        "PlaybackStatus" => Some(Variant::from("Playing")),
+        "Metadata" => Some(metadata_titled("Song A")),
+        "Rate" if n == 1 => Some(Variant::from(1.0)),
+        "Position" => {
+            reads.store(n, Ordering::SeqCst);
+            Some(Variant::from(30_000_000i64))
+        }
+        _ => None,
+    });
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    signal_rate(&music, 1.0);
+    let rate = held.recv_timeout(SOON).expect("the new rate asked nothing");
+
+    // While its rate is asked, a player earlier by name plays, and its track is the one sent.
+    let _first = first_player(&bus);
+    app.snapshot_where(SOON, |s| {
+        title(s) == Some("First Song") && position_ms(s).is_some()
+    });
+    let asked = position_reads.load(Ordering::SeqCst);
+    music.reply(&rate.header(), &Variant::from(1.0)).unwrap();
+
+    assert_first_song_runs_on(&mut app, Duration::from_millis(1_500));
+    assert_eq!(
+        position_reads.load(Ordering::SeqCst),
+        asked,
+        "a player no longer followed was asked where it is"
+    );
+}
+
+#[test]
+fn a_player_no_longer_followed_is_not_asked_where_it_is_after_its_track() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // Song A plays from 30 s; once it says its track changed, the read of that track is held
+    // back.
+    let (rate_reads, position_reads) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let reads = (rate_reads.clone(), position_reads.clone());
+    let (music, held) = scripted_player(&bus, move |property, n| match property {
+        "PlaybackStatus" => Some(Variant::from("Playing")),
+        "Metadata" if n == 1 => Some(metadata_titled("Song A")),
+        "Rate" => {
+            reads.0.store(n, Ordering::SeqCst);
+            Some(Variant::from(1.0))
+        }
+        "Position" => {
+            reads.1.store(n, Ordering::SeqCst);
+            Some(Variant::from(30_000_000i64))
+        }
+        _ => None,
+    });
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    invalidate(&music);
+    let track = held
+        .recv_timeout(SOON)
+        .expect("the new track asked nothing");
+
+    // While its track is asked, a player earlier by name plays, and its track is the one sent.
+    let _first = first_player(&bus);
+    app.snapshot_where(SOON, |s| {
+        title(s) == Some("First Song") && position_ms(s).is_some()
+    });
+    let asked = (
+        rate_reads.load(Ordering::SeqCst),
+        position_reads.load(Ordering::SeqCst),
+    );
+    music
+        .reply(&track.header(), &metadata_titled("Song A"))
+        .unwrap();
+
+    assert_first_song_runs_on(&mut app, Duration::from_millis(1_500));
+    assert_eq!(
+        (
+            rate_reads.load(Ordering::SeqCst),
+            position_reads.load(Ordering::SeqCst),
+        ),
+        asked,
+        "a player no longer followed was asked where it is"
+    );
+}
+
+#[test]
+fn a_position_read_before_its_player_stopped_being_followed_is_dropped() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // Song A plays from 30 s; the beat's read of where it is is held back, and so is the read
+    // it is asked once it is followed again.
+    let (music, held) = scripted_player(&bus, |property, n| match property {
+        "PlaybackStatus" => Some(Variant::from("Playing")),
+        "Metadata" => Some(metadata_titled("Song A")),
+        "Rate" => Some(Variant::from(1.0)),
+        "Position" if n == 1 => Some(Variant::from(30_000_000i64)),
+        _ => None,
+    });
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    let beat = held
+        .recv_timeout(SOON)
+        .expect("no beat asked where the track is");
+
+    // While the beat asks, a player earlier by name plays, and its track is the one sent; then
+    // Song A's answer says 200 s.
+    let first = first_player(&bus);
+    app.snapshot_where(SOON, |s| title(s) == Some("First Song"));
+    music
+        .reply(&beat.header(), &Variant::from(200_000_000i64))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+
+    // The first player quits, and Song A is followed again: until it says where it is now, its
+    // track runs on from 30 s, not from what it said while another was followed.
+    drop(first);
+    let snapshot = app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
+    let at = position_ms(&snapshot).unwrap();
+    assert!(
+        at < 100_000,
+        "a position read while another player was followed went out: {at} ms"
+    );
+    held.recv_timeout(SOON)
+        .expect("the player followed again was not asked where it is");
+}
+
+#[test]
+fn a_position_read_before_its_player_stopped_being_followed_is_dropped_though_its_answer_wins_it_back()
+ {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // Song A is paused at 30 s, then says it plays when its track is asked again; that read's
+    // position is held back, and so is the read it is asked once it is followed again.
+    let (music, held) = scripted_player(&bus, |property, n| match property {
+        "PlaybackStatus" if n == 1 => Some(Variant::from("Paused")),
+        "PlaybackStatus" => Some(Variant::from("Playing")),
+        "Metadata" => Some(metadata_titled("Song A")),
+        "Rate" => Some(Variant::from(1.0)),
+        "Position" if n == 1 => Some(Variant::from(30_000_000i64)),
+        _ => None,
+    });
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(30_000));
+    invalidate(&music);
+    let track = held
+        .recv_timeout(SOON)
+        .expect("the new track asked nothing");
+
+    // While it is asked, a player later by name plays, and its track is the one sent; then Song
+    // A's answer says it plays, which makes its track the one sent again, at 200 s.
+    let _last = player(
+        &bus,
+        "zzz_last",
+        Player {
+            title: "Last Song",
+            ..song_a()
+        },
+    );
+    app.snapshot_where(SOON, |s| title(s) == Some("Last Song"));
+    music
+        .reply(&track.header(), &Variant::from(200_000_000i64))
+        .unwrap();
+
+    // Until it says where it is now, its track runs on from 30 s.
+    let snapshot = app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
+    let at = position_ms(&snapshot).unwrap();
+    assert!(
+        at < 100_000,
+        "a position read while another player was followed went out: {at} ms"
+    );
+    held.recv_timeout(SOON)
+        .expect("the player followed again was not asked where it is");
+}
