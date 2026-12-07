@@ -60,6 +60,7 @@ import dev.cptdawn.cockpit.Track
 import dev.cptdawn.cockpit.celsius
 import dev.cptdawn.cockpit.clockText
 import dev.cptdawn.cockpit.countdown
+import dev.cptdawn.cockpit.criticalFirst
 import dev.cptdawn.cockpit.dateText
 import dev.cptdawn.cockpit.diskTotals
 import dev.cptdawn.cockpit.gib
@@ -212,7 +213,7 @@ private fun PlayingPanel(track: Track?) {
 
 @Composable
 private fun AlertsPanel(alerts: List<Alert>, turn: Long) {
-    val ordered = alerts.sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
+    val ordered = alerts.criticalFirst()
     // The panel's width less its padding. More than two lines take turns, the marker in the caption.
     val room = Grid.alerts.width - 28f
     val paging = rememberAlertPaging(ordered, room, lines = 2, gap = 8f, turn = turn, inlineMarker = false)
@@ -590,8 +591,13 @@ private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, teleme
     }
 }
 
-/** Rows a feed column holds (a section header counts as one). */
+/** Rows a feed column holds (a section header counts as one), less the gaps between its sections. */
 private const val FEED_ROWS = 16
+
+/** A feed row's and a gap's height, in design dp, and a column's room in all. */
+private const val ROW_DP = 17f
+private const val GAP_DP = 6f
+private const val COLUMN_DP = FEED_ROWS * ROW_DP
 
 /**
  * A run of one section's rows as a feed column shows it: a section taller than a column goes on in
@@ -608,26 +614,30 @@ data class FeedColumn(val pages: List<List<FeedBlock>>) {
     val blocks: List<FeedBlock> get() = pages.first()
 }
 
-private val SECTION_GAP: Dp = 6.dp
-private val ROW: Dp = 17.dp
+private val SECTION_GAP: Dp = GAP_DP.dp
+private val ROW: Dp = ROW_DP.dp
+
+/** How tall [blocks] stand in a column: each header and row, and the gaps between the blocks. */
+private fun heightOf(blocks: List<FeedBlock>): Float = blocks.sumOf { 1 + it.rows.size } * ROW_DP + (blocks.size - 1).coerceAtLeast(0) * GAP_DP
 
 /**
- * The feed's sections in [count] columns of [FEED_ROWS] rows each (a header takes one; a [stale]
- * feed's first column gives one to its notice), in the factory's order. When whole sections fit,
+ * The feed's sections in [count] columns of [FEED_ROWS] rows each (a header takes one, the gaps
+ * between sections take their share, and a [stale] feed's first column gives a row to its
+ * notice), in the factory's order. When whole sections fit,
  * they split where the tallest column is shortest. When they do not, the rows flow on from column
  * to column, a section going on in the next under its header again; what the last column cannot
  * hold goes on in pages of it, each giving a row to its page marker, so no row is ever lost.
  */
 fun feedColumns(sections: List<Section>, count: Int, stale: Boolean = false): List<FeedColumn> {
     if (sections.isEmpty() || count <= 0) return emptyList()
-    val room = List(count) { if (it == 0 && stale) FEED_ROWS - 1 else FEED_ROWS }
+    val room = List(count) { if (it == 0 && stale) COLUMN_DP - ROW_DP else COLUMN_DP }
     val whole = sections.mapIndexed { s, section -> FeedBlock(section, s, 0, section.rows, continued = false) }
     val balanced = balance(whole, count)
-    if (balanced.withIndex().all { (j, column) -> column.sumOf { 1 + it.rows.size } <= room[j] }) return balanced.map { FeedColumn(listOf(it)) }
+    if (balanced.withIndex().all { (j, column) -> heightOf(column) <= room[j] }) return balanced.map { FeedColumn(listOf(it)) }
     val flowed = flow(sections, room)
     if (flowed.size <= count) return flowed.map { FeedColumn(listOf(it)) }
     // Paged: the last column's pages each give a row to the marker.
-    val paged = flow(sections, room.dropLast(1) + (room.last() - 1))
+    val paged = flow(sections, room.dropLast(1) + (room.last() - ROW_DP))
     return paged.take(count - 1).map { FeedColumn(listOf(it)) } + FeedColumn(paged.drop(count - 1))
 }
 
@@ -658,23 +668,25 @@ private fun balance(blocks: List<FeedBlock>, count: Int): List<List<FeedBlock>> 
     return out
 }
 
-/** Every row in order, filling each column's [room] before the next; past the last column, more of its room, as many as it takes. */
-private fun flow(sections: List<Section>, room: List<Int>): List<List<FeedBlock>> {
+/** Every row in order, filling each column's [room] (in dp) before the next; past the last column, more of its room, as many as it takes. */
+private fun flow(sections: List<Section>, room: List<Float>): List<List<FeedBlock>> {
     fun roomOf(column: Int) = room[minOf(column, room.lastIndex)]
     val columns = mutableListOf(ArrayList<FeedBlock>())
     var left = roomOf(0)
     for ((s, section) in sections.withIndex()) {
         var first = 0
         do {
-            // A header needs a row under it, unless the section has none.
-            val need = if (section.rows.size > first) 2 else 1
+            // A block under another stands a gap below it; a header needs a row under it, unless the section has none.
+            var gap = if (columns.last().isEmpty()) 0f else GAP_DP
+            val need = gap + ROW_DP * (if (section.rows.size > first) 2 else 1)
             if (left < need) {
                 columns += ArrayList<FeedBlock>()
                 left = roomOf(columns.lastIndex)
+                gap = 0f
             }
-            val take = minOf(section.rows.size - first, left - 1)
+            val take = minOf(section.rows.size - first, ((left - gap) / ROW_DP).toInt() - 1)
             columns.last().add(FeedBlock(section, s, first, section.rows.subList(first, first + take), continued = first > 0))
-            left -= 1 + take
+            left -= gap + (1 + take) * ROW_DP
             first += take
         } while (first < section.rows.size)
     }

@@ -181,6 +181,14 @@ class FullViewTest {
     }
 
     @Test
+    fun manySmallSectionsFitTheirColumnsWithTheGapsBetweenThem() {
+        // Eight one-row sections a column: sixteen rows and the seven gaps between them.
+        val sections = List(32) { Section("S$it", listOf(Row.Text("row $it", "ok", Tone.OK))) }
+        val turns = shownOverTurns(readings("v1/full.json").copy(feed = BarFeed(stale = false, chips = emptyList(), sections = sections)), 3)
+        assertEquals(emptyList<String>(), List(32) { "row $it" }.filterNot { row -> turns.any { row in it } })
+    }
+
+    @Test
     fun aTabletAlertShowsBesideTheHostsAndNoneIsAllClear() {
         val base = readings("v1/full.json")
         val texts = shown(base.withTablet(listOf(Alert(Tone.WARN, "Tablet battery 47.0 °C", "tablet:battery-heat"))) as Screen.Readings)
