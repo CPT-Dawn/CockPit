@@ -31,22 +31,44 @@ class ReadoutsTest {
     }
 
     @Test
-    fun aCountdownIsShortAndTicksEverySecondHoweverFarAway() {
+    fun aCountdownReadsHoursAndMinutesRoundedUpWithHoursPastADay() {
         val now = Instant.parse("2026-12-06T18:00:00Z")
-        assertEquals("29m 05s", countdown(now.plusSeconds(29 * 60 + 5), now))
-        assertEquals("2h 35m 59s", countdown(now.plusSeconds(2 * 3_600 + 35 * 60 + 59), now))
-        assertEquals("1d 14h 00m 00s", countdown(now.plusSeconds(86_400 + 14 * 3_600), now))
+        assertEquals("0h 30m", countdown(now.plusSeconds(29 * 60 + 5), now))
+        assertEquals("0h 47m", countdown(now.plusSeconds(47 * 60), now))
+        assertEquals("2h 36m", countdown(now.plusSeconds(2 * 3_600 + 35 * 60 + 59), now))
+        assertEquals("38h 00m", countdown(now.plusSeconds(86_400 + 14 * 3_600), now))
+        assertEquals("62h 14m", countdown(now.plusSeconds(62 * 3_600 + 13 * 60 + 1), now))
+        // The last minute reads as one, down to its last second.
+        assertEquals("0h 01m", countdown(now.plusSeconds(60), now))
+        assertEquals("0h 01m", countdown(now.plusSeconds(1), now))
+        assertEquals("0h 01m", countdown(now.plusMillis(1), now))
+        assertEquals("0h 02m", countdown(now.plusSeconds(61), now))
         assertEquals("now", countdown(now, now))
-        // The contract: the app counts down every second, an hour or a week away too.
+        assertEquals("now", countdown(now.minusSeconds(5), now))
+    }
+
+    @Test
+    fun aCountdownTicksOnceAMinuteAndNeverShowsDaysOrSeconds() {
+        val now = Instant.parse("2026-12-06T18:00:00Z")
         for (away in listOf(59L, 3_600L + 1, 2 * 3_600 + 35 * 60 + 10L, 86_400L + 1, 6 * 86_400 + 23 * 3_600 + 59 * 60 + 59L)) {
-            assertNotEquals("$away s away", countdown(now.plusSeconds(away), now), countdown(now.plusSeconds(away - 1), now))
+            // Within a minute it holds; a minute on it has moved.
+            val minuteStart = (away - 1) / 60 * 60 + 1
+            assertEquals("$away s away", countdown(now.plusSeconds(minuteStart), now), countdown(now.plusSeconds(minuteStart + 59), now))
+            assertNotEquals("$away s away", countdown(now.plusSeconds(away), now), countdown(now.plusSeconds(away + 60), now))
+        }
+        for (away in (1L..200_000L step 37) + 7L * 86_400) {
+            val text = countdown(now.plusSeconds(away), now)
+            assertTrue("$away s away reads '$text'", Regex("""\d+h \d\dm""").matches(text))
         }
     }
 
     @Test
-    fun uptimeCountsDaysOnceItPassesOne() {
-        assertEquals("10 h 45 min", uptime(10 * 3_600 + 45 * 60 + 12))
-        assertEquals("3 d 4 h", uptime(3 * 86_400 + 4 * 3_600 + 59))
+    fun uptimeReadsHoursAndMinutesWithHoursPastADay() {
+        assertEquals("10h 45m", uptime(10 * 3_600 + 45 * 60 + 12))
+        assertEquals("76h 00m", uptime(3 * 86_400 + 4 * 3_600 + 59))
+        assertEquals("74h 12m", uptime(74 * 3_600 + 12 * 60))
+        assertEquals("0h 00m", uptime(59))
+        assertEquals("1000h 01m", uptime(1_000 * 3_600 + 60))
     }
 
     @Test

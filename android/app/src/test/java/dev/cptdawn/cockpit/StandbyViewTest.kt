@@ -54,7 +54,7 @@ class StandbyViewTest {
         val texts = shown(readings("v1/standby.json"))
         val expected = listOf(
             // The clock and date in the PC's zone (+05:30).
-            "23:30", ":01", "Sunday 6 December 2026",
+            "23:30", "Sunday 6 December 2026",
             // Why the CockPit stands by.
             "STANDBY", "PC LOCKED",
             // Every glance by what it watches, with its text.
@@ -65,6 +65,8 @@ class StandbyViewTest {
         assertEquals(emptyList<String>(), expected.filterNot { it in texts })
         // The instruments, the track and the feed's rows stay on the full view.
         assertEquals(emptyList<String>(), listOf("4 CORES", "Song A", "runners").filter { it in texts })
+        // The clock shows no seconds.
+        assertEquals(emptyList<String>(), texts.filter { it.matches(Regex(""":\d\d|\d\d:\d\d:\d\d""")) })
     }
 
     @Test

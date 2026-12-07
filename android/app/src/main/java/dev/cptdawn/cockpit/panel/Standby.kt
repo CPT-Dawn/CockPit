@@ -70,13 +70,12 @@ private fun tiles(count: Int): List<Area> =
     }
 
 private val standbyClock = Type.clock.copy(fontSize = 176.sp, letterSpacing = (-0.04).em)
-private val standbySeconds = Type.seconds.copy(fontSize = 52.sp)
 private val glanceText = Type.title.copy(fontSize = 24.sp, fontFeatureSettings = "tnum")
 private val glanceGlyph = Type.feedValue.copy(fontSize = 20.sp)
 
 /**
  * Standby, while the PC is idle or locked: the clock large, the factory's glances on glass tiles,
- * and the alerts; nothing else moves but the seconds and the alerts' breath, at most 30 times a
+ * and the alerts; nothing else moves but the minutes and the alerts' breath, at most 30 times a
  * second. The window's brightness drops with it (see View).
  */
 @Composable
@@ -131,31 +130,20 @@ private fun Status(presence: Presence) {
     }
 }
 
-/** The time large, the seconds rolling beside it, the date under both. */
+/** The time large, hours and minutes, the date under it. */
 @Composable
 private fun StandbyClock(time: String, date: String) {
     Block(StandbyGrid.clock, Alignment.TopCenter) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                val density = LocalDensity.current
-                val hm = time.substring(0, 5)
-                val big = rememberGlyphs(standbyClock)
-                Rolling(
-                    hm,
-                    standbyClock,
-                    with(density) { Modifier.size(big.width("00:00").toDp(), big.inkHeight.toDp()) }.then(auditedText(hm)),
-                    color = Palette.text.copy(alpha = 0.92f),
-                    alpha = { i -> if (i == 2) 0.6f else 1f },
-                )
-                val seconds = ":" + time.substring(6, 8)
-                val small = rememberGlyphs(standbySeconds)
-                Rolling(
-                    seconds,
-                    standbySeconds,
-                    with(density) { Modifier.padding(start = 14.dp).size(small.width(":00").toDp(), small.inkHeight.toDp()) }.then(auditedText(seconds)),
-                    color = Palette.mint.copy(alpha = 0.8f),
-                )
-            }
+            val density = LocalDensity.current
+            val big = rememberGlyphs(standbyClock)
+            Rolling(
+                time,
+                standbyClock,
+                with(density) { Modifier.size(big.width("00:00").toDp(), big.inkHeight.toDp()) }.then(auditedText(time)),
+                color = Palette.text.copy(alpha = 0.92f),
+                alpha = { i -> if (i == 2) 0.6f else 1f },
+            )
             Spacer(Modifier.height(30.dp))
             Txt(date, Type.title.copy(color = Palette.dim, fontWeight = FontWeight.Light, letterSpacing = 0.04.em))
         }

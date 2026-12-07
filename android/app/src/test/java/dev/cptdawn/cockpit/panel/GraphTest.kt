@@ -30,7 +30,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * A graph draws a series only once its samples make a line: one sample, or two Snapshots two seconds
- * apart (a sliver of a pixel on a ten-minute sparkline, which reads as a stray tick), leave it blank.
+ * apart (a sliver of a pixel on a five-minute sparkline, which reads as a stray tick), leave it blank.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -47,7 +47,10 @@ class GraphTest {
     private fun litPixels(samples: Int, sparkline: Boolean): Int = litPixels(List(samples) { 50.0 + 10 * it }, sparkline)
 
     /** As above, a Snapshot for each of [temperatures], null where the Host left the temperature out. */
-    private fun litPixels(temperatures: List<Double?>, sparkline: Boolean): Int {
+    private fun litPixels(temperatures: List<Double?>, sparkline: Boolean): Int = litColumns(temperatures, sparkline).sum()
+
+    /** As above, the pixels lit in each column of the graph, left to right. */
+    private fun litColumns(temperatures: List<Double?>, sparkline: Boolean): IntArray {
         val telemetry = Telemetry()
         val samples = temperatures.size
         for ((i, celsius) in temperatures.withIndex()) {
@@ -75,10 +78,11 @@ class GraphTest {
         val view = compose.activity.window.decorView
         val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(picture))
-        var lit = 0
+        val left = bounds.left.toInt()
+        val lit = IntArray(bounds.right.toInt() - left)
         for (y in bounds.top.toInt() until bounds.bottom.toInt()) {
-            for (x in bounds.left.toInt() until bounds.right.toInt()) {
-                if (picture.getPixel(x, y) and 0xFFFFFF != 0) lit++
+            for (x in left until bounds.right.toInt()) {
+                if (picture.getPixel(x, y) and 0xFFFFFF != 0) lit[x - left]++
             }
         }
         return lit
@@ -113,5 +117,14 @@ class GraphTest {
     fun aSparklineWithTwoMinutesOfSamplesDrawsItsLine() {
         val lit = litPixels(samples = 60, sparkline = true)
         assertTrue("lit $lit pixels", lit > 0)
+    }
+
+    @Test
+    fun fiveMinutesOfSamplesSpanTheWholeGraph() {
+        // Five minutes of Snapshots two seconds apart: the line runs from the left edge to the right.
+        val columns = litColumns(List(151) { 50.0 }, sparkline = true)
+        val first = columns.indexOfFirst { it > 0 }
+        assertTrue("the line starts at column $first of ${columns.size}", first in 0..columns.size / 20)
+        assertTrue("the line reaches the right edge", columns.takeLast(columns.size / 20).any { it > 0 })
     }
 }

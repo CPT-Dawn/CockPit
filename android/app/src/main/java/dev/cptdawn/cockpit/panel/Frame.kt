@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Telemetry
 import java.util.Random
 import kotlinx.coroutines.delay
-import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -162,7 +161,7 @@ fun DesignFrame(panels: List<Area>, accented: List<Area>, hostSeconds: Long, amb
     BoxWithConstraints(Modifier.fillMaxSize().still { onDrawBehind { drawRect(Palette.void) } }, contentAlignment = Alignment.Center) {
         val scale = min(constraints.maxWidth / DESIGN_WIDTH, constraints.maxHeight / DESIGN_HEIGHT)
         // Both passes walk the orbit by the Host's time, so they never part by a pixel.
-        val (dx, dy) = ORBIT[floor(hostSeconds / ORBIT_SECONDS).toInt().mod(ORBIT.size)]
+        val (dx, dy) = ORBIT[orbitStep(hostSeconds).mod(ORBIT.size.toLong()).toInt()]
         CompositionLocalProvider(LocalDensity provides Density(scale, 1f)) {
             val (screen, audited) = auditArea()
             Box(
@@ -182,7 +181,11 @@ fun DesignFrame(panels: List<Area>, accented: List<Area>, hostSeconds: Long, amb
     }
 }
 
-private const val ORBIT_SECONDS = 90.0
+/** How long the frame rests at each step of its orbit. */
+const val ORBIT_SECONDS = 90L
+
+/** The orbit's step at [hostSecond]: it moves on once every [ORBIT_SECONDS]. */
+fun orbitStep(hostSecond: Long): Long = Math.floorDiv(hostSecond, ORBIT_SECONDS)
 
 /** Whole-pixel offsets the frame walks through, never more than 2 px from home. */
 private val ORBIT = listOf(0 to 0, 1 to 0, 1 to 1, 0 to 1, -1 to 1, -1 to 0, -1 to -1, 0 to -1, 1 to -1, 2 to 0, 0 to 2, -2 to 0, 0 to -2)

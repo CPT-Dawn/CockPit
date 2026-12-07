@@ -23,6 +23,7 @@ import dev.cptdawn.cockpit.panel.Pass
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.time.ZoneId
 
 /**
  * Shows the CockPit. The link runs while the activity is visible and keeps no state of its own.
@@ -84,17 +85,23 @@ class MainActivity : ComponentActivity() {
                 clock.heard(it.generatedAt, heardAt)
                 telemetry.heard(it)
             }
+            // The new readings may bring another offset or reset time: the next wake follows them.
+            if (started) wakes.plan(screen, clock.now(SystemClock.elapsedRealtime()))
         }
     }
 
     private val ticker = Handler(Looper.getMainLooper())
+    private val wakes = Wakes(post = { ticker.postDelayed(tick, it) }, cancel = { ticker.removeCallbacks(tick) }, zone = ZoneId::systemDefault)
 
-    /** Moves the clock and the countdowns on each second of the Host's time, between Snapshots too. */
-    private val tick = object : Runnable {
+    /** Between onStart and onStop, while the ticker runs. */
+    private var started = false
+
+    /** Moves the clock, the countdowns and the page turns on with the Host's time, between Snapshots too (see [Wakes]). */
+    private val tick: Runnable = object : Runnable {
         override fun run() {
             val now = clock.now(SystemClock.elapsedRealtime())
             now?.let { screen = screen.at(it) }
-            ticker.postDelayed(this, 1_000 - (now?.toEpochMilli()?.mod(1_000L) ?: 0L))
+            wakes.plan(screen, now)
         }
     }
 
@@ -129,6 +136,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         link.start()
+        started = true
         ticker.post(tick)
         registerReceiver(batteryWatch, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
@@ -145,6 +153,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         link.stop()
+        started = false
         ticker.removeCallbacks(tick)
         unregisterReceiver(batteryWatch)
         show(Screen.LinkLost)
