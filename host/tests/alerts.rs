@@ -42,7 +42,7 @@ fn some(tone: &str, text: &str) -> Option<(String, String)> {
 }
 
 /// Waits for a Snapshot whose alert from `source` is `wanted`.
-fn until(app: &mut Client, source: &str, wanted: Option<(String, String)>) -> Value {
+fn until(app: &mut App, source: &str, wanted: Option<(String, String)>) -> Value {
     app.snapshot_where(SOON, |s| alert(s, source) == wanted)
 }
 
@@ -84,7 +84,7 @@ fn every_snapshot_carries_an_alerts_list_that_passes_the_contract() {
         rig.base_config()
     ));
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -97,7 +97,7 @@ fn a_hot_cpu_warns_at_90_turns_critical_at_95_and_clears_2_degrees_below() {
     let rig = Rig::new();
     cpu_at(&rig, 70.0);
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     assert_eq!(alert(&app.next_snapshot(), "cpu"), None);
 
@@ -122,7 +122,7 @@ fn a_hot_gpu_warns_at_80_and_turns_critical_at_90() {
     rig.use_fake_gpu();
     gpu_at(&rig, 60.0);
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     assert_eq!(alert(&app.next_snapshot(), "gpu"), None);
 
@@ -140,7 +140,7 @@ fn a_hot_gpu_warns_at_80_and_turns_critical_at_90() {
 fn ram_warns_under_2_gb_available() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     assert_eq!(alert(&app.next_snapshot(), "ram"), None);
 
@@ -191,7 +191,7 @@ fn a_disk_warns_while_fuller_than_the_threshold_and_clears_once_it_is_not() {
         rig.root().display(),
     ));
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let (tone, text) = until_some(&mut app, "disk:/mnt/My Disk");
@@ -205,7 +205,7 @@ fn a_disk_warns_while_fuller_than_the_threshold_and_clears_once_it_is_not() {
 }
 
 /// Waits for a Snapshot with an alert from `source` and returns it as (tone, text).
-fn until_some(app: &mut Client, source: &str) -> (String, String) {
+fn until_some(app: &mut App, source: &str) -> (String, String) {
     let snapshot = app.snapshot_where(SOON, |s| alert(s, source).is_some());
     alert(&snapshot, source).unwrap()
 }
@@ -222,7 +222,7 @@ fn thresholds_from_the_config_override_the_defaults() {
     cpu_at(&rig, 65.0);
     gpu_at(&rig, 56.0);
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -246,7 +246,7 @@ fn every_snapshot_carries_the_thresholds_the_host_judges_with() {
         rig.base_config()
     ));
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -304,7 +304,7 @@ fn a_critical_bar_feed_glance_or_row_is_a_critical_alert() {
     )
     .unwrap();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
@@ -348,7 +348,7 @@ fn an_unreadable_value_in_the_feed_costs_at_most_its_own_item() {
     )
     .unwrap();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
@@ -377,7 +377,7 @@ fn in_standby_sends_an_alert_as_it_arises_and_as_it_clears() {
     rig.tablet_present();
     let compositor = rig.compositor();
     let host = rig.start_on_wayland();
-    let mut app = host.connect();
+    let mut app = host.app();
     compositor.wait_notifications(1);
     compositor.idle();
     app.snapshot_where(SOON, |s| s["presence"] == "idle");
@@ -410,7 +410,7 @@ fn every_feed_alert_has_a_source_of_its_own_that_stays_while_it_lasts() {
     };
     std::fs::write(rig.factory_dir().join("feed.json"), feed("critical")).unwrap();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());

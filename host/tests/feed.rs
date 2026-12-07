@@ -37,7 +37,7 @@ fn relays_the_bar_feed_unchanged_inside_each_snapshot() {
     let rig = Rig::new();
     rig.use_fake_factory();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
@@ -69,7 +69,7 @@ fn sends_no_feed_before_a_run_has_succeeded() {
     rig.use_fake_factory();
     rig.set_factory_mode("fail");
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     rig.wait_factory_runs(1, Duration::from_secs(10));
 
@@ -84,7 +84,7 @@ fn does_not_run_factory_again_when_the_tablet_returns_within_30_seconds() {
     let rig = Rig::new();
     rig.use_fake_factory();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
 
@@ -105,7 +105,7 @@ fn stale_after(mode: &str, config: &str) -> (Rig, Host, Value) {
     rig.use_fake_factory();
     rig.write_config(&format!("{}{config}", rig.base_config()));
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
 
@@ -175,7 +175,7 @@ fn relays_a_number_no_double_holds_as_written() {
     let feed = r#"{"version":1,"glance":[],"sections":[],"future":1e400,"exact":0.10000000000000000000001}"#;
     std::fs::write(rig.factory_dir().join("feed.json"), feed).unwrap();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     // Every line is checked against the schema, 1e400 and all; the feed is then read as text.

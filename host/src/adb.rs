@@ -1,14 +1,19 @@
-//! The tablet's presence, from `adb track-devices`, and the `adb reverse` tunnel.
+//! The tablet's presence, from `adb track-devices`, and the Host's link to the app, dialled
+//! through the adb server.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
-use crate::config::TABLET_PORT;
-
 const RETRY: Duration = Duration::from_secs(1);
+/// The adb server's port when ANDROID_ADB_SERVER_PORT names none, as adb itself has it.
+const DEFAULT_SERVER_PORT: u16 = 5037;
+/// How long reaching the adb server, and each of its answers, may take.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Watches the adb server's device list for `serial` and calls `report` with `true` when it
 /// becomes ready and `false` when it goes, on its own thread, until `report` returns false.
@@ -109,28 +114,105 @@ fn lists_ready(list: &str, serial: &str) -> bool {
     })
 }
 
-/// Points the tablet's app port at the Host's port. Re-running it replaces the old tunnel.
-pub fn reverse(serial: &str, host_port: u16) -> Result<(), String> {
-    let output = Command::new("adb")
-        .args([
-            "-s",
-            serial,
-            "reverse",
-            &format!("tcp:{TABLET_PORT}"),
-            &format!("tcp:{host_port}"),
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run adb: {e}"))?;
-    if output.status.success() {
+/// Opens a stream to `port` on the tablet's loopback, where the app listens, through the adb
+/// server, as `adb forward` does inside: `host:transport:<serial>` picks the tablet, then
+/// `tcp:<port>` opens the stream, which the server then carries both ways. No listening socket
+/// opens on the PC for it: the adb server's own port, there for any use of adb, is the only one.
+/// The server is the one adb itself uses: on localhost, at ANDROID_ADB_SERVER_PORT or 5037.
+pub fn dial(serial: &str, port: u16, call: &Call) -> Result<TcpStream, String> {
+    let server = std::env::var("ANDROID_ADB_SERVER_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(DEFAULT_SERVER_PORT);
+    // adb names the device in its errors; the serial stays out of the journal.
+    let mask = |e: String| e.replace(serial, "<tablet>");
+    let mut stream = connect(server).map_err(|e| format!("cannot reach the adb server: {e}"))?;
+    call.hold(&stream)?;
+    let setup = (|| {
+        stream.set_read_timeout(Some(DIAL_TIMEOUT))?;
+        stream.set_write_timeout(Some(DIAL_TIMEOUT))?;
+        io::Result::Ok(())
+    })();
+    setup.map_err(|e| format!("cannot set up the adb server's link: {e}"))?;
+    request(&mut stream, &format!("host:transport:{serial}")).map_err(mask)?;
+    request(&mut stream, &format!("tcp:{port}")).map_err(mask)?;
+    // From here the stream is the app's: no read gives up, and the Host sets its own writes.
+    stream
+        .set_read_timeout(None)
+        .map_err(|e| format!("cannot set up the app's link: {e}"))?;
+    Ok(stream)
+}
+
+/// A dial the Host can call off from another thread, at any point: before it reaches the adb
+/// server, while it waits on the server, or once it has opened the link and the Host has not yet
+/// taken it in. Calling it off shuts the dial's stream, so the server opens nothing on the tablet,
+/// or closes what it opened.
+#[derive(Default)]
+pub struct Call {
+    state: Mutex<CallState>,
+}
+
+#[derive(Default)]
+struct CallState {
+    off: bool,
+    /// A handle on the dial's stream: shutting it shuts the stream for every handle.
+    stream: Option<TcpStream>,
+}
+
+impl Call {
+    pub fn call_off(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.off = true;
+        if let Some(stream) = state.stream.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// Keeps a handle on `stream`, the dial's link to the adb server; an error once called off.
+    fn hold(&self, stream: &TcpStream) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.off {
+            return Err("the dial was called off".into());
+        }
+        let handle = stream
+            .try_clone()
+            .map_err(|e| format!("cannot keep a handle on the dial: {e}"))?;
+        state.stream = Some(handle);
         Ok(())
-    } else {
-        // adb names the device in its errors; the serial stays out of the journal.
-        let stderr = String::from_utf8_lossy(&output.stderr).replace(serial, "<tablet>");
-        Err(format!(
-            "adb reverse exited with {}: {}",
-            output.status,
-            stderr.trim()
-        ))
+    }
+}
+
+/// The adb server on localhost: IPv4 first, as adb itself tries.
+fn connect(port: u16) -> io::Result<TcpStream> {
+    let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    TcpStream::connect_timeout(&v4, DIAL_TIMEOUT).or_else(|e| {
+        let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, port));
+        TcpStream::connect_timeout(&v6, DIAL_TIMEOUT).map_err(|_| e)
+    })
+}
+
+/// Sends one request of adb's smart-socket protocol (4 hex digits of length, then the request)
+/// and reads the server's answer: OKAY, or FAIL and its reason.
+fn request(stream: &mut TcpStream, request: &str) -> Result<(), String> {
+    let service = request.split(':').next().unwrap_or(request);
+    let failed = |e: io::Error| format!("the adb server did not answer {service}: {e}");
+    stream
+        .write_all(format!("{:04x}{request}", request.len()).as_bytes())
+        .map_err(failed)?;
+    let mut status = [0u8; 4];
+    stream.read_exact(&mut status).map_err(failed)?;
+    match &status {
+        b"OKAY" => Ok(()),
+        b"FAIL" => {
+            let reason = read_message(stream).map_err(failed)?.unwrap_or_default();
+            Err(format!(
+                "the adb server refused {service}: {}",
+                reason.trim()
+            ))
+        }
+        _ => Err(format!(
+            "the adb server answered {service} with {:?}",
+            String::from_utf8_lossy(&status)
+        )),
     }
 }

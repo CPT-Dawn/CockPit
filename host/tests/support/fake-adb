@@ -25,14 +25,6 @@ track-devices)
     sleep 0.05
   done
   ;;
--s)
-  if [ "${3:-}" = reverse ]; then
-    [ -e "$dir/reverse-delay" ] && sleep "$(cat "$dir/reverse-delay")"
-    # Like adb, name the device in the error: the Host must not pass this on.
-    [ -e "$dir/reverse-fails" ] && { echo "adb: error: device '$2' not found" >&2; exit 1; }
-  fi
-  exit 0
-  ;;
 *)
   echo "fake adb: unsupported call: $*" >&2
   exit 1

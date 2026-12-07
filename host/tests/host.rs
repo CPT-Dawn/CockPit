@@ -10,7 +10,7 @@ use support::*;
 fn sends_valid_snapshots_with_ram_and_time_once_the_tablet_is_listed() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -37,7 +37,7 @@ fn sends_the_pcs_utc_offset_for_the_clock() {
     // POSIX TZ: the offset is written west of UTC, so -5:30 is India's +05:30.
     command.env("TZ", "IST-5:30");
     let host = rig.spawn(command);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     assert_eq!(app.next_snapshot()["utc_offset_seconds"], 19_800);
@@ -50,7 +50,7 @@ fn sends_no_utc_offset_beyond_18_hours() {
     // 19 hours east of UTC: POSIX allows it, the contract does not.
     command.env("TZ", "XXX-19");
     let host = rig.spawn(command);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -58,72 +58,131 @@ fn sends_no_utc_offset_beyond_18_hours() {
 }
 
 #[test]
-fn sends_nothing_and_opens_no_tunnel_while_the_tablet_is_absent() {
+fn sends_nothing_and_dials_nothing_while_the_tablet_is_absent() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
 
     app.assert_silent(Duration::from_millis(2500));
 
-    assert_eq!(rig.reverse_calls(), Vec::<String>::new());
+    assert_eq!(rig.adb_requests(), Vec::<String>::new());
 }
 
 #[test]
-fn reverses_the_tablet_port_to_the_host_port_when_the_tablet_appears() {
+fn dials_the_apps_port_on_the_tablet_through_the_adb_server() {
     let rig = Rig::new();
     let host = rig.start();
+    let mut app = host.app();
     rig.tablet_present();
 
-    let calls = rig.wait_reverse_calls(1);
+    app.next_snapshot();
 
     assert_eq!(
-        calls,
-        vec![format!(
-            "-s {SERIAL} reverse tcp:{TABLET_PORT} tcp:{}",
-            host.port
-        )]
+        rig.adb_requests(),
+        vec![
+            format!("host:transport:{SERIAL}"),
+            format!("tcp:{TABLET_PORT}")
+        ]
     );
 }
 
 #[test]
-fn goes_silent_when_the_tablet_leaves_and_reopens_the_tunnel_when_it_returns() {
+fn listens_on_no_port() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     app.next_snapshot();
-    rig.wait_reverse_calls(1);
+
+    let held = sockets_of(host.child.id());
+    let listening: Vec<&String> = held.iter().filter(|s| listening().contains(s)).collect();
+
+    assert!(
+        !held.is_empty(),
+        "the Host holds no socket, not even its link"
+    );
+    assert!(
+        listening.is_empty(),
+        "the Host listens on sockets {listening:?}"
+    );
+}
+
+/// The inodes of the sockets the process `pid` holds open.
+fn sockets_of(pid: u32) -> Vec<String> {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
+        .filter_map(|target| {
+            let target = target.to_str()?;
+            Some(
+                target
+                    .strip_prefix("socket:[")?
+                    .strip_suffix(']')?
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The inodes of every listening socket in this network namespace: TCP over IPv4 and IPv6 in
+/// state 0A (LISTEN), and Unix sockets flagged as accepting connections (__SO_ACCEPTCON).
+fn listening() -> Vec<String> {
+    let table = |name: &str| std::fs::read_to_string(format!("/proc/net/{name}")).unwrap();
+    let mut inodes = Vec::new();
+    for name in ["tcp", "tcp6"] {
+        for line in table(name).lines().skip(1) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields[3] == "0A" {
+                inodes.push(fields[9].to_string());
+            }
+        }
+    }
+    for line in table("unix").lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if u32::from_str_radix(fields[3], 16).unwrap() & 0x0001_0000 != 0 {
+            inodes.push(fields[6].to_string());
+        }
+    }
+    inodes
+}
+
+#[test]
+fn goes_silent_when_the_tablet_leaves_and_dials_again_when_it_returns() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
 
     rig.tablet_absent();
-    app.drain(Duration::from_millis(300));
+    app.assert_ends(Duration::from_secs(5));
     app.assert_silent(Duration::from_millis(2500));
 
     rig.tablet_present();
     app.next_snapshot();
-    let calls = rig.wait_reverse_calls(2);
-    assert_eq!(calls.len(), 2, "one tunnel per arrival: {calls:?}");
-    assert_eq!(calls[0], calls[1]);
+    let dials = rig.dials();
+    assert_eq!(dials.len(), 2, "one dial per arrival: {dials:?}");
 }
 
 #[test]
 fn treats_a_tablet_that_is_listed_but_not_ready_as_absent() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
 
     rig.set_devices(&[(SERIAL, "unauthorized")]);
     app.assert_silent(Duration::from_millis(2500));
     rig.set_devices(&[(SERIAL, "offline")]);
     app.assert_silent(Duration::from_millis(1500));
 
-    assert_eq!(rig.reverse_calls(), Vec::<String>::new());
+    assert_eq!(rig.adb_requests(), Vec::<String>::new());
 }
 
 #[test]
 fn ignores_every_other_device_and_never_sends_it_a_command() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
 
     rig.set_devices(&[(LAB_PHONE, "device")]);
     app.assert_silent(Duration::from_millis(2500));
@@ -133,7 +192,7 @@ fn ignores_every_other_device_and_never_sends_it_a_command() {
     app.drain(Duration::from_millis(300));
     app.assert_silent(Duration::from_millis(1500));
 
-    let calls = rig.adb_calls();
+    let calls = [rig.adb_calls(), rig.adb_requests()].concat();
     assert!(
         calls.iter().all(|c| !c.contains(LAB_PHONE)),
         "the Host addressed the lab's phone: {calls:?}"
@@ -144,7 +203,7 @@ fn ignores_every_other_device_and_never_sends_it_a_command() {
 fn reports_cpu_load_from_the_change_between_two_proc_stat_samples() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     app.next_snapshot();
 
@@ -163,7 +222,7 @@ fn reports_cpu_load_from_the_change_between_two_proc_stat_samples() {
 fn reports_each_cores_load_from_two_proc_stat_samples() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     let first = app.next_snapshot();
     assert!(
@@ -186,7 +245,7 @@ fn reports_each_cores_load_from_two_proc_stat_samples() {
 fn reports_uptime_in_whole_seconds() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -198,7 +257,7 @@ fn reports_uptime_in_whole_seconds() {
 fn reports_network_rates_of_the_physical_links_across_two_samples() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     let first = app.next_snapshot();
     assert!(
@@ -227,7 +286,7 @@ fn reports_network_rates_of_the_physical_links_across_two_samples() {
 fn reports_each_disk_filesystem_once_with_its_usage() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -254,7 +313,7 @@ fn reports_each_disk_filesystem_once_with_its_usage() {
 fn reports_each_disks_io_rate_across_two_samples() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     let first = app.next_snapshot();
     assert!(
@@ -305,7 +364,7 @@ fn reports_the_cpu_package_temperature_from_hwmon_each_second() {
     rig.write_hwmon("hwmon10", "temp1_label", "Package id 0\n");
     rig.write_hwmon("hwmon10", "temp1_input", "88000\n");
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     assert_eq!(
@@ -330,7 +389,7 @@ fn takes_an_amd_cpus_first_temperature_when_none_is_labelled() {
     rig.write_hwmon("hwmon1", "temp3_input", "61000\n");
     rig.write_hwmon("hwmon1", "temp1_input", "55250\n");
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -344,7 +403,7 @@ fn leaves_out_the_cpu_temperature_without_a_cpu_sensor() {
     rig.write_hwmon("hwmon0", "name", "acpitz\n");
     rig.write_hwmon("hwmon0", "temp1_input", "50000\n");
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -363,7 +422,7 @@ fn reports_gpu_load_vram_and_temperature_from_the_gpu_reader() {
     rig.use_fake_gpu();
     rig.write_gpu(r#"{"load_percent": 37, "vram_used_bytes": 2147483648, "vram_total_bytes": 8589934592, "temperature_celsius": 64}"#);
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     assert_eq!(
@@ -387,7 +446,7 @@ fn reports_gpu_load_vram_and_temperature_from_the_gpu_reader() {
 fn leaves_out_the_gpu_and_keeps_sending_without_an_nvidia_gpu() {
     let rig = Rig::new();
     let mut host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     for _ in 0..3 {
@@ -421,7 +480,7 @@ fn runs_no_helper_program_to_measure() {
         std::fs::set_permissions(&path, permissions).unwrap();
     }
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     for _ in 0..3 {
@@ -445,7 +504,7 @@ fn keeps_every_disk_when_a_mount_point_is_not_utf8() {
     mounts.extend_from_slice(b"/dev/sdb1 /mnt/caf\xff ext4 rw,relatime 0 0\n");
     rig.write_proc_bytes("mounts", &mounts);
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -484,7 +543,7 @@ fn counts_a_device_mounted_under_two_names_once() {
         "/dev/mapper/home /a ext4 rw 0 0\n/dev/dm-0 /b ext4 rw 0 0\n/dev/disk/by-uuid/0f1e /c ext4 rw 0 0\n/dev/disk/by-label/Work\\040Disk /d ext4 rw 0 0\n",
     );
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -498,7 +557,7 @@ fn counts_a_device_mounted_under_two_names_once() {
 fn gives_no_rate_rather_than_a_wrong_one_when_counters_reset() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     app.next_snapshot();
 
@@ -533,7 +592,7 @@ fn gives_no_rate_rather_than_a_wrong_one_when_counters_reset() {
 fn gives_no_rate_while_a_link_comes_or_goes() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     app.next_snapshot();
 
@@ -555,7 +614,7 @@ fn gives_no_rate_while_a_link_comes_or_goes() {
 fn finds_the_cpu_sensor_once_it_appears_or_moves() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     assert!(
         app.next_snapshot()["system"]["cpu"]
@@ -585,7 +644,7 @@ fn leaves_out_a_reading_it_cannot_read_and_keeps_sending() {
     let rig = Rig::new();
     std::fs::remove_file(rig.root().join("proc/meminfo")).unwrap();
     let host = rig.start();
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.next_snapshot();
@@ -598,45 +657,61 @@ fn leaves_out_a_reading_it_cannot_read_and_keeps_sending() {
 }
 
 #[test]
-fn reopens_the_tunnel_after_the_adb_server_restarts() {
+fn dials_again_after_the_adb_server_restarts() {
     let rig = Rig::new();
     let mut host = rig.start();
+    let mut app = host.app();
     rig.tablet_present();
-    rig.wait_reverse_calls(1);
+    app.next_snapshot();
 
-    std::fs::write(rig.adb_dir().join("stop-tracking"), "").unwrap();
+    rig.set_flag("stop-tracking", true);
     host.wait_log("track-devices ended");
-    std::fs::remove_file(rig.adb_dir().join("stop-tracking")).unwrap();
+    rig.set_flag("stop-tracking", false);
 
-    let calls = rig.wait_reverse_calls(2);
-    assert_eq!(calls[0], calls[1]);
+    app.snapshot_where(Duration::from_secs(10), |_| rig.dials().len() == 2);
 }
 
 #[test]
-fn retries_the_tunnel_until_adb_reverse_succeeds() {
+fn keeps_dialling_until_the_app_listens_then_stops() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
-    std::fs::write(rig.adb_dir().join("reverse-fails"), "").unwrap();
+    let mut app = host.app();
+    rig.set_app_listening(false);
     rig.tablet_present();
-    rig.wait_reverse_calls(2);
+    let first = rig.wait_dials(2);
 
-    std::fs::remove_file(rig.adb_dir().join("reverse-fails")).unwrap();
-    let settled = rig.wait_reverse_calls(3).len();
+    rig.set_app_listening(true);
     app.next_snapshot();
+    let settled = rig.dials().len();
     std::thread::sleep(Duration::from_millis(2500));
 
+    assert_eq!(first[0], format!("tcp:{TABLET_PORT}"));
     assert_eq!(
-        rig.reverse_calls().len(),
+        rig.dials().len(),
         settled,
-        "the Host kept reversing after it worked"
+        "the Host kept dialling once it had a link"
     );
+}
+
+#[test]
+fn dials_again_soon_after_the_app_drops_the_link() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+
+    app.hang_up();
+
+    app.next_line(Duration::from_millis(1500))
+        .expect("no Snapshot on a new link soon after the app dropped the last");
+    assert_eq!(rig.dials().len(), 2);
 }
 
 #[test]
 fn exits_with_a_message_when_the_config_has_no_serial() {
     let rig = Rig::new();
-    rig.write_config("port = 0\n");
+    rig.write_config("idle_minutes = 5\n");
 
     let output = rig.command().output().unwrap();
 
@@ -645,6 +720,23 @@ fn exits_with_a_message_when_the_config_has_no_serial() {
     assert!(
         stderr.contains("serial"),
         "stderr should name the missing key: {stderr}"
+    );
+}
+
+#[test]
+fn still_starts_on_an_older_config_with_a_port_and_says_it_is_unused() {
+    let rig = Rig::new();
+    rig.write_config(&format!("{}port = 47800\n", rig.base_config()));
+
+    let mut host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    app.next_snapshot();
+    let logged = host.logged().to_vec();
+    assert!(
+        logged.iter().any(|l| l.contains("port is no longer used")),
+        "the Host did not say the port is unused: {logged:?}"
     );
 }
 
@@ -658,7 +750,7 @@ fn reads_its_config_from_the_xdg_config_dir_by_default() {
     cmd.env("XDG_CONFIG_HOME", &xdg);
 
     let host = rig.spawn(cmd);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     app.next_snapshot();
@@ -672,7 +764,7 @@ fn falls_back_to_the_home_config_dir_without_xdg_config_home() {
     std::fs::copy(rig.config(), dir.join("host.toml")).unwrap();
 
     let host = rig.spawn(rig.bare_command());
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     app.next_snapshot();
@@ -682,17 +774,18 @@ fn falls_back_to_the_home_config_dir_without_xdg_config_home() {
 fn never_names_the_tablet_in_its_log() {
     let rig = Rig::new();
     let mut host = rig.start();
-    std::fs::write(rig.adb_dir().join("reverse-fails"), "").unwrap();
+    // Like adb's, the fake server's error names the device.
+    rig.set_flag("transport-fails", true);
     rig.tablet_present();
-    rig.wait_reverse_calls(2);
+    host.wait_log("cannot reach the app");
     rig.tablet_absent();
     host.wait_log("tablet gone");
 
     let logged = host.logged().to_vec();
 
     assert!(
-        logged.iter().any(|l| l.contains("adb reverse")),
-        "the failure was not logged: {logged:?}"
+        logged.iter().any(|l| l.contains("not found")),
+        "the failure was not logged with adb's reason: {logged:?}"
     );
     assert!(
         logged.iter().all(|l| !l.contains(SERIAL)),
@@ -736,53 +829,70 @@ fn its_device_tracker_ends_with_it() {
 }
 
 #[test]
-fn sends_nothing_when_the_tablet_leaves_during_a_tunnel_retry() {
+fn dials_no_more_once_the_tablet_leaves_during_its_retries() {
     let rig = Rig::new();
     let host = rig.start();
-    let mut app = host.connect();
-    std::fs::write(rig.adb_dir().join("reverse-fails"), "").unwrap();
-    std::fs::write(rig.adb_dir().join("reverse-delay"), "1.5").unwrap();
+    let mut app = host.app();
+    rig.set_app_listening(false);
     rig.tablet_present();
-    rig.wait_reverse_calls(2);
+    rig.wait_dials(2);
 
     rig.tablet_absent();
+    std::thread::sleep(Duration::from_millis(500));
+    let left = rig.dials().len();
+    rig.set_app_listening(true);
 
     app.assert_silent(Duration::from_secs(3));
+    assert_eq!(rig.dials().len(), left, "the Host dialled an absent tablet");
 }
 
 #[test]
-fn measures_nothing_when_the_tablet_leaves_while_the_tunnel_opens() {
+fn opens_no_link_when_the_tablet_leaves_during_a_dial() {
     let rig = Rig::new();
-    let mut host = rig.start();
-    let mut app = host.connect();
-    std::fs::write(rig.adb_dir().join("reverse-delay"), "1.5").unwrap();
+    let host = rig.start();
+    let mut app = host.app();
+    std::fs::write(rig.adb_dir().join("dial-delay"), "1.5").unwrap();
     rig.tablet_present();
-    rig.wait_reverse_calls(1);
+    rig.wait_dials(1);
 
-    std::fs::remove_file(rig.root().join("proc/stat")).unwrap();
-    std::fs::remove_file(rig.root().join("proc/meminfo")).unwrap();
     rig.tablet_absent();
 
-    app.assert_silent(Duration::from_secs(3));
-    let logged = host.logged().to_vec();
+    app.assert_unlinked(Duration::from_secs(3));
+}
+
+#[test]
+fn dials_again_once_its_pace_allows_after_a_late_hangup() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+    // Most of the second since the dial has passed: the next may start in about 300 ms.
+    std::thread::sleep(Duration::from_millis(700));
+
+    app.hang_up();
+    let dropped = std::time::Instant::now();
+    rig.wait_dials(2);
+
     assert!(
-        logged.iter().all(|l| !l.contains("cannot read")),
-        "the Host measured while the tablet was gone: {logged:?}"
+        dropped.elapsed() < Duration::from_millis(700),
+        "the Host dialled again {:?} after the link dropped",
+        dropped.elapsed()
     );
 }
 
 #[test]
-fn keeps_at_most_eight_apps_and_closes_the_oldest_for_a_new_one() {
+fn dials_a_link_that_keeps_dropping_at_most_once_a_second() {
     let rig = Rig::new();
     let host = rig.start();
+    let mut app = host.app();
     rig.tablet_present();
-    let mut oldest = host.connect();
-    oldest.next_snapshot();
-    // Each app costs the Host a writer thread of its own, so it keeps only so many.
-    let mut newer: Vec<Client> = (0..8).map(|_| host.connect()).collect();
 
-    oldest.assert_ends(Duration::from_secs(5));
-    for app in &mut newer {
-        app.next_snapshot();
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(3) {
+        app.hang_up();
     }
+
+    let dials = rig.dials().len();
+    assert!(dials <= 5, "{dials} dials in about 3 s");
 }

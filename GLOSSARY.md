@@ -20,6 +20,10 @@ _Avoid_: server, agent, daemon, backend
 One message from the Host: the state the CockPit shows, complete in itself, so a missed one costs nothing.
 _Avoid_: update, event, payload, frame
 
+**Link**:
+The one connection between the Host and the app, which carries the Snapshots. The Host dials it through adb to the app, which listens on the tablet's loopback; the PC listens on no port for it.
+_Avoid_: tunnel, socket
+
 **Alert**:
 A reading the CockPit calls out in its tone colour, on the full view and on Standby: a critical bar-feed item, a Host threshold crossed, or the tablet's own battery running hot or unhealthy.
 _Avoid_: warning, notification, alarm
