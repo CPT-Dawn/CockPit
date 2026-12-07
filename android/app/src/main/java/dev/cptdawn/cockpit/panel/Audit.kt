@@ -45,10 +45,21 @@ class LayoutAudit {
     }
 
     private val shown = LinkedHashSet<Placed>()
+    private val marked = LinkedHashSet<Placed>()
 
     internal fun add(placed: Placed) = shown.add(placed)
 
     internal fun remove(placed: Placed) = shown.remove(placed)
+
+    internal fun mark(placed: Placed) = marked.add(placed)
+
+    internal fun unmark(placed: Placed) = marked.remove(placed)
+
+    /** Every mark drawn now: what the view shows without words, such as a glow or an icon (see [auditedMark]). */
+    fun marks(): List<String> = marked.map { it.text }
+
+    /** Where the mark [name] sits on screen, once laid out. */
+    fun markBounds(name: String): Rect? = marked.firstOrNull { it.text == name }?.bounds
 
     /** Every text on screen now. */
     fun texts(): List<String> = shown.map { it.text }
@@ -63,7 +74,7 @@ class LayoutAudit {
     fun bounds(text: String, ringed: Boolean): Rect? = shown.firstOrNull { it.text == text && (it.area?.round == true) == ringed }?.bounds
 
     fun problems(): List<String> =
-        shown.mapNotNull { p ->
+        (shown + marked).mapNotNull { p ->
             val bounds = p.bounds ?: return@mapNotNull "'${p.text}' was never laid out"
             when {
                 p.cutShort -> "'${p.text}' is cut short"
@@ -112,13 +123,30 @@ internal fun auditedText(text: String, overflows: Boolean = false): Modifier {
     return Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
 }
 
-/** One line of text in a panel, ellipsised if it must be; a test's audit records whether it fits. */
+/**
+ * Records, for a test's audit, a mark drawn without words ([name] says what it shows, such as
+ * "battery:warn:charging"); a [contained] one must stay inside its panel and the screen. Nothing on the tablet.
+ */
 @Composable
-fun Txt(text: String, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false) = Txt(AnnotatedString(text), style, modifier, shrink)
+internal fun auditedMark(name: String, contained: Boolean = true): Modifier {
+    val audit = LocalAudit.current ?: return Modifier
+    val area = if (contained) LocalArea.current else null
+    val screen = if (contained) LocalScreen.current else null
+    val placed = remember(name) { LayoutAudit.Placed(name, area, screen) }
+    DisposableEffect(placed) {
+        audit.mark(placed)
+        onDispose { audit.unmark(placed) }
+    }
+    return Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
+}
 
-/** As above; with [shrink], text too long for its room steps down to 80 % of its size before it is ellipsised. */
+/** One line of text in a panel (or up to [lines], wrapped), ellipsised if it must be; a test's audit records whether it fits. */
 @Composable
-fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false) {
+fun Txt(text: String, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false, lines: Int = 1) = Txt(AnnotatedString(text), style, modifier, shrink, lines)
+
+/** As above; with [shrink], a single line too long for its room steps down to 80 % of its size before it is ellipsised. */
+@Composable
+fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false, lines: Int = 1) {
     val audit = LocalAudit.current
     var audited: Modifier = Modifier
     var onLayout: (TextLayoutResult) -> Unit = {}
@@ -133,9 +161,9 @@ fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, 
         audited = Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
         onLayout = { placed.cutShort = it.hasVisualOverflow }
     }
-    val autoSize = if (shrink) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
+    val autoSize = if (shrink && lines == 1) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
     val hidden = if (LocalPass.current == Pass.LIVE) Modifier.drawWithContent { } else Modifier
-    BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
+    BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = lines, softWrap = lines > 1, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
 }
 
 /** A Nerd Font glyph's ink at [fontSizePx], from its pen position: its advance does not hold it. */

@@ -1,14 +1,27 @@
 package dev.cptdawn.cockpit.panel
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -148,3 +161,117 @@ fun AlertPageMarker(paging: AlertPaging, modifier: Modifier = Modifier.height(30
 
 /** When a pill first showed, in Motion seconds, and whether it sweeps in. */
 data class Arrival(val since: Double, val sweep: Boolean)
+
+/** The quiet positive: a mint beacon with a slow radar sweep. */
+@Composable
+fun AllClear(modifier: Modifier = Modifier) {
+    val motion = LocalMotion.current
+    Box(modifier) {
+        Spacer(
+            Modifier.fillMaxSize().turning(motion, 8.0) {
+                val c = Offset(size.width / 2, size.height / 2)
+                val r = size.minDimension / 2 - 2.dp.toPx()
+                val sweep = Brush.sweepGradient(0f to Color.Transparent, 0.75f to Color.Transparent, 1f to Palette.mint.copy(alpha = 0.35f), center = c)
+                onDrawBehind { drawCircle(sweep, r, c) }
+            },
+        )
+        AllClearBeacon(Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun AllClearBeacon(modifier: Modifier) {
+    val motion = LocalMotion.current
+    Spacer(
+        modifier.live {
+            val c = Offset(size.width / 2, size.height / 2)
+            val r = size.minDimension / 2 - 2.dp.toPx()
+            val hair = Stroke(1.dp.toPx())
+            onDrawBehind {
+                drawCircle(Palette.mint.copy(alpha = 0.16f), r, c, style = hair)
+                drawCircle(Palette.mint.copy(alpha = 0.10f), r * 0.6f, c, style = hair)
+                val ripple = motion.cycle(3.2)
+                val grow = 1f + (r / 4.dp.toPx() - 1f) * ripple
+                scale(grow, c) { drawCircle(Palette.mint.copy(alpha = 0.35f * (1f - ripple)), 4.dp.toPx(), c, style = Stroke(1.dp.toPx() / grow)) }
+                drawCircle(Palette.mint.copy(alpha = 0.25f), 6.dp.toPx(), c)
+                drawCircle(Palette.mint.copy(alpha = 0.6f + 0.3f * motion.breathe(3.2)), 3.5.dp.toPx(), c)
+            }
+        },
+    )
+}
+
+/**
+ * An alert in its tone: a stadium with a breathing border, a dot (or a triangle when critical)
+ * and its text. On [arrival] its fill lifts and settles; one that sweeps in also sends a light
+ * along its border, and a critical one a glow that fades over 2 s. Nothing repeats: after
+ * that only the border breathes, slower than once in two seconds.
+ */
+@Composable
+fun AlertPill(alert: Alert, arrival: Arrival? = null, maxWidth: Float = Float.POSITIVE_INFINITY, modifier: Modifier = Modifier) {
+    val motion = LocalMotion.current
+    val tone = alert.tone.color()
+    val critical = alert.tone == Tone.CRITICAL
+    Row(
+        modifier
+            .height(30.dp)
+            .widthIn(max = maxWidth.dp)
+            .live {
+                val radius = CornerRadius(size.height / 2, size.height / 2)
+                val glyph = Path().apply {
+                    val cx = 14.dp.toPx()
+                    val cy = size.height / 2
+                    val s = 4.5.dp.toPx()
+                    moveTo(cx, cy - s)
+                    lineTo(cx + s, cy + s * 0.8f)
+                    lineTo(cx - s, cy + s * 0.8f)
+                    close()
+                }
+                val hair = Stroke(1.dp.toPx())
+                onDrawBehind {
+                    val age = arrival?.let { (motion.seconds() - it.since).toFloat() } ?: Float.MAX_VALUE
+                    // The arrival: the fill lifts to 0.3 and settles to its 0.12 over 0.8 s.
+                    val lift = 0.18f * (1f - (age / ARRIVAL_FILL).coerceIn(0f, 1f))
+                    drawRoundRect(tone.copy(alpha = 0.12f + lift), cornerRadius = radius)
+                    val breath = 0.55f + 0.35f * motion.breathe(if (critical) 2.4 else 3.2)
+                    drawRoundRect(tone.copy(alpha = breath), cornerRadius = radius, style = hair)
+                    if (arrival?.sweep == true && age < ARRIVAL_SWEEP) {
+                        // A short light runs once along the border, left to right.
+                        val x = size.width * (age / ARRIVAL_SWEEP)
+                        val band = 36.dp.toPx()
+                        val light = Brush.horizontalGradient(
+                            0f to Color.Transparent, 0.5f to Palette.text.copy(alpha = 0.35f), 1f to Color.Transparent,
+                            startX = x - band, endX = x + band,
+                        )
+                        drawRoundRect(light, cornerRadius = radius, style = Stroke(2.dp.toPx()))
+                    }
+                    if (critical && arrival?.sweep == true && age < ARRIVAL_GLOW) {
+                        // Two wider, fainter strokes stand in for a glow, which 8.1 cannot blur cheaply.
+                        val fade = 1f - age / ARRIVAL_GLOW
+                        for ((grow, alpha) in GLOW) {
+                            val g = grow.dp.toPx()
+                            drawRoundRect(
+                                tone.copy(alpha = alpha * fade),
+                                topLeft = Offset(-g / 2, -g / 2),
+                                size = Size(size.width + g, size.height + g),
+                                cornerRadius = CornerRadius(radius.x + g / 2, radius.y + g / 2),
+                                style = Stroke(g / 2),
+                            )
+                        }
+                    }
+                    if (critical) drawPath(glyph, tone) else drawCircle(tone, 3.5.dp.toPx(), Offset(14.dp.toPx(), size.height / 2))
+                }
+            }
+            .padding(start = 26.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(withGlyphs(alert.text), Type.body.copy(color = tone), Modifier.weight(1f, fill = false), shrink = true)
+    }
+}
+
+/** How long a pill's fill takes to settle, its border light to run, and a critical glow to fade, in seconds. */
+private const val ARRIVAL_FILL = 0.8f
+private const val ARRIVAL_SWEEP = 0.5f
+private const val ARRIVAL_GLOW = 2f
+
+/** The glow's strokes: how much wider than the pill, in dp, and how strong at first. */
+private val GLOW = listOf(8f to 0.06f, 4f to 0.12f)

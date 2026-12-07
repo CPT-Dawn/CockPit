@@ -1,6 +1,7 @@
 package dev.cptdawn.cockpit
 
 import java.time.Instant
+import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -16,8 +17,35 @@ val FEED_VERSIONS = setOf(1.0, 2.0)
 /** The factory's judgment of a chip or row, in the bar feed's own words. */
 enum class Tone { OK, BUSY, WARN, CRITICAL, MUTED }
 
-/** The factory's bar feed as the Host relayed it. [stale] means the runs since it failed. */
-data class BarFeed(val stale: Boolean, val chips: List<Chip>, val sections: List<Section>)
+/**
+ * The factory's bar feed as the Host relayed it. [stale] means the runs since it failed. [sources]
+ * holds each row's place (its section's and its own) by the name the Host's Alerts give it; a
+ * feed read off the Link is named over every row the Host saw, including any the app skips.
+ */
+data class BarFeed(val stale: Boolean, val chips: List<Chip>, val sections: List<Section>, val sources: Map<String, Pair<Int, Int>> = rowSources(sections))
+
+/**
+ * Names feed items as the Host names their Alert sources: `<kind>:<part>:<part>`, each part with `%`
+ * and `:` escaped, and an item sharing its name with an earlier one gets `:2`, `:3` after it,
+ * counted over every item of the kind (see the contract's README).
+ */
+private class SourceNames {
+    private val seen = HashMap<String, Int>()
+
+    fun name(kind: String, vararg parts: String): String {
+        val name = kind + parts.joinToString("") { ":" + it.replace("%", "%25").replace(":", "%3A") }
+        val count = seen.merge(name, 1, Int::plus)!!
+        return if (count > 1) "$name:$count" else name
+    }
+}
+
+/** The Host's names for [sections]' rows, as it would give them had it sent just these. */
+fun rowSources(sections: List<Section>): Map<String, Pair<Int, Int>> {
+    val names = SourceNames()
+    val sources = HashMap<String, Pair<Int, Int>>()
+    sections.forEachIndexed { s, section -> section.rows.forEachIndexed { r, row -> sources[names.name("feed", section.id, row.label)] = s to r } }
+    return sources
+}
 
 /** One glance chip. Its [label] is a Nerd Font glyph. */
 data class Chip(val id: String, val label: String, val text: String, val tone: Tone)
@@ -29,6 +57,8 @@ data class Section(
     val error: String? = null,
     /** When the section's numbers went old. */
     val staleSince: Instant? = null,
+    /** What the factory calls the section, which Alert sources name it by. */
+    val id: String = title.lowercase(Locale.ROOT),
 )
 
 sealed interface Row {
@@ -65,10 +95,25 @@ internal fun barFeed(barFeed: JsonObject): BarFeed? {
     val stale = (barFeed["stale"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: return null
     val feed = barFeed["feed"] as? JsonObject ?: return null
     if (feed.number("version")?.doubleOrNull !in FEED_VERSIONS) return null
+    // Rows are named over every section and row the Host walked, read or not, so a row the app
+    // cannot read never shifts the names of those after it.
+    val names = SourceNames()
+    val sources = HashMap<String, Pair<Int, Int>>()
+    val sections = ArrayList<Section>()
+    for (raw in feed["sections"] as? JsonArray ?: JsonArray(emptyList())) {
+        val read = (raw as? JsonObject)?.let(::section)
+        var kept = 0
+        for (rawRow in (raw as? JsonObject)?.get("rows") as? JsonArray ?: JsonArray(emptyList())) {
+            val name = names.name("feed", (raw as? JsonObject)?.text("id").orEmpty(), (rawRow as? JsonObject)?.text("label").orEmpty())
+            if (read != null && (rawRow as? JsonObject)?.let(::row) != null) sources[name] = sections.size to kept++
+        }
+        if (read != null) sections += read
+    }
     return BarFeed(
         stale = stale,
         chips = feed.objects("glance").mapNotNull(::chip),
-        sections = feed.objects("sections").mapNotNull(::section),
+        sections = sections,
+        sources = sources,
     )
 }
 
@@ -94,12 +139,14 @@ private fun chip(chip: JsonObject): Chip? {
 }
 
 private fun section(section: JsonObject): Section? {
+    val title = section.text("title") ?: return null
     return Section(
-        title = section.text("title") ?: return null,
+        title = title,
         rows = section.objects("rows").mapNotNull(::row),
         note = section.text("note"),
         error = section.text("error"),
         staleSince = section.text("stale_since")?.let(::instantOrNull),
+        id = section.text("id") ?: title.lowercase(Locale.ROOT),
     )
 }
 

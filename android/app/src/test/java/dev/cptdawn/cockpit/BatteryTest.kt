@@ -48,4 +48,23 @@ class BatteryTest {
     fun aBatteryThatReportsNothingCallsOutNothing() {
         assertEquals(emptyList<Alert>(), Battery().alerts(tenthsCelsius = null, health = null))
     }
+
+    @Test
+    fun theIconTakesTheToneOfTheBatterysAlertsAndMarksItWhileItCharges() {
+        val battery = Battery()
+        val good = BatteryManager.BATTERY_HEALTH_GOOD
+        assertEquals(TabletBattery(Tone.OK, charging = false), battery.icon(300, good, BatteryManager.BATTERY_STATUS_DISCHARGING))
+        assertEquals(TabletBattery(Tone.OK, charging = true), battery.icon(300, good, BatteryManager.BATTERY_STATUS_CHARGING))
+        // Full on its cable keeps the mark, so a loose cable still shows when it goes.
+        assertEquals(TabletBattery(Tone.OK, charging = true), battery.icon(300, good, BatteryManager.BATTERY_STATUS_FULL))
+        // On a cable that does not charge it, no mark.
+        assertEquals(TabletBattery(Tone.OK, charging = false), battery.icon(300, good, BatteryManager.BATTERY_STATUS_NOT_CHARGING))
+        // Warm past 45 °C: amber, as its Alert warns.
+        assertEquals(TabletBattery(Tone.WARN, charging = true), battery.icon(460, good, BatteryManager.BATTERY_STATUS_CHARGING))
+        // Hot or unhealthy: red, as its Alert is critical, even while warm too.
+        assertEquals(TabletBattery(Tone.CRITICAL, charging = false), battery.icon(480, BatteryManager.BATTERY_HEALTH_OVERHEAT, BatteryManager.BATTERY_STATUS_DISCHARGING))
+        assertEquals(TabletBattery(Tone.CRITICAL, charging = true), battery.icon(300, BatteryManager.BATTERY_HEALTH_DEAD, BatteryManager.BATTERY_STATUS_CHARGING))
+        // Nothing reported yet: fine, and no mark.
+        assertEquals(TabletBattery(Tone.OK, charging = false), battery.icon(null, null, null))
+    }
 }

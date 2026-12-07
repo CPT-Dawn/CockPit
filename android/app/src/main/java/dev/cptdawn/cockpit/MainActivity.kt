@@ -62,21 +62,24 @@ class MainActivity : ComponentActivity() {
     /** The tablet's own alerts, from its battery; they join the Host's on every screen with readings. */
     private val battery = Battery()
     private var tabletAlerts = emptyList<Alert>()
+    private var tabletBattery: TabletBattery? = null
 
     /** Android sends the battery's state when it changes, and its last at once on registering. */
     private val batteryWatch = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val tenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
             val health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, -1).takeIf { it != -1 }
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1).takeIf { it != -1 }
             tabletAlerts = battery.alerts(tenths, health)
-            show(screen.withTablet(tabletAlerts))
+            tabletBattery = battery.icon(tenths, health, status)
+            show(screen.withTablet(tabletAlerts, tabletBattery))
         }
     }
 
     private val link = Link { event ->
         val heardAt = SystemClock.elapsedRealtime()
         runOnUiThread {
-            show(screen.after(event).withTablet(tabletAlerts))
+            show(screen.after(event).withTablet(tabletAlerts, tabletBattery))
             (screen as? Screen.Readings)?.let {
                 clock.heard(it.generatedAt, heardAt)
                 telemetry.heard(it)

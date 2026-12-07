@@ -226,6 +226,16 @@ class ScreenTest {
     }
 
     @Test
+    fun theTabletsBatteryOutlivesEachSnapshot() {
+        val warm = TabletBattery(Tone.WARN, charging = true)
+        val first = (Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings).withTablet(emptyList(), warm)
+        val next = first.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings
+        assertEquals(warm, next.tabletBattery)
+        // A new link's first Snapshot has none until the tablet's own reading joins it again.
+        assertEquals(null, (Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings).tabletBattery)
+    }
+
+    @Test
     fun criticalAlertsComeFirstAndEachToneKeepsItsOrder() {
         val alerts = listOf(Alert(Tone.WARN, "a"), Alert(Tone.CRITICAL, "b"), Alert(Tone.WARN, "c"), Alert(Tone.CRITICAL, "d"))
         assertEquals(listOf("b", "d", "a", "c"), alerts.criticalFirst().map { it.text })

@@ -105,6 +105,17 @@ class FullViewShotTest {
         save(name) { FullView(last, telemetry, zone = ZoneOffset.UTC) }
     }
 
+    /** The cockpit feed v2, with Alerts lighting what they are about and the tablet's battery warm on its cable. */
+    @Test
+    fun theFullViewWithAlertsAsGlows() {
+        assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
+        val base = readings("v1/cockpit-feed.json")
+        val alerts = base.alerts + listOf(Alert(Tone.WARN, "CPU 92 °C", "cpu"), Alert(Tone.CRITICAL, "GPU 91 °C", "gpu"), Alert(Tone.WARN, "Disk /home 93 % full", "disk:/home"))
+        val readings = base.copy(alerts = alerts).withTablet(emptyList(), TabletBattery(Tone.WARN, charging = true)) as Screen.Readings
+        val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
+        save("full-view-glows") { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
+    }
+
     /** Standby with the Lab's glance as the factory sends it. */
     @Test
     fun standbyAsAPicture() {
