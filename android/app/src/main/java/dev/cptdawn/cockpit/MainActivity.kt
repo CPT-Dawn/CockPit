@@ -85,18 +85,23 @@ class MainActivity : ComponentActivity() {
                 clock.heard(it.generatedAt, heardAt)
                 telemetry.heard(it)
             }
+            // The new readings may bring another offset or reset time: the next wake follows them.
+            if (started) wakes.plan(screen, clock.now(SystemClock.elapsedRealtime()))
         }
     }
 
     private val ticker = Handler(Looper.getMainLooper())
+    private val wakes = Wakes(post = { ticker.postDelayed(tick, it) }, cancel = { ticker.removeCallbacks(tick) }, zone = ZoneId::systemDefault)
 
-    /** Moves the clock, the countdowns and the page turns on with the Host's time, between Snapshots too (see [untilNextTick]). */
-    private val tick = object : Runnable {
+    /** Between onStart and onStop, while the ticker runs. */
+    private var started = false
+
+    /** Moves the clock, the countdowns and the page turns on with the Host's time, between Snapshots too (see [Wakes]). */
+    private val tick: Runnable = object : Runnable {
         override fun run() {
             val now = clock.now(SystemClock.elapsedRealtime())
             now?.let { screen = screen.at(it) }
-            val readings = screen as? Screen.Readings
-            ticker.postDelayed(this, if (now != null && readings != null) readings.untilNextTick(now, ZoneId.systemDefault()) else 1_000L)
+            wakes.plan(screen, now)
         }
     }
 
@@ -131,6 +136,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         link.start()
+        started = true
         ticker.post(tick)
         registerReceiver(batteryWatch, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
@@ -147,6 +153,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         link.stop()
+        started = false
         ticker.removeCallbacks(tick)
         unregisterReceiver(batteryWatch)
         show(Screen.LinkLost)

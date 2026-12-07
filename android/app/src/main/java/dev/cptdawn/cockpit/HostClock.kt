@@ -53,3 +53,18 @@ fun Screen.Readings.untilNextTick(now: Instant, fallback: ZoneId): Long {
 }
 
 private const val MINUTE_MS = 60_000L
+
+/**
+ * Keeps one wake pending for the screen, at the next change of what it shows (see [untilNextTick]).
+ * Each tick and each new screen plans it again, so a Snapshot that brings a new offset or reset time
+ * moves the pending wake rather than leaving it where the old readings put it.
+ */
+class Wakes(private val post: (delayMs: Long) -> Unit, private val cancel: () -> Unit, private val zone: () -> ZoneId) {
+    /** [screen] shows now, at the Host's time [now] (null before any Snapshot): drops the pending wake and plans the next. */
+    fun plan(screen: Screen, now: Instant?) {
+        cancel()
+        val readings = screen as? Screen.Readings
+        // Before readings and the Host's time, nothing shown keeps time: look again in a second.
+        post(if (now != null && readings != null) readings.untilNextTick(now, zone()) else 1_000L)
+    }
+}
