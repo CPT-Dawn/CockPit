@@ -327,6 +327,46 @@ fn a_critical_bar_feed_glance_or_row_is_a_critical_alert() {
 }
 
 #[test]
+fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    std::fs::write(
+        rig.factory_dir().join("feed.json"),
+        r#"{"version":1,"glance":[
+            {"id":"agy","label":"y","text":"99%","tone":"critical"},
+            {"id":"ci","label":"z","text":"1 failing","tone":"warn"}],
+          "sections":[
+            {"id":"agy","title":"agy","rows":[
+              {"kind":"meter","label":"5h","value":0.4,"text":"40%","tone":"ok"},
+              {"kind":"meter","label":"weekly","value":0.99,"text":"99%","tone":"critical"}]},
+            {"id":"ci","title":"CI","rows":[
+              {"kind":"meter","label":"runners","value":0.9,"text":"9/10 busy","tone":"critical"}]}]}"#,
+    )
+    .unwrap();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+
+    let feed: Vec<_> = alerts(&snapshot)
+        .into_iter()
+        .filter(|(s, _, _)| s.starts_with("feed:") || s.starts_with("glance:"))
+        .collect();
+    assert_eq!(
+        feed,
+        vec![
+            ("glance:agy".into(), "critical".into(), "agy 99%".into()),
+            (
+                "feed:ci:runners".into(),
+                "critical".into(),
+                "CI runners 9/10 busy".into()
+            ),
+        ]
+    );
+}
+
+#[test]
 fn an_unreadable_value_in_the_feed_costs_at_most_its_own_item() {
     let rig = Rig::new();
     rig.use_fake_factory();

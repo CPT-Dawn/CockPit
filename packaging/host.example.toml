@@ -24,7 +24,8 @@ serial = "YOUR-TABLET-SERIAL"
 
 # When the CockPit calls out a reading, shown here at their defaults. A temperature's alert eases
 # only 2 °C below its threshold, so a reading at the line never flickers.
-# Every critical glance or row of the bar feed is an alert too.
+# Every critical glance or row of the bar feed is an alert too, one per item: a critical glance
+# stands for its section's rows.
 # [alerts]
 # cpu_warn_celsius = 90
 # cpu_critical_celsius = 95
