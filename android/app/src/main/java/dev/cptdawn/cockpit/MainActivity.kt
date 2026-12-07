@@ -69,9 +69,9 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             val tenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
             val health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, -1).takeIf { it != -1 }
-            val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1).takeIf { it != -1 }
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1).takeIf { it != -1 }
             tabletAlerts = battery.alerts(tenths, health)
-            tabletBattery = battery.icon(tenths, health, plugged)
+            tabletBattery = battery.icon(tenths, health, status)
             show(screen.withTablet(tabletAlerts, tabletBattery))
         }
     }

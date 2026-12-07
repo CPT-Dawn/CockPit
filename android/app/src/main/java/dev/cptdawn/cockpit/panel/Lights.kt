@@ -1,6 +1,7 @@
 package dev.cptdawn.cockpit.panel
 
 import dev.cptdawn.cockpit.Alert
+import dev.cptdawn.cockpit.BarFeed
 import dev.cptdawn.cockpit.Section
 import dev.cptdawn.cockpit.Tone
 import java.util.Locale
@@ -38,20 +39,12 @@ data class Lights(val panels: Map<Spot, Tone>, val sections: Map<Int, Tone>, val
 /**
  * Where each Alert's source points (see the Snapshot schema): cpu, gpu, ram and disk:<mount> light
  * their panels, tablet:… the clock's, beside the tablet's battery; glance:<id> lights the section
- * with that id and its panel; feed:<section id>:<row label> lights its row, its section and its panel,
- * the rows named as the Host names them. A tone the app does not know lights as a warning.
+ * with that id and its panel; feed:<section id>:<row label> lights its row (by the Host's name for
+ * it, see [BarFeed.sources]), its section and its panel. A tone the app does not know lights as a warning.
  */
-fun lights(alerts: List<Alert>, sections: List<Section>): Lights {
-    // The Host's names for the rows: a second row of the same name in the feed gets :2, and so on.
-    val rowNamed = HashMap<String, Pair<Int, Int>>()
-    val seen = HashMap<String, Int>()
-    sections.forEachIndexed { s, section ->
-        section.rows.forEachIndexed { r, row ->
-            val name = "feed:" + escape(section.id) + ":" + escape(row.label)
-            val count = seen.merge(name, 1, Int::plus)!!
-            rowNamed[if (count > 1) "$name:$count" else name] = s to r
-        }
-    }
+fun lights(alerts: List<Alert>, feed: BarFeed?): Lights {
+    val sections = feed?.sections.orEmpty()
+    val rowNamed = feed?.sources.orEmpty()
     val panels = HashMap<Spot, Tone>()
     val lit = HashMap<Int, Tone>()
     val rows = HashMap<Pair<Int, Int>, Tone>()
@@ -85,8 +78,6 @@ fun lights(alerts: List<Alert>, sections: List<Section>): Lights {
     }
     return Lights(panels, lit, rows, edge = alerts.any { it.tone == Tone.CRITICAL })
 }
-
-private fun escape(part: String) = part.replace("%", "%25").replace(":", "%3A")
 
 /** A source's first part after its kind, unescaped. */
 private fun firstPart(rest: String) = rest.substringBefore(':').replace("%3A", ":").replace("%25", "%")

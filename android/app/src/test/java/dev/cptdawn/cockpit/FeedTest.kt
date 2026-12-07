@@ -1,8 +1,12 @@
 package dev.cptdawn.cockpit
 
+import dev.cptdawn.cockpit.panel.lights
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -155,5 +159,34 @@ class FeedTest {
 
         assertNull(track.positionMs)
         assertEquals(215_000L, track.lengthMs)
+    }
+
+    @Test
+    fun eachRowKeepsTheHostsNameForItsAlertsBesideRowsAndSectionsTheAppSkips() {
+        val snapshot = Json.parseToJsonElement(File(contract, "examples/v1/full.json").readText()).jsonObject
+        // The Host names every row it walks: an untitled section and rows the app cannot read take names too.
+        val sections = Json.parseToJsonElement(
+            """
+            [
+              {"id": "agy", "rows": [{"kind": "text", "label": "weekly", "text": "1%", "tone": "ok"}]},
+              {"id": "agy", "title": "agy", "rows": [
+                {"kind": "gauge", "label": "weekly", "text": "?", "tone": "ok"},
+                {"kind": "text", "label": "weekly", "text": "41%", "tone": "ok"},
+                "not a row",
+                {"kind": "text", "label": "weekly", "text": "99%", "tone": "critical"}
+              ]}
+            ]
+            """,
+        )
+        val barFeed = snapshot.getValue("bar_feed").jsonObject
+        val feed = JsonObject(barFeed.getValue("feed").jsonObject + ("sections" to sections))
+        val line = JsonObject(snapshot + ("bar_feed" to JsonObject(barFeed + ("feed" to feed)))).toString()
+        val readings = Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings
+
+        assertEquals(listOf(listOf("41%", "99%")), readings.feed!!.sections.map { section -> section.rows.map { it.text } })
+        // feed:agy:weekly is the untitled section's, :2 the gauge's: the 99% row is the fourth "weekly" the Host named.
+        val critical = lights(listOf(Alert(Tone.CRITICAL, "agy weekly 99%", "feed:agy:weekly:4")), readings.feed)
+        assertEquals(mapOf((0 to 1) to Tone.CRITICAL), critical.rows)
+        assertEquals(mapOf((0 to 0) to Tone.WARN), lights(listOf(Alert(Tone.WARN, "agy weekly 41%", "feed:agy:weekly:3")), readings.feed).rows)
     }
 }

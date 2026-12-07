@@ -35,17 +35,18 @@ class Battery {
     }
 
     /**
-     * The battery's icon, from the same readings as [alerts] and the BatteryManager [plugged] source
-     * (0 on battery): in the tone of its worst Alert, OK with none, charging while it is on its
-     * cable (full or not), so a loose cable shows when the mark goes.
+     * The battery's icon, from the same readings as [alerts] and the BatteryManager [status]: in the
+     * tone of its worst Alert, OK with none, and charging while Android says it charges, or that it
+     * is full (which it says only on its cable), so a loose cable shows when the mark goes. On a
+     * cable that does not charge it (Android's "not charging"), no mark.
      */
-    fun icon(tenthsCelsius: Int?, health: Int?, plugged: Int?): TabletBattery {
+    fun icon(tenthsCelsius: Int?, health: Int?, status: Int?): TabletBattery {
         val alerts = alerts(tenthsCelsius, health)
         val tone = when {
             alerts.any { it.tone == Tone.CRITICAL } -> Tone.CRITICAL
             alerts.isNotEmpty() -> Tone.WARN
             else -> Tone.OK
         }
-        return TabletBattery(tone, charging = plugged != null && plugged != 0)
+        return TabletBattery(tone, charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL)
     }
 }

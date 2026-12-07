@@ -204,8 +204,7 @@ class FullViewTest {
             Section("Harnesses", harnesses, error = error, staleSince = stale),
             Section("Host", listOf(Row.Meter("memory", 0.99, "123.4/128.0 GiB", Tone.CRITICAL, until = null), Row.Text("room", "-12.5 GiB", Tone.CRITICAL), Row.Meter("cpu", 1.0, "100%", Tone.CRITICAL, until = null)), error = error, staleSince = stale),
             Section("Lab", listOf(Row.Meter("slots", 1.0, "12/12 active", Tone.BUSY, until = null), Row.Text("phones", "12/12 ready", Tone.OK), Row.Text("stacks memory", "123.4 GiB", Tone.OK)), error = error, staleSince = stale),
-            // A long repository name as GitHub names them, in a CI panel layout E makes narrower than the old column.
-            Section("CI", listOf(Row.Text("owner-name/repository-long-name", "unknown", Tone.MUTED)), error = error, staleSince = stale),
+            Section("CI", listOf(Row.Text("OWNER/REPO-WITH-A-LONG-NAME", "unknown", Tone.MUTED)), error = error, staleSince = stale),
         )
         val turns = shownOverTurns(readings("v1/cockpit-feed.json").copy(feed = BarFeed(stale = true, chips = emptyList(), sections = sections)), 6)
         val labels = harnesses.map { it.label } + listOf("stacks", "memory", "cpu", "slots", "stacks memory", "waiting on owner")
@@ -321,6 +320,27 @@ class FullViewTest {
         assertEquals(emptyList<String>(), texts.filter { it.startsWith("+") })
         // The PC's zone is +05:30.
         assertTrue("a stale section says since when: ${texts.filter { "stale" in it }}", "stale since 22:35" in texts)
+    }
+
+    @Test
+    fun aRowTooLongForItsPanelWrapsUnderItsLabelAndShowsWhole() {
+        // GitHub allows a 39-character owner and a 100-character repository; W is the widest letter.
+        val longest = "W".repeat(39) + "/" + "W".repeat(100)
+        val feed = BarFeed(
+            stale = true,
+            chips = emptyList(),
+            sections = listOf(
+                Section("CI", listOf(Row.Text(longest, "unknown", Tone.MUTED), Row.Text("OWNER/REPO", "red", Tone.CRITICAL)) + List(6) { Row.Text("OWNER/REPOSITORY-$it", "red", Tone.CRITICAL) }, id = "ci"),
+                // The bar feed's free text: a long label and a long value, and a long note under the title.
+                Section("Lab", List(4) { Row.Text("phone slot $it (QPBY) on the far desk", "leased to factory-sweep2-t11$it for the long verify run", Tone.BUSY) }, note = "4 phones leased, 2 stacks up, one of them waiting for its migrations", id = "lab"),
+            ),
+        )
+        val alerts = listOf(Alert(Tone.CRITICAL, "CI $longest unknown", "feed:ci:$longest"))
+        val turns = overTurns(readings("v1/full.json").copy(feed = feed, alerts = alerts), 3) { it.texts() to it.marks() }
+        val texts = turns.flatMap { it.first }
+        val rows = feed.sections.flatMap { section -> section.rows.flatMap { listOf(it.label, it.text) } }
+        assertEquals(emptyList<String>(), (rows + "4 phones leased, 2 stacks up, one of them waiting for its migrations").filterNot { it in texts })
+        assertTrue("the long row glows: ${turns.flatMap { it.second }}", turns.any { "glow:row:ci/$longest:critical" in it.second })
     }
 
     @Test

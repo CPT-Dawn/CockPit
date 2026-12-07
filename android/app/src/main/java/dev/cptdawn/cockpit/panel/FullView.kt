@@ -36,7 +36,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -129,7 +133,7 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             val now = rememberUpdatedState(readings.time)
             val feed = remember(readings.feed) { readings.feed }
             val called = readings.called
-            val lights = remember(called, feed) { lights(called, feed?.sections.orEmpty()) }
+            val lights = remember(called, feed) { lights(called, feed) }
             // Panels with more than their room hold show it a page at a time, on the Host's clock.
             val turn = pageTurn(readings.time.epochSecond)
             PanelGlows(lights.panels)
@@ -682,8 +686,10 @@ private fun FeedPanels(feed: BarFeed?, lights: Lights, now: State<Instant>, zone
 @Composable
 private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<IndexedValue<Section>>, lights: Lights, now: State<Instant>, zone: ZoneId, telemetry: Telemetry, turn: Long) {
     val stale = feed?.stale == true
-    val pages = remember(sections, stale) { feedPages(sections, stale) }
-    Panel(Grid.of(spot), title = null) {
+    val area = Grid.of(spot)
+    val fit = rememberFeedFit(area.width - 2 * 14f)
+    val pages = remember(sections, stale, fit) { feedPages(sections, stale, fit) }
+    Panel(area, title = null) {
         if (sections.isEmpty()) {
             Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) { Caption(name, Palette.muted) }
             Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
@@ -696,13 +702,13 @@ private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<I
         val page = pageAt(turn, pages.size)
         pages.getOrNull(page)?.forEachIndexed { k, block ->
             if (k > 0) Spacer(Modifier.height(SECTION_GAP))
-            SectionHeader(block, stale, zone, lights.sections[block.index])
+            SectionHeader(block, stale, zone, lights.sections[block.index], fit)
             // Changes only when a reset time changes its form, not each second.
             val resets by remember(block.section, now) { derivedStateOf { resetRoom(block.section, now.value) } }
             val labels = meterLabelWidth(block.section)
             block.rows.forEachIndexed { r, row ->
                 val at = block.first + r
-                FeedLine(row, now, telemetry.feedMeter(block.index, at), labels, resets, lights.rows[block.index to at], block.section.id)
+                FeedLine(row, now, telemetry.feedMeter(block.index, at), labels, resets, lights.rows[block.index to at], block.section.id, fit.row(row))
             }
         }
         if (pages.size > 1) {
@@ -732,61 +738,138 @@ private val SECTION_GAP: Dp = GAP_DP.dp
 private val ROW: Dp = ROW_DP.dp
 
 /**
- * The rows a block's header takes: its title's, and a line each for the section's error, stale
- * time and note, which a narrow panel has no room for side by side. A continued block says only
- * "continued", on its title's line.
+ * How many lines a text row takes: one, its [label] and its value side by side ([value] 0), or when
+ * they do not fit, its label's lines over its value's, so a long one wraps rather than being cut.
  */
-private fun headerRows(section: Section, continued: Boolean): Int =
-    if (continued) 1 else 1 + listOfNotNull(section.error, section.staleSince, section.note).size
+data class Lines(val label: Int, val value: Int) {
+    val total: Int get() = label + value
+}
 
-private val FeedBlock.headerRows: Int get() = headerRows(section, continued)
+private val ONE_LINE = Lines(1, 0)
+
+/**
+ * The most lines a wrapped label, value and header note take: a row at its most (twelve) under a
+ * continued header fills the thirteen lines of a stale feed's paged panel, and a header at its
+ * most (ten) fits one too. GitHub's longest repository name, in its widest letters, takes eight.
+ */
+private const val LABEL_LINES = 10
+private const val VALUE_LINES = 2
+private const val NOTE_LINES = 3
+
+/** How many lines each text of a feed panel takes at its width; one each by default, where nothing is measured. */
+open class FeedFit {
+    open fun row(row: FeedRow): Lines = ONE_LINE
+
+    open fun note(text: String): Int = 1
+}
+
+/** The lines under a section's title: its error, stale time and note, each in as many lines as it takes. */
+private fun notes(section: Section, stale: (Instant) -> String): List<String> = listOfNotNull(section.error, section.staleSince?.let(stale), section.note)
+
+/** A stale time's widest form, for measuring before a zone formats it. */
+private fun staleTemplate(at: Instant) = "stale since 00:00"
+
+/**
+ * The rows a block's header takes: its title's, and the lines of the section's error, stale time
+ * and note, each on its own, as a narrow panel has no room for them side by side. A continued
+ * block says only "continued", on its title's line.
+ */
+private fun headerRows(section: Section, continued: Boolean, fit: FeedFit): Int =
+    if (continued) 1 else 1 + notes(section, ::staleTemplate).sumOf { fit.note(it) }
 
 /** How tall [blocks] stand in a panel: each header and row, and the gaps between the blocks. */
-private fun heightOf(blocks: List<FeedBlock>): Float = blocks.sumOf { it.headerRows + it.rows.size } * ROW_DP + (blocks.size - 1).coerceAtLeast(0) * GAP_DP
+private fun heightOf(blocks: List<FeedBlock>, fit: FeedFit): Float =
+    blocks.sumOf { block -> headerRows(block.section, block.continued, fit) + block.rows.sumOf { fit.row(it).total } } * ROW_DP + (blocks.size - 1).coerceAtLeast(0) * GAP_DP
 
 /**
  * A feed panel's [sections] (each with its place in the feed) as pages of blocks, in order: one
  * page when they fit whole, else the rows flow on from page to page, a section going on under its
  * header again, each page giving a row to its page marker, so no row is ever lost. A [stale]
- * feed's panels give a row to its notice.
+ * feed's panels give a row to its notice. [fit] says how many lines each text takes.
  */
-fun feedPages(sections: List<IndexedValue<Section>>, stale: Boolean = false): List<List<FeedBlock>> {
+fun feedPages(sections: List<IndexedValue<Section>>, stale: Boolean = false, fit: FeedFit = FeedFit()): List<List<FeedBlock>> {
     if (sections.isEmpty()) return emptyList()
     val room = PANEL_DP - if (stale) ROW_DP else 0f
     val whole = sections.map { (s, section) -> FeedBlock(section, s, 0, section.rows, continued = false) }
-    if (heightOf(whole) <= room) return listOf(whole)
-    return flow(sections, room - ROW_DP)
+    if (heightOf(whole, fit) <= room) return listOf(whole)
+    return flow(sections, room - ROW_DP, fit)
 }
 
 /** Every row in order, filling each page's [room] (in dp) before the next. */
-private fun flow(sections: List<IndexedValue<Section>>, room: Float): List<List<FeedBlock>> {
+private fun flow(sections: List<IndexedValue<Section>>, room: Float, fit: FeedFit): List<List<FeedBlock>> {
     val pages = mutableListOf(ArrayList<FeedBlock>())
     var left = room
+    fun tall(row: FeedRow) = fit.row(row).total * ROW_DP
     for ((s, section) in sections) {
         var first = 0
+        var started = false
         do {
-            // A block under another stands a gap below it; a header needs a row under it, unless the section has none.
+            // A block under another stands a gap below it; a header needs its next row under it, unless the section has none.
             var gap = if (pages.last().isEmpty()) 0f else GAP_DP
-            val header = headerRows(section, continued = first > 0)
-            val need = gap + ROW_DP * (header + if (section.rows.size > first) 1 else 0)
-            if (left < need) {
+            val header = headerRows(section, continued = started, fit) * ROW_DP
+            if (pages.last().isNotEmpty() && left < gap + header + (section.rows.getOrNull(first)?.let(::tall) ?: 0f)) {
                 pages += ArrayList<FeedBlock>()
                 left = room
                 gap = 0f
             }
-            val take = minOf(section.rows.size - first, ((left - gap) / ROW_DP).toInt() - header)
-            pages.last().add(FeedBlock(section, s, first, section.rows.subList(first, first + take), continued = first > 0))
-            left -= gap + (header + take) * ROW_DP
-            first += take
+            val fresh = pages.last().isEmpty()
+            left -= gap + header
+            var end = first
+            // Past the line limits a row could outgrow even a page of its own: it goes there anyway, so the flow moves on.
+            while (end < section.rows.size && (tall(section.rows[end]) <= left || (fresh && started && end == first))) {
+                left -= tall(section.rows[end])
+                end++
+            }
+            pages.last().add(FeedBlock(section, s, first, section.rows.subList(first, end), continued = started))
+            started = true
+            // A row too tall for what is left under a long header goes on the next page, under its header again.
+            if (end == first && end < section.rows.size) left = -1f
+            first = end
         } while (first < section.rows.size)
     }
     return pages
 }
 
+/** The gap between a text row's label and its value, and the indent of a header's notes. */
+private val VALUE_GAP: Dp = 10.dp
+private val NOTE_INDENT: Dp = 13.dp
+
+/** Measures a feed panel's texts at its [width] (in dp, less its padding), each row once. */
+private class TextFit(private val measurer: TextMeasurer, density: Density, width: Float) : FeedFit() {
+    private val room = with(density) { width.dp.roundToPx() }
+    private val gap = with(density) { VALUE_GAP.roundToPx() }
+    private val noteRoom = with(density) { (width.dp - NOTE_INDENT).roundToPx() }
+    private val rows = HashMap<FeedRow, Lines>()
+
+    private fun width(text: String, style: TextStyle) = measurer.measure(withGlyphs(text), style, maxLines = 1, softWrap = false).size.width
+
+    private fun lines(text: String, style: TextStyle, room: Int, most: Int) =
+        measurer.measure(withGlyphs(text), style, softWrap = true, constraints = Constraints(maxWidth = room)).lineCount.coerceIn(1, most)
+
+    override fun row(row: FeedRow): Lines =
+        if (row !is FeedRow.Text) {
+            ONE_LINE
+        } else {
+            rows.getOrPut(row) {
+                if (width(row.label, Type.feed) + gap + width(row.text, Type.feed) <= room) ONE_LINE else Lines(lines(row.label, Type.feed, room, LABEL_LINES), lines(row.text, Type.feed, room, VALUE_LINES))
+            }
+        }
+
+    override fun note(text: String): Int = if (width(text, Type.small) <= noteRoom) 1 else lines(text, Type.small, noteRoom, NOTE_LINES)
+}
+
+/** How a feed panel [width] dp wide inside its padding fits its texts. */
+@Composable
+private fun rememberFeedFit(width: Float): FeedFit {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(width, measurer, density) { TextFit(measurer, density, width) }
+}
+
 private val hourMinute = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
 @Composable
-private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId, lit: Tone?) {
+private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId, lit: Tone?, fit: FeedFit) {
     val section = block.section
     val trouble = section.error != null || section.staleSince != null || feedStale
     val dot = when {
@@ -805,11 +888,11 @@ private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId, li
         if (block.continued) Txt("continued", Type.small.copy(color = Palette.muted, textAlign = TextAlign.End), Modifier.padding(start = 8.dp))
     }
     if (!block.continued) {
-        val lines = listOfNotNull(section.error, section.staleSince?.let { "stale since " + hourMinute.format(it.atZone(zone)) }, section.note)
-        for (line in lines) {
-            Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.width(13.dp))
-                Txt(withGlyphs(line), Type.small.copy(color = if (trouble) Palette.amber else Palette.muted), shrink = true)
+        for (note in notes(section) { "stale since " + hourMinute.format(it.atZone(zone)) }) {
+            val lines = fit.note(note)
+            Row(Modifier.fillMaxWidth().height(ROW * lines), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(NOTE_INDENT))
+                Txt(withGlyphs(note), Type.small.copy(color = if (trouble) Palette.amber else Palette.muted), shrink = lines == 1, lines = lines)
             }
         }
     }
@@ -829,7 +912,7 @@ private fun meterLabelWidth(section: Section): Dp {
 private val METER_LABEL: Dp = 52.dp
 
 @Composable
-private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth: Dp, resets: String?, lit: Tone?, sectionId: String) {
+private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth: Dp, resets: String?, lit: Tone?, sectionId: String, lines: Lines) {
     // A row an Alert is about glows in its tone behind it.
     val glow = if (lit == null) {
         Modifier
@@ -843,6 +926,14 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
                 drawRoundRect(color.copy(alpha = 0.4f), topLeft = Offset(-4.dp.toPx() + hair / 2, hair / 2), size = Size(size.width + 8.dp.toPx() - hair, size.height - hair), cornerRadius = corner, style = Stroke(hair))
             }
         }
+    }
+    if (row is FeedRow.Text && lines.value > 0) {
+        // Too long for one line: the label, wrapped, over its value at the end.
+        Column(Modifier.fillMaxWidth().height(ROW * lines.total).then(glow), verticalArrangement = Arrangement.SpaceEvenly) {
+            Txt(withGlyphs(row.label), Type.feed, Modifier.fillMaxWidth(), lines = lines.label)
+            Txt(withGlyphs(countingText(row.text)), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.fillMaxWidth(), lines = lines.value)
+        }
+        return
     }
     Row(Modifier.fillMaxWidth().height(ROW).then(glow), verticalAlignment = Alignment.CenterVertically) {
         when (row) {
@@ -859,7 +950,7 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
             is FeedRow.Text -> {
                 // The value keeps its room; a long label (a repository's name) gives way first, shrinking as it must.
                 Txt(withGlyphs(row.label), Type.feed, Modifier.weight(1f), shrink = true)
-                Txt(withGlyphs(countingText(row.text)), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 10.dp), shrink = true)
+                Txt(withGlyphs(countingText(row.text)), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = VALUE_GAP), shrink = true)
             }
         }
     }

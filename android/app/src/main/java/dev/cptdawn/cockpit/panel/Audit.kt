@@ -140,13 +140,13 @@ internal fun auditedMark(name: String, contained: Boolean = true): Modifier {
     return Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
 }
 
-/** One line of text in a panel, ellipsised if it must be; a test's audit records whether it fits. */
+/** One line of text in a panel (or up to [lines], wrapped), ellipsised if it must be; a test's audit records whether it fits. */
 @Composable
-fun Txt(text: String, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false) = Txt(AnnotatedString(text), style, modifier, shrink)
+fun Txt(text: String, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false, lines: Int = 1) = Txt(AnnotatedString(text), style, modifier, shrink, lines)
 
-/** As above; with [shrink], text too long for its room steps down to 80 % of its size before it is ellipsised. */
+/** As above; with [shrink], a single line too long for its room steps down to 80 % of its size before it is ellipsised. */
 @Composable
-fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false) {
+fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false, lines: Int = 1) {
     val audit = LocalAudit.current
     var audited: Modifier = Modifier
     var onLayout: (TextLayoutResult) -> Unit = {}
@@ -161,9 +161,9 @@ fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, 
         audited = Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
         onLayout = { placed.cutShort = it.hasVisualOverflow }
     }
-    val autoSize = if (shrink) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
+    val autoSize = if (shrink && lines == 1) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
     val hidden = if (LocalPass.current == Pass.LIVE) Modifier.drawWithContent { } else Modifier
-    BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
+    BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = lines, softWrap = lines > 1, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
 }
 
 /** A Nerd Font glyph's ink at [fontSizePx], from its pen position: its advance does not hold it. */
