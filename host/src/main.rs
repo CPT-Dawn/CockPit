@@ -183,6 +183,9 @@ struct Live {
     dial: Option<Arc<adb::Call>>,
     /// When the next dial may start: a second after the last one started.
     next_dial: Instant,
+    /// When the cadence next asks for a Snapshot while the PC is in use. A tick before it, for
+    /// a dial, the feed or a hangup, measures and sends nothing unless there is news.
+    beat: Instant,
     /// The dials since the last link have failed, which is logged once.
     failing: bool,
     /// A leftover `adb reverse` of the app's port has been looked for, and cleared, since the
@@ -384,6 +387,7 @@ impl Host {
                     next: now,
                     dial: None,
                     next_dial: now,
+                    beat: now,
                     failing: false,
                     swept: false,
                 });
@@ -626,10 +630,25 @@ impl Host {
             return;
         };
         let fresh = self.app.as_ref().is_some_and(|app| app.fresh);
+        let beat = !standby && now >= live.beat;
         match live.meter.as_mut() {
-            None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
+            None => {
+                live.meter = Some(Meter::start(&self.root, &self.gpu));
+                live.beat = now + self.cadence;
+            }
             Some(_) if !ready => {}
+            // In use, a tick off the beat with no news and no new link has nothing to send.
+            Some(_) if !standby && !beat && !self.news && !fresh => {}
             Some(meter) => {
+                if !standby {
+                    // The next beat: a cadence after this one, or after this news.
+                    live.beat = if beat {
+                        live.beat + self.cadence
+                    } else {
+                        now + self.cadence
+                    }
+                    .max(now);
+                }
                 // Measured in Standby too, where an alert that arises or clears is news.
                 let system = meter.read();
                 let alerts = self.judge.judge(&system, self.feed.last.as_deref());
@@ -637,7 +656,7 @@ impl Host {
                     self.news = true;
                 }
                 // In Standby only news is sent; a link just dialled gets its first.
-                let due = !standby || self.news;
+                let due = beat || self.news;
                 if due || fresh {
                     if due {
                         self.news = false;
@@ -674,10 +693,12 @@ impl Host {
                 next
             }
             .max(now)
-        } else if !standby || self.app.is_none() || self.news {
-            // At the cadence while in use; in Standby, to dial the app until it answers (at the
-            // dial's pace, below) or, with the first sample just taken, once more to send the
-            // first Snapshot.
+        } else if !standby {
+            // The next beat while in use.
+            live.beat.max(now)
+        } else if self.app.is_none() || self.news {
+            // In Standby, to dial the app until it answers (at the dial's pace, below) or, with
+            // the first sample just taken, once more to send the first Snapshot.
             (live.next + self.cadence).max(now)
         } else {
             // The feed's next run, or its end, which wakes the Host; and a look for alerts.
@@ -688,6 +709,10 @@ impl Host {
             };
             feed.min(now + STANDBY_WATCH)
         };
+        // The feed's next run, whatever the cadence: tick by then.
+        if let Some(feed) = self.feed.next.filter(|_| !self.feed.running) {
+            live.next = live.next.min(feed.max(now));
+        }
         // Without a link or a dial, the next dial is due once its pace allows: tick by then.
         if self.app.is_none() && live.dial.is_none() {
             live.next = live.next.min(live.next_dial.max(now));

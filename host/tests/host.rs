@@ -1005,6 +1005,23 @@ fn sends_at_the_cadence_its_config_names() {
 }
 
 #[test]
+fn sends_nothing_between_beats_of_a_slow_cadence_without_news() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    rig.write_config(&format!("{}cadence_ms = 45000\n", rig.base_config()));
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+    app.catch_up();
+
+    // The feed's second run, 30 s after its first, brings the same feed: no news.
+    app.assert_silent(Duration::from_secs(35));
+
+    assert_eq!(rig.factory_runs().len(), 2, "{:?}", rig.factory_runs());
+}
+
+#[test]
 fn refuses_a_cadence_under_a_tenth_of_a_second() {
     let rig = Rig::new();
     rig.write_config(&format!("{}cadence_ms = 50\n", rig.base_config()));
