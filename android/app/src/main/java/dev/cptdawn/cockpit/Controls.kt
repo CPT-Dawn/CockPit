@@ -44,9 +44,9 @@ sealed interface ControlState {
 }
 
 /**
- * Every Control's state machine: idle until touched, then pending until an answer or a Snapshot
- * shows the change (idle again), or until a failed answer or [PENDING_MILLIS] without one (a
- * flash, then idle). A replaced or lost link drops every pending Command. The PC's Snapshots stay
+ * Every Control's state machine: idle until touched, then pending until a Snapshot shows the
+ * change (idle again), or until a failed answer or [PENDING_MILLIS] without the change (a flash,
+ * then idle). A replaced or lost link drops every pending Command. The PC's Snapshots stay
  * the only truth: a Control never shows a state no Snapshot has. Used on the UI thread.
  */
 class Controls(private val send: (String) -> Boolean) {
@@ -90,10 +90,11 @@ class Controls(private val send: (String) -> Boolean) {
     private fun heard(readings: Screen.Readings) {
         for ((control, state) in states.toMap()) {
             if (state !is ControlState.Pending) continue
-            val answer = readings.answer?.takeIf { it.id == state.id }
+            // Only a Snapshot that shows the change settles a Control: an ok answer alone does
+            // not, since something else may have changed the PC back before the Host measured.
             when {
-                answer?.ok == false -> states[control] = ControlState.Flash(state.id)
-                answer != null || shows[control]?.invoke(readings) == true -> states.remove(control)
+                readings.answer?.takeIf { it.id == state.id }?.ok == false -> states[control] = ControlState.Flash(state.id)
+                shows[control]?.invoke(readings) == true -> states.remove(control)
             }
         }
     }

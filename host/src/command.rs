@@ -85,7 +85,8 @@ pub fn parse(line: &[u8]) -> Result<Command, Refused> {
         id: id.clone(),
         error,
     };
-    if doc.remove("version").and_then(|v| v.as_u64()) != Some(1) {
+    // Compared by value, as JSON Schema's const compares numbers: 1.0 is version 1.
+    if doc.remove("version").and_then(|v| v.as_f64()) != Some(1.0) {
         return Err(refuse("unknown version"));
     }
     let Some(id) = id.clone() else {

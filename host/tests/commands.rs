@@ -180,3 +180,58 @@ fn in_standby_a_fan_mode_set_elsewhere_is_news() {
         .expect("no Snapshot for the fans' change in Standby");
     assert_eq!(check_snapshot(&line)["fans"]["mode"], "max");
 }
+
+#[test]
+fn commands_sent_together_each_get_their_own_snapshot_in_turn() {
+    let rig = rig_with_fans();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+    app.catch_up();
+
+    // Three lines in one write, so the Host has them all before it sends a Snapshot.
+    app.send(concat!(
+        r#"{"version":1,"id":"c1","command":"fan_mode","mode":"max"}"#,
+        "\n",
+        r#"{"version":1,"id":"c2","command":"volume","level":2}"#,
+        "\n",
+        r#"{"version":1,"id":"c3","command":"fan_mode","mode":"auto"}"#,
+    ));
+
+    let first = sent_at_once(&mut app);
+    assert_eq!(
+        first["answer"],
+        serde_json::json!({ "id": "c1", "ok": true })
+    );
+    assert_eq!(first["fans"]["mode"], "max");
+    let second = sent_at_once(&mut app);
+    assert_eq!(second["answer"]["id"], "c2");
+    assert_eq!(second["answer"]["ok"], false);
+    assert_eq!(second["fans"]["mode"], "max");
+    let third = sent_at_once(&mut app);
+    assert_eq!(
+        third["answer"],
+        serde_json::json!({ "id": "c3", "ok": true })
+    );
+    assert_eq!(third["fans"]["mode"], "auto");
+    assert_eq!(rig.fan_speed(), "0,0");
+}
+
+#[test]
+fn a_version_written_as_1_0_is_version_1() {
+    let rig = rig_with_fans();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+    app.catch_up();
+
+    app.send(r#"{"version":1.0,"id":"c1","command":"fan_mode","mode":"max"}"#);
+
+    assert_eq!(
+        sent_at_once(&mut app)["answer"],
+        serde_json::json!({ "id": "c1", "ok": true })
+    );
+    assert_eq!(rig.fan_speed(), "100,100");
+}

@@ -854,6 +854,8 @@ fn the_command_schema_takes_each_value_only_in_its_range() {
         command("mic_mute", serde_json::json!({ "muted": false })),
         command("camera", serde_json::json!({ "on": false })),
         command("next", serde_json::json!({})),
+        // JSON Schema compares numbers by value, so 1.0 is version 1: the Host must take it too.
+        serde_json::json!({ "version": 1.0, "id": "c1", "command": "next" }),
     ] {
         assert!(validator.is_valid(&good), "{good}");
     }

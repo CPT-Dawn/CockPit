@@ -197,6 +197,25 @@ class ControlsTest {
     }
 
     @Test
+    fun anOkAnswerSettlesNothingUntilASnapshotShowsTheChange() {
+        connect().use { host ->
+            host.send(with(full, "auto"))
+            bay("cpu").performClick()
+            settle()
+            val id = Json.parseToJsonElement(host.heard()!!).jsonObject["id"]!!.jsonPrimitive.content
+
+            // Something put the fans back before the Host measured: the PC still shows Auto.
+            host.send(with(full, "auto", """{"id":"$id","ok":true}"""))
+            bay("cpu").assert(state("pending"))
+
+            settle(3_000)
+            bay("cpu").assert(state("flash"))
+            settle(1_000)
+            bay("cpu").assert(state("auto"))
+        }
+    }
+
+    @Test
     fun noAnswerWithinThreeSecondsFlashesTheBayBack() {
         connect().use { host ->
             host.send(with(full, "auto"))

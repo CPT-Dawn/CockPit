@@ -12,6 +12,7 @@ mod measure;
 mod presence;
 mod track;
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
@@ -96,6 +97,9 @@ struct BarFeed<'a> {
     feed: &'a RawValue,
 }
 
+/// A line the app sent up a link, without its newline; Err for one longer than a Command may be.
+type Heard = Result<Vec<u8>, ()>;
+
 enum Event {
     Tablet(bool),
     /// The dial `call` has ended, with the app's link or why not.
@@ -111,7 +115,7 @@ enum Event {
     /// longer than a Command may be.
     Command {
         link: Arc<Outbox>,
-        line: Result<Vec<u8>, ()>,
+        line: Heard,
     },
     /// A bar feed run that started at `started` has ended.
     Feed {
@@ -176,6 +180,8 @@ fn run() -> Result<(), String> {
         called: Vec::new(),
         backlight: None,
         answer: None,
+        commands: VecDeque::new(),
+        unsent: false,
         fan_mode: None,
     };
     loop {
@@ -268,6 +274,12 @@ struct Host {
     backlight: Option<f64>,
     /// The answer to the last Command on the current link, which each Snapshot carries.
     answer: Option<Answer>,
+    /// The Commands heard and not yet carried out, each with the link it came up. The Host
+    /// carries out the next only once the last one's answer has gone out in a Snapshot, so each
+    /// Command gets a Snapshot of its own, showing the PC as that Command left it.
+    commands: VecDeque<(Arc<Outbox>, Heard)>,
+    /// The last answer has yet to go out in a Snapshot.
+    unsent: bool,
     /// The Fan mode the app last heard of: a change, made here or elsewhere, is news.
     fan_mode: Option<fans::FanMode>,
 }
@@ -466,7 +478,10 @@ impl Host {
                 });
                 self.news = true;
             }
-            Event::Command { link, line } => self.command(&link, line),
+            Event::Command { link, line } => {
+                self.commands.push_back((link, line));
+                self.next_command();
+            }
             Event::Feed { started, result } => self.feed_ended(started, result),
             Event::Track(track) => {
                 // A position read again on its course goes out with the next beat; anything else
@@ -550,16 +565,22 @@ impl Host {
         }
     }
 
-    /// Carries out a Command the app sent up the link whose outbox is `link`, and sends the app
-    /// a Snapshot at once with its answer, in Standby too. A line from a link the Host no longer
-    /// holds is dropped: only the link it dialed may ask.
-    fn command(&mut self, link: &Arc<Outbox>, line: Result<Vec<u8>, ()>) {
+    /// Carries out the next Command heard, once the last one's answer has gone out, and sends
+    /// the app a Snapshot at once with its answer, in Standby too. A line from a link the Host no
+    /// longer holds is dropped: only the link it dialed may ask.
+    fn next_command(&mut self) {
+        if self.unsent {
+            return;
+        }
+        let Some((link, line)) = self.commands.pop_front() else {
+            return;
+        };
         if !self
             .app
             .as_ref()
-            .is_some_and(|app| Arc::ptr_eq(&app.outbox, link))
+            .is_some_and(|app| Arc::ptr_eq(&app.outbox, &link))
         {
-            return;
+            return self.next_command();
         }
         let heard = line
             .map_err(|()| Refused {
@@ -578,6 +599,7 @@ impl Host {
             eprintln!("cockpit-host: a Command failed: {error}");
         }
         self.answer = Some(answer);
+        self.unsent = true;
         self.tell();
     }
 
@@ -627,6 +649,8 @@ impl Host {
                 self.app = Some(app);
                 // A new link has sent no Command yet.
                 self.answer = None;
+                self.unsent = false;
+                self.commands.clear();
                 self.wake();
             }
             Err(e) => eprintln!("cockpit-host: cannot serve the app's link: {e}; dialling again"),
@@ -793,6 +817,7 @@ impl Host {
                         answer: self.answer.as_ref(),
                     };
                     send(&mut self.app, &snapshot);
+                    self.unsent = false;
                     if !standby {
                         // The next beat: a full cadence after this Snapshot went out, beat or
                         // news, however long measuring it took, so no two Snapshots in use come
@@ -838,6 +863,8 @@ impl Host {
         if self.app.is_none() && live.dial.is_none() {
             live.next = live.next.min(self.next_dial.max(now));
         }
+        // The last answer may have gone out: the next Command waiting may go ahead.
+        self.next_command();
     }
 }
 
