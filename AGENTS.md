@@ -17,6 +17,10 @@ Work is done when the gate passes. `bun run gate` runs it, and `.github/workflow
 
 The gate never touches a device. What only the tablet can show (`bun run deploy`, the live demo) is checked by hand once the tablet is plugged in, inside the rules of ADR 0001.
 
+## Flakes
+
+- Log every flaky failure in `docs/flakes.md`.
+
 ## Agent skills
 
 ### Issue tracker
