@@ -373,9 +373,10 @@ fn hear(stream: TcpStream, outbox: &Arc<Outbox>, events: &Sender<Event>) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        let heard = if line.pop() == Some(b'\n') {
+        let heard = if line.last() == Some(&b'\n') {
+            line.pop();
             Ok(std::mem::take(&mut line))
-        } else if line.len() + 1 < command::MAX_LINE {
+        } else if line.len() < command::MAX_LINE {
             // The link ended in the middle of a line.
             break;
         } else if skip_line(&mut reader) {
