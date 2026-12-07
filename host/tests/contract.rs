@@ -355,60 +355,58 @@ fn a_leads_or_queue_row_carries_a_count_or_an_age_never_a_name() {
 #[test]
 fn every_row_label_comes_from_its_sections_own_set() {
     let base = full_feed_with(|_| {});
-    let good = [
-        ("systems", "daemon"),
-        ("systems", "herdr"),
-        ("systems", "docker"),
-        ("systems", "adb"),
-        ("systems", "pc runners"),
-        ("systems", "vps runners"),
-        ("systems", "github"),
-        ("systems", "stacks"),
-        ("harnesses", "claude 5h"),
-        ("harnesses", "codex weekly"),
-        ("harnesses", "agy 5h"),
-        ("host", "memory"),
-        ("host", "room"),
-        ("host", "cpu"),
-        ("lab", "slots"),
-        ("lab", "phones"),
-        ("lab", "stacks memory"),
-        ("ci", "CPT-Dawn/Factory"),
-    ];
-    let bad = [
-        ("systems", "lead-a"),
-        ("systems", "stack slot 2"),
-        ("harnesses", "lead-a 5h"),
-        ("harnesses", "claude"),
-        ("host", "lead-a"),
-        ("lab", "slot 1"),
-        ("lab", "lead-a"),
-        ("ci", "lead-a"),
-        ("ci", "OWNER/REPO#1198"),
-        ("ci", "OWNER/REPO lead-a"),
-    ];
-    let with = |id: &str, label: &str| {
+    let with = |id: &str, label: &str, text: &str| {
         let at = section(&base, id);
-        let row = match (id, label) {
-            ("systems", "stacks") => serde_json::json!(
-                { "kind": "meter", "label": label, "value": 0.75, "text": "3/4 up", "tone": "warn" }
-            ),
-            ("systems", _) => serde_json::json!(
-                { "kind": "text", "label": label, "text": "down", "tone": "critical" }
-            ),
-            _ => serde_json::json!(
-                { "kind": "meter", "label": label, "value": 0.5, "text": "50%", "tone": "ok" }
-            ),
+        let row = if id == "systems" && label == "stacks" {
+            serde_json::json!({ "kind": "meter", "label": label, "value": 0.75, "text": text, "tone": "warn" })
+        } else if id == "systems" {
+            serde_json::json!({ "kind": "text", "label": label, "text": text, "tone": "critical" })
+        } else {
+            serde_json::json!({ "kind": "meter", "label": label, "value": 0.5, "text": text, "tone": "ok" })
         };
         full_feed_with(|doc| doc["sections"][at]["rows"][0] = row)
     };
-    for (id, label) in good {
-        let errors = feed_errors(&with(id, label));
-        assert!(errors.is_empty(), "{id} {label:?}: {errors:?}");
+    let good = [
+        ("systems", "daemon", "down"),
+        ("systems", "herdr", "down"),
+        ("systems", "docker", "down"),
+        ("systems", "adb", "unknown"),
+        ("systems", "pc runners", "down"),
+        ("systems", "vps runners", "down"),
+        ("systems", "github", "down"),
+        ("systems", "stacks", "3/4 up"),
+        ("harnesses", "claude 5h", "3%"),
+        ("harnesses", "codex weekly", "40%"),
+        ("harnesses", "agy 5h", "100%"),
+        ("host", "memory", "19.3/31 GiB"),
+        ("host", "room", "6.2 GiB"),
+        ("host", "room", "-1.5 GiB"),
+        ("host", "cpu", "38%"),
+        ("lab", "slots", "2/4 active"),
+        ("lab", "phones", "1/2 ready"),
+        ("lab", "stacks memory", "4.1 GiB"),
+        ("ci", "CPT-Dawn/Factory", "green"),
+        ("ci", "OWNER/REPO", "unknown"),
+    ];
+    for (id, label, text) in good {
+        let errors = feed_errors(&with(id, label, text));
+        assert!(errors.is_empty(), "{id} {label:?} {text:?}: {errors:?}");
     }
-    for (id, label) in bad {
+    let bad = [
+        ("systems", "lead-a", "down"),
+        ("systems", "stack slot 2", "down"),
+        ("harnesses", "lead-a 5h", "3%"),
+        ("harnesses", "claude", "3%"),
+        ("host", "lead-a", "38%"),
+        ("lab", "slot 1", "2/4 active"),
+        ("lab", "lead-a", "2/4 active"),
+        ("ci", "lead-a", "green"),
+        ("ci", "OWNER/REPO#1198", "green"),
+        ("ci", "OWNER/REPO lead-a", "green"),
+    ];
+    for (id, label, text) in bad {
         assert!(
-            !feed_errors(&with(id, label)).is_empty(),
+            !feed_errors(&with(id, label, text)).is_empty(),
             "the schema took {label:?} in {id}"
         );
     }
@@ -550,9 +548,18 @@ fn no_text_in_the_feed_has_room_for_a_holder_slot_owner_or_waiter() {
             "Lead A",
             "2/4 active (slot owner: lead-a)",
             "2/4 active, held by lead-a",
+            "2/4 active owner codex",
+            "2/4 active codex",
             "2 waiting: lead-c, lead-d",
+            "2 waiting codex",
             "3 running lead-a",
-            "down since lead-a",
+            "3 running codex",
+            "down codex",
+            "daemon down codex",
+            "green codex",
+            "38% codex",
+            "6.2 GiB codex",
+            "codex",
         ] {
             assert!(
                 !feed_errors(&full_feed_with_text(place, named)).is_empty(),
@@ -561,7 +568,7 @@ fn no_text_in_the_feed_has_room_for_a_holder_slot_owner_or_waiter() {
         }
     }
     let errors = feed_errors(&full_feed_with_text("/sections/2/error", "daemon down"));
-    assert!(errors.is_empty(), "an error of the vocabulary: {errors:?}");
+    assert!(errors.is_empty(), "an error of its form: {errors:?}");
 }
 
 #[test]
@@ -572,6 +579,7 @@ fn a_system_that_is_up_has_no_row() {
         serde_json::json!({ "kind": "text", "label": "docker", "text": "down", "tone": "critical" }),
         serde_json::json!({ "kind": "text", "label": "github", "text": "unknown", "tone": "muted" }),
         serde_json::json!({ "kind": "meter", "label": "stacks", "value": 0.5, "text": "2/4 up", "tone": "warn" }),
+        serde_json::json!({ "kind": "meter", "label": "stacks", "value": 0, "text": "0/1 up", "tone": "critical" }),
     ] {
         let errors = feed_errors(&with(down.clone()));
         assert!(errors.is_empty(), "{down}: {errors:?}");
@@ -581,6 +589,12 @@ fn a_system_that_is_up_has_no_row() {
         serde_json::json!({ "kind": "text", "label": "docker", "text": "down", "tone": "ok" }),
         serde_json::json!({ "kind": "text", "label": "daemon", "text": "running", "tone": "busy" }),
         serde_json::json!({ "kind": "meter", "label": "stacks", "value": 1, "text": "4/4 up", "tone": "ok" }),
+        serde_json::json!({ "kind": "meter", "label": "stacks", "value": 1, "text": "4/4 up", "tone": "warn" }),
+        serde_json::json!({ "kind": "meter", "label": "stacks", "value": 0.75, "text": "4/4 up", "tone": "warn" }),
+        serde_json::json!({ "kind": "meter", "label": "stacks", "value": 0.5, "text": "1/1 up", "tone": "warn" }),
+        serde_json::json!({ "kind": "meter", "label": "stacks", "value": 0.5, "text": "10/10 up", "tone": "warn" }),
+        serde_json::json!({ "kind": "meter", "label": "stacks", "value": 1, "text": "3/4 up", "tone": "warn" }),
+        serde_json::json!({ "kind": "text", "label": "stacks", "text": "3/4 up", "tone": "warn" }),
         serde_json::json!({ "kind": "meter", "label": "stacks", "value": 0.5, "text": "2 of 4", "tone": "warn" }),
     ] {
         assert!(
@@ -636,5 +650,57 @@ fn a_chip_is_labelled_by_one_glyph() {
             !feed_errors(&with(word)).is_empty(),
             "the schema took {word:?}"
         );
+    }
+}
+
+#[test]
+fn each_chip_text_has_its_sections_own_form() {
+    let chip = |id: &str, text: &str| {
+        full_feed_with(|doc| {
+            let at = doc["glance"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|c| c["id"] == id)
+                .unwrap();
+            doc["glance"][at]["text"] = Value::String(text.to_string());
+        })
+    };
+    for (id, text) in [
+        ("systems", "all up"),
+        ("systems", "daemon down"),
+        ("systems", "2 down"),
+        ("leads", "0 running"),
+        ("queue", "empty"),
+        ("queue", "12 waiting"),
+        ("harnesses", "81%"),
+        ("host", "62%"),
+        ("lab", "2/4"),
+        ("ci", "all green"),
+        ("ci", "1 red"),
+        ("ci", "unknown"),
+    ] {
+        let errors = feed_errors(&chip(id, text));
+        assert!(errors.is_empty(), "{id} {text:?}: {errors:?}");
+    }
+    for (id, text) in [
+        ("systems", "docker down"),
+        ("leads", "3 running codex"),
+        ("leads", "2 waiting"),
+        ("queue", "2 waiting on codex"),
+        ("harnesses", "codex 81%"),
+        ("lab", "2/4 active"),
+        ("ci", "red"),
+    ] {
+        let doc = chip(id, text);
+        let found = feed_errors(&doc);
+        if id == "leads" && text == "3 running" {
+            assert!(found.is_empty(), "{found:?}");
+        } else {
+            assert!(
+                !found.is_empty(),
+                "the schema took {text:?} on the {id} chip"
+            );
+        }
     }
 }
