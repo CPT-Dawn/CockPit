@@ -123,6 +123,52 @@ class PlaybackTest {
         assertTrue(playback.shown)
     }
 
+    /** Asserts the fill sets off from [from] at [start], moves by no more than a tenth of the bar in any frame, and is at [to] a second on. */
+    private fun assertFillGlides(playback: Playback, start: Long, from: Float, to: Float) {
+        assertEquals("no jump as it arrives", from, playback.fraction(start)!!, 0.01f)
+        var last = playback.fraction(start)!!
+        for (frame in 1..60) {
+            val now = start + frame * second / 60
+            val step = playback.fraction(now)!! - last
+            assertTrue("frame $frame moved the fill by $step", kotlin.math.abs(step) <= 0.1f)
+            last = playback.fraction(now)!!
+        }
+        assertEquals(to, playback.fraction(start + second)!!, 0.005f)
+    }
+
+    @Test
+    fun aSameLookingTrackOfAnotherLengthMovesTheFillOnTheFade() {
+        val playback = Playback()
+        // Paused halfway through a two-minute recording, the player moves to a one-minute one of
+        // the same title, artists and album, a third of the way in.
+        playback.heard(song(60_000, playing = false, lengthMs = 120_000), nanos = 0)
+        playback.heard(song(20_000, playing = false, lengthMs = 60_000), nanos = 2 * second)
+
+        assertFillGlides(playback, start = 2 * second, from = 0.5f, to = 1f / 3)
+    }
+
+    @Test
+    fun aLookAlikeWhosePositionComesOnceTheBarHasFoldedAwayStillMovesOnTheFade() {
+        val playback = Playback()
+        playback.heard(song(60_000, playing = false, lengthMs = 120_000), nanos = 0)
+        playback.step(1f)
+        // The one-minute look-alike comes without a position, and the bar folds away before it has one.
+        playback.heard(song(null, playing = false, lengthMs = 60_000), nanos = 2 * second)
+        playback.step(1f)
+        playback.heard(song(20_000, playing = false, lengthMs = 60_000), nanos = 4 * second)
+
+        assertFillGlides(playback, start = 4 * second, from = 0.5f, to = 1f / 3)
+    }
+
+    @Test
+    fun aRecordingAfterALiveStreamFillsFromTheStart() {
+        val playback = Playback()
+        playback.heard(song(5_423_000, playing = false, lengthMs = null, title = "Night Radio"), nanos = 0)
+        playback.heard(song(43_000, playing = false), nanos = 2 * second)
+
+        assertFillGlides(playback, start = 2 * second, from = 0f, to = 43_000f / 215_000)
+    }
+
     @Test
     fun aLiveStreamHasNoLengthAndNoFill() {
         val playback = Playback()

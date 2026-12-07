@@ -13,7 +13,9 @@ import kotlin.math.exp
  * the move, goes there as fast as a drift of the two clocks is corrected; that drift, read again at
  * every beat, is tens of milliseconds, less than a pixel of the bar, so its correction never
  * shows. A new track's bar moves from where the old one was, even when its position came a
- * Snapshot after it. Fed on the UI thread as Snapshots arrive; drawing reads it.
+ * Snapshot after it, or after the bar folded away: from the same place along the bar, or from its
+ * start after a live stream, whose bar has no fill. A recording of another length is a new track,
+ * however alike it looks. Fed on the UI thread as Snapshots arrive; drawing reads it.
  */
 class Playback {
     /** How far the bar is unfolded: 1 while a track has a position, folding to 0 when none has. */
@@ -57,8 +59,8 @@ class Playback {
             return
         }
         val was = this.track
-        // A bar not yet folded away moves on from where it is.
-        val before = if (shown || unfold.value > 0f) shownMs(nanos) else null
+        // The bar moves on from where it last was, even once it has folded away.
+        val before = if (was != null) shownMs(nanos) else null
         val wasLength = lengthMs
         anchorMs = position.toDouble()
         anchorNanos = nanos
@@ -66,13 +68,23 @@ class Playback {
         playing = track.playing
         lengthMs = track.lengthMs
         val now = anchorMs.coerceIn(0.0, lengthMs?.toDouble() ?: Double.MAX_VALUE)
-        val sameTrack = was != null && was.title == track.title && was.artists == track.artists && was.album == track.album
+        // A recording that looks the same but runs another length is another track.
+        val sameTrack = was != null && was.title == track.title && was.artists == track.artists && was.album == track.album &&
+            was.lengthMs == track.lengthMs
         offsetNanos = nanos
         offsetMs = when {
             before == null -> 0.0
-            // From the same place along the bar, whatever the new track's length.
-            !sameTrack -> (wasLength?.let { old -> lengthMs?.let { before / old * it } } ?: before) - now
-            else -> before - now
+            sameTrack -> before - now
+            // From the same place along the bar, whatever the new track's length; from its start
+            // after a live stream, whose bar has no fill.
+            else -> {
+                val length = track.lengthMs
+                when {
+                    length == null -> before - now
+                    wasLength == null -> -now
+                    else -> before / wasLength * length - now
+                }
+            }
         }
         this.track = track
         shown = true

@@ -840,16 +840,20 @@ fn a_live_stream_sends_its_position_but_no_length() {
     assert!(snapshot["track"].get("length_ms").is_none(), "{snapshot}");
     assert_eq!(snapshot["track"]["rate"], 1.0);
 
-    // A length of 0 is a live stream's too, and one under a millisecond is none a Snapshot can
-    // carry.
-    for (name, length) in [("Radio", 0), ("Blip", 999)] {
+    // A length of 0 is a live stream's too; one under a millisecond is a recording's, as short
+    // as a Snapshot can carry.
+    for (name, length, length_ms) in [("Radio", 0, None), ("Blip", 999, Some(1))] {
         change(&music, |p| {
             p.title = name;
             p.length = Some(length);
         });
         let snapshot =
             app.snapshot_where(SOON, |s| title(s) == Some(name) && position_ms(s).is_some());
-        assert!(snapshot["track"].get("length_ms").is_none(), "{snapshot}");
+        assert_eq!(
+            snapshot["track"].get("length_ms").and_then(Value::as_i64),
+            length_ms,
+            "{snapshot}"
+        );
     }
 }
 
@@ -1109,4 +1113,222 @@ fn a_beat_waiting_on_a_slow_answer_is_dropped_once_another_player_is_followed() 
         answered,
         "a player no longer followed was asked where it is"
     );
+}
+
+#[test]
+fn two_quick_track_changes_never_pair_one_track_with_the_others_position() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(&bus, "fake", song_a());
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+
+    // Slow to answer, the player moves to Song B from its start and says only that its track
+    // changed; while the Host reads B's metadata, it moves on to Song C, 100 s in, and says so
+    // the same way, before the Host reads where it is.
+    {
+        let iface = music
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap();
+        let mut player = iface.get_mut();
+        player.title = "Song B";
+        player.position = Some(0);
+        player.since = Instant::now();
+        player.delay = Duration::from_millis(250);
+    }
+    invalidate(&music);
+    // Halfway through the read of B's metadata: the change waits for that read to end.
+    std::thread::sleep(Duration::from_millis(375));
+    {
+        let iface = music
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap();
+        let mut player = iface.get_mut();
+        player.title = "Song C";
+        player.position = Some(100_000_000);
+        player.since = Instant::now();
+    }
+    invalidate(&music);
+
+    let deadline = Instant::now() + SOON;
+    loop {
+        let snapshot = app.next_snapshot();
+        match (title(&snapshot), position_ms(&snapshot)) {
+            (Some("Song B"), Some(at)) => {
+                assert!(at < 5_000, "Song B went out at Song C's {at} ms")
+            }
+            (Some("Song C"), Some(at)) if at >= 100_000 => break,
+            (Some("Song C"), Some(at)) => panic!("Song C went out at {at} ms, not its own"),
+            _ => {}
+        }
+        assert!(Instant::now() < deadline, "Song C never got its position");
+    }
+}
+
+#[test]
+fn a_track_change_while_a_beat_asks_where_it_is_never_lends_the_old_track_the_new_position() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(&bus, "fake", song_a());
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    music
+        .object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .delay = Duration::from_millis(250);
+
+    // The beat asks where Song A is; while the Host reads its rate, the player moves on to Song
+    // C, 100 s in, and says only that its track changed, before the Host reads its position.
+    after_a_beat(&mut app);
+    std::thread::sleep(Duration::from_millis(125));
+    {
+        let iface = music
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap();
+        let mut player = iface.get_mut();
+        player.title = "Song C";
+        player.position = Some(100_000_000);
+        player.since = Instant::now();
+    }
+    invalidate(&music);
+
+    let deadline = Instant::now() + SOON;
+    loop {
+        let snapshot = app.next_snapshot();
+        match (title(&snapshot), position_ms(&snapshot)) {
+            (Some("Song A"), Some(at)) => {
+                assert!(at < 90_000, "Song A went out at Song C's {at} ms")
+            }
+            (Some("Song C"), Some(at)) if at >= 100_000 => break,
+            (Some("Song C"), Some(at)) => panic!("Song C went out at {at} ms, not its own"),
+            _ => {}
+        }
+        assert!(Instant::now() < deadline, "Song C never got its position");
+    }
+}
+
+/// A paused player that answers by hand and moves on to its next song, k (from 0) at k × 10 s, each
+/// time it is asked where it is while armed: it says so as an invalidation of its track just
+/// before it answers, so the signal reaches the Host right ahead of the answer it overtakes.
+fn moving_on_player(bus: &Bus) -> (Connection, Arc<Mutex<(u32, bool)>>) {
+    let music = Connection::session_at(bus);
+    let calls = zbus::blocking::MessageIterator::from(&music);
+    let state = Arc::new(Mutex::new((0, false)));
+    let (answering, playing) = (music.clone(), state.clone());
+    std::thread::spawn(move || {
+        for call in calls.flatten() {
+            let header = call.header();
+            if header.member().map(|m| m.as_str()) != Some("Get") {
+                continue;
+            }
+            let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
+                continue;
+            };
+            let mut state = playing.lock().unwrap();
+            let answer = match property.as_str() {
+                "PlaybackStatus" => Variant::from("Paused"),
+                "Metadata" => metadata_titled(&format!("Song {}", state.0)),
+                "Rate" => Variant::from(1.0),
+                "Position" => {
+                    if state.1 {
+                        *state = (state.0 + 1, false);
+                        invalidate(&answering);
+                    }
+                    Variant::from(i64::from(state.0) * 10_000_000)
+                }
+                _ => continue,
+            };
+            let _ = answering.reply(&header, &answer);
+        }
+    });
+    music.request_name(NAME).unwrap();
+    (music, state)
+}
+
+#[test]
+fn an_answer_never_overtakes_the_track_change_the_player_said_before_it() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    let (music, state) = moving_on_player(&bus);
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(0));
+
+    // The race is the Host's own, between its threads: enough rounds to lose it without a fence.
+    for song in 1..=300 {
+        state.lock().unwrap().1 = true;
+        invalidate(&music);
+        let wanted = format!("Song {song}");
+        let deadline = Instant::now() + SOON;
+        loop {
+            let snapshot = app.next_snapshot();
+            if let (Some(title), Some(at)) = (title(&snapshot), position_ms(&snapshot)) {
+                let own: i64 = title["Song ".len()..].parse::<i64>().unwrap() * 10_000;
+                assert_eq!(at, own, "{title} went out at another song's {at} ms");
+                if title == wanted {
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "{wanted} never got its position");
+        }
+    }
+}
+
+#[test]
+fn a_look_alike_of_another_length_never_carries_the_last_recordings_position() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(
+        &bus,
+        "fake",
+        Player {
+            status: "Paused",
+            position: Some(60_000_000),
+            length: Some(120_000_000),
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(60_000));
+
+    // Slow to answer, it moves to a one-minute recording of the same title, artists and album, a
+    // third of the way in, and says what it now plays.
+    music
+        .object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .delay = Duration::from_millis(250);
+    change(&music, |p| {
+        p.position = Some(20_000_000);
+        p.length = Some(60_000_000);
+    });
+
+    let deadline = Instant::now() + SOON;
+    loop {
+        let snapshot = app.next_snapshot();
+        if snapshot["track"]["length_ms"] == 60_000 {
+            match position_ms(&snapshot) {
+                Some(20_000) => break,
+                None => {}
+                Some(at) => panic!("the one-minute recording went out at {at} ms"),
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the one-minute recording never got its position"
+        );
+    }
 }
