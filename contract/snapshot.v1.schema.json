@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/snapshot.v1.schema.json",
+  "title": "CockPit Snapshot, version 1",
+  "description": "One line of the Host's newline-delimited JSON stream. Readers ignore fields they do not know, so the schema allows them.",
+  "type": "object",
+  "required": [
+    "version",
+    "generated_at",
+    "system"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "generated_at": {
+      "description": "When the Host measured this Snapshot, RFC 3339 in UTC. The app's clock runs from it, never from the tablet's own clock.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "system": {
+      "type": "object",
+      "properties": {
+        "cpu": {
+          "description": "Absent when the Host could read neither /proc/stat nor a CPU temperature.",
+          "type": "object",
+          "properties": {
+            "load_percent": {
+              "description": "Overall load since the previous sample; absent until two samples exist.",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "core_load_percent": {
+              "description": "Each logical core's load since the previous sample, in /proc/stat order; absent until two samples list the same cores.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              }
+            },
+            "temperature_celsius": {
+              "description": "The CPU package's temperature from hwmon (coretemp, k10temp or zenpower); absent without one.",
+              "type": "number"
+            }
+          }
+        },
+        "ram": {
+          "description": "Absent when the Host could not read /proc/meminfo.",
+          "type": "object",
+          "required": [
+            "total_bytes",
+            "used_bytes",
+            "available_bytes"
+          ],
+          "properties": {
+            "total_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "used_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "available_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "gpu": {
+          "description": "The first NVIDIA GPU, read through NVML. Absent without an NVIDIA GPU or its library; each reading is absent when the GPU would not report it.",
+          "type": "object",
+          "properties": {
+            "load_percent": {
+              "description": "Share of the last sample period the GPU was busy.",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "vram_used_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "vram_total_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "temperature_celsius": {
+              "description": "The GPU core temperature.",
+              "type": "number"
+            }
+          }
+        },
+        "disks": {
+          "description": "Each filesystem on a block device, once per device, in /proc/mounts order. Absent when the Host could not read /proc/mounts.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "mount_point",
+              "total_bytes",
+              "used_bytes",
+              "available_bytes"
+            ],
+            "properties": {
+              "mount_point": {
+                "type": "string"
+              },
+              "total_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "used_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "available_bytes": {
+                "description": "What unprivileged users may still write, as df shows it.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "read_bytes_per_second": {
+                "description": "The device's reads since the previous sample; absent until two samples exist.",
+                "type": "number",
+                "minimum": 0
+              },
+              "write_bytes_per_second": {
+                "description": "The device's writes since the previous sample; absent until two samples exist.",
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "network": {
+          "description": "All physical links together (loopback and virtual links left out). Absent when the Host could not read /proc/net/dev.",
+          "type": "object",
+          "properties": {
+            "receive_bytes_per_second": {
+              "description": "Bytes received a second since the previous sample; absent until two samples exist.",
+              "type": "number",
+              "minimum": 0
+            },
+            "transmit_bytes_per_second": {
+              "description": "Bytes sent a second since the previous sample; absent until two samples exist.",
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "uptime_seconds": {
+          "description": "Whole seconds since the PC booted.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "backlight_fraction": {
+          "description": "The PC's display backlight, from 0 (its darkest) to 1 (its brightest): brightness over max_brightness of its device under /sys/class/backlight (firmware before platform before raw, then by name). Absent on a PC without a backlight, and the app then keeps the tablet's own brightness; else the tablet's follows it, from 20 % at the PC's 0 up to 100 %.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "presence": {
+      "description": "Whether someone is at the PC: active, idle (no input for the Host's idle_minutes, from Wayland's ext-idle-notify) or locked (logind's lock). Locked wins over idle. While it is idle or locked the app shows Standby and the Host sends only on change. Hosts before it sent none; a reader takes a missing or unknown value as active.",
+      "enum": ["active", "idle", "locked"]
+    },
+    "utc_offset_seconds": {
+      "description": "The PC's local time zone at generated_at, in seconds east of UTC, so the clock and date read as the PC's. At most 18 hours either way, as java.time holds them; absent when the Host cannot tell or the zone lies further out, and the app then uses the tablet's zone.",
+      "type": "integer",
+      "minimum": -64800,
+      "maximum": 64800
+    },
+    "track": {
+      "description": "What a media player on the PC plays, from MPRIS: a playing player first, else a paused one. Absent when no player has a track or none is playing or paused.",
+      "type": "object",
+      "required": [
+        "title",
+        "playing"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "artists": {
+          "description": "Absent when the player names none.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "album": {
+          "type": "string"
+        },
+        "playing": {
+          "description": "False while the player is paused.",
+          "type": "boolean"
+        }
+      }
+    },
+    "bar_feed": {
+      "description": "The factory's bar feed, from `factory bar --json`, which the Host runs at most every 30 s. Absent until a run has succeeded.",
+      "type": "object",
+      "required": [
+        "stale",
+        "feed"
+      ],
+      "properties": {
+        "stale": {
+          "description": "True when the runs since this feed failed, timed out or printed no JSON object: the feed is the last good one.",
+          "type": "boolean"
+        },
+        "feed": {
+          "description": "The document exactly as the factory printed it, less the whitespace between tokens. The factory owns its shape (version, generated, glance, sections); the Host checks only that it is a JSON object.",
+          "type": "object"
+        }
+      }
+    },
+    "alerts": {
+      "description": "What the CockPit calls out: each reading past a threshold in the Host's config, and each bar-feed glance or row with the critical tone. Critical first, then warn; within a tone in the order they arose. Hosts before it sent none, which a reader takes as none.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source",
+          "tone",
+          "text"
+        ],
+        "properties": {
+          "source": {
+            "description": "What raised it, the same while it lasts (except that feed items sharing a name are told apart by their place, so a later one takes an earlier one's name when that leaves the feed): cpu, gpu, ram, disk:<mount point>, glance:<id> or feed:<section id>:<row label>, each part with % and : escaped as %25 and %3A; the second item of the same name gets :2 after it, the third :3, counted over every item, alerting or not.",
+            "type": "string"
+          },
+          "tone": {
+            "description": "The Host sends warn and critical; a reader shows a tone it does not know as warn.",
+            "type": "string"
+          },
+          "text": {
+            "description": "What the alert says, ready to show, such as \"CPU 96 °C\".",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "thresholds": {
+      "description": "The thresholds the Host judged this Snapshot's alerts with, from the [alerts] table of its config, so the app colours its gauges by the same lines. The Host sends every member; Hosts before it sent none, and a reader takes a missing member as its default.",
+      "type": "object",
+      "properties": {
+        "cpu_warn_celsius": {
+          "description": "The CPU temperature from which it warns, in °C; 90 by default.",
+          "type": "number"
+        },
+        "cpu_critical_celsius": {
+          "description": "The CPU temperature from which it is critical, in °C; 95 by default.",
+          "type": "number"
+        },
+        "gpu_warn_celsius": {
+          "description": "The GPU temperature from which it warns, in °C; 80 by default.",
+          "type": "number"
+        },
+        "gpu_critical_celsius": {
+          "description": "The GPU temperature from which it is critical, in °C; 90 by default.",
+          "type": "number"
+        },
+        "ram_available_below_gb": {
+          "description": "RAM warns when less than this is available, in units of 2^30 bytes; 2 by default.",
+          "type": "number"
+        },
+        "disk_full_above_percent": {
+          "description": "A disk warns when more than this share of it is full, counted as df does (used over used and available); 90 by default.",
+          "type": "number"
+        }
+      }
+    }
+  }
+}

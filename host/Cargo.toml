@@ -1,0 +1,24 @@
+[package]
+name = "cockpit-host"
+version = "0.1.0"
+edition = "2024"
+description = "The CockPit Host: measures the PC and pushes Snapshots to the tablet"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "0.2"
+jiff = { version = "1", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+toml = "1"
+nvml-wrapper = "0.13"
+zbus = "5"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+[dev-dependencies]
+jsonschema = { version = "0.64", default-features = false }
+tempfile = "3"
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["server", "staging"] }

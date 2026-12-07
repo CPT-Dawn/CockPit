@@ -1,0 +1,78 @@
+# The gate from AGENTS.md ("Done"), on every pull request. Nothing here needs the tablet:
+# the Host's and deploy's tests put a fake adb on PATH.
+name: gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    name: host and contract
+    runs-on: ubuntu-latest
+    steps:
+      # This repo uses SHA-256 object IDs, which actions/checkout can't fetch.
+      - name: checkout
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth=1 origin "${{ github.ref }}"
+          git checkout -q --detach FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: host
+      - uses: oven-sh/setup-bun@v2
+      # The playing-track tests run a private session bus.
+      - name: dbus-daemon
+        run: command -v dbus-daemon || { sudo apt-get update -q && sudo apt-get install -yq dbus-daemon; }
+      - run: bun run gate:host
+      - run: bun run gate:contract
+
+  app:
+    name: app JVM tests
+    runs-on: ubuntu-latest
+    steps:
+      # This repo uses SHA-256 object IDs, which actions/checkout can't fetch.
+      - name: checkout
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth=1 origin "${{ github.ref }}"
+          git checkout -q --detach FETCH_HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun run gate:app
+
+  scripts:
+    name: deploy script
+    runs-on: ubuntu-latest
+    steps:
+      # This repo uses SHA-256 object IDs, which actions/checkout can't fetch.
+      - name: checkout
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth=1 origin "${{ github.ref }}"
+          git checkout -q --detach FETCH_HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run gate:scripts

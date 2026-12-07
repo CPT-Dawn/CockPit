@@ -1,0 +1,168 @@
+package dev.cptdawn.cockpit
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import android.widget.FrameLayout
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.ComposeView
+import dev.cptdawn.cockpit.panel.LocalPass
+import dev.cptdawn.cockpit.panel.Pass
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/**
+ * Shows the CockPit. The link runs while the activity is visible and keeps no state of its own.
+ * As device owner it pins itself in lock-task mode (Kiosk). It acts on no touch or key Android
+ * hands it; the power button never reaches an app.
+ */
+class MainActivity : ComponentActivity() {
+    private var screen by mutableStateOf<Screen>(Screen.LinkLost)
+
+    /** The Host's time: the tablet's own clock may never have been set, so it is never read. */
+    private val clock = HostClock()
+
+    /** The readings' recent history and motion, kept across link drops so the graphs resume. */
+    private val telemetry = Telemetry()
+
+    /** The window brightness the current view asked for; NaN before the first. */
+    private var brightness = Float.NaN
+
+    /** The black shade over the readings, where the backlight cannot dim Standby enough. */
+    private var scrim by mutableStateOf(0f)
+
+    /**
+     * Shows [next]: at the PC's backlight when its Snapshot carries one, else at the tablet's
+     * own; dimmed for Standby, and to the minimum when black.
+     */
+    private fun show(next: Screen) {
+        screen = next
+        val own = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_BRIGHTNESS)
+        val wanted = next.brightness(own)
+        scrim = next.scrim(own)
+        if (wanted != brightness) {
+            brightness = wanted
+            window.attributes = window.attributes.apply { screenBrightness = wanted }
+        }
+    }
+
+    /** The tablet's own alerts, from its battery; they join the Host's on every screen with readings. */
+    private val battery = Battery()
+    private var tabletAlerts = emptyList<Alert>()
+
+    /** Android sends the battery's state when it changes, and its last at once on registering. */
+    private val batteryWatch = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val tenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
+            val health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, -1).takeIf { it != -1 }
+            tabletAlerts = battery.alerts(tenths, health)
+            show(screen.withTablet(tabletAlerts))
+        }
+    }
+
+    private val link = Link { event ->
+        val heardAt = SystemClock.elapsedRealtime()
+        runOnUiThread {
+            show(screen.after(event).withTablet(tabletAlerts))
+            (screen as? Screen.Readings)?.let {
+                clock.heard(it.generatedAt, heardAt)
+                telemetry.heard(it)
+            }
+        }
+    }
+
+    private val ticker = Handler(Looper.getMainLooper())
+
+    /** Moves the clock and the countdowns on each second of the Host's time, between Snapshots too. */
+    private val tick = object : Runnable {
+        override fun run() {
+            val now = clock.now(SystemClock.elapsedRealtime())
+            now?.let { screen = screen.at(it) }
+            ticker.postDelayed(this, 1_000 - (now?.toEpochMilli()?.mod(1_000L) ?: 0L))
+        }
+    }
+
+    private val kiosk by lazy { Kiosk(AndroidTablet(this)) }
+
+    @Suppress("DEPRECATION") // OnSystemUiVisibilityChangeListener: 8.1 has nothing newer.
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        show(screen)
+        window.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
+            if (visibility and View.SYSTEM_UI_FLAG_FULLSCREEN == 0) kiosk.systemBarsShown()
+        }
+        // The still view keeps its pixels in a hardware layer; the live view on top draws what moves.
+        val still = ComposeView(this).apply {
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(screen, telemetry) } }
+        }
+        val live = ComposeView(this).apply {
+            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(screen, telemetry, scrim) } }
+        }
+        val stillFrame = FrameLayout(this).apply {
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            addView(still)
+        }
+        setContentView(FrameLayout(this).apply {
+            addView(stillFrame)
+            addView(live)
+        })
+        still.post { (still.getChildAt(0) as? View)?.setLayerType(View.LAYER_TYPE_HARDWARE, null) }    }
+
+    override fun onStart() {
+        super.onStart()
+        link.start()
+        ticker.post(tick)
+        registerReceiver(batteryWatch, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        kiosk.resumed()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        kiosk.focusChanged(hasFocus)
+    }
+
+    override fun onStop() {
+        link.stop()
+        ticker.removeCallbacks(tick)
+        unregisterReceiver(batteryWatch)
+        show(Screen.LinkLost)
+        super.onStop()
+    }
+
+    // The CockPit only shows: every touch, swipe and key that reaches it ends here, unhandled.
+    override fun dispatchTouchEvent(event: MotionEvent) = true
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent) = true
+
+    override fun dispatchTrackballEvent(event: MotionEvent) = true
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent) = true
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent) = true
+
+    override fun onKeyLongPress(keyCode: Int, event: KeyEvent) = true
+
+    private companion object {
+        /** Android's default backlight setting, for a tablet that reports none. */
+        const val DEFAULT_BRIGHTNESS = 102
+    }
+}

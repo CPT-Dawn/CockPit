@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-06T18:00:03.000+00:00",
+  "presence": "active",
+  "flavour": {
+    "nested": [
+      1,
+      2,
+      3
+    ]
+  },
+  "system": {
+    "cpu": {
+      "load_percent": 100,
+      "per_core": [
+        100,
+        100
+      ]
+    },
+    "ram": {
+      "total_bytes": 4294967296,
+      "used_bytes": 4294967296,
+      "available_bytes": 0,
+      "swap_bytes": 0
+    },
+    "gpu": {
+      "load_percent": 12
+    }
+  },
+  "alerts": []
+}

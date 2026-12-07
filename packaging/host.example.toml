@@ -1,0 +1,36 @@
+# The CockPit Host's config. Copy it to ~/.config/cockpit/host.toml (mode 600) and set the
+# serial: `adb devices` lists it while the tablet is plugged in. It never goes into the repo.
+
+# The tablet's adb serial. The Host watches only this device and sends commands to no other.
+serial = "YOUR-TABLET-SERIAL"
+
+# NVIDIA's management library, loaded at run time for the GPU readings: a file name the system's
+# library search finds, or a full path. Leave it out to use the system's libnvidia-ml.so; without
+# an NVIDIA GPU the Host sends no GPU readings.
+# nvml_library = "libnvidia-ml.so.1"
+
+# How long one `factory bar --json` may run before the Host ends it and marks the feed stale.
+# The Host finds factory on its PATH and runs it at most every 30 s while the tablet is present.
+# feed_timeout_seconds = 30
+
+# How often the Host measures the PC and sends a Snapshot while it is in use, in milliseconds
+# from 100 to 60000: the Host refuses to start with one outside that range. Rates and the app's
+# graphs keep their meaning in seconds whatever it is.
+# cadence_ms = 2000
+
+# How many minutes without keyboard or mouse input make the PC idle, which dims the tablet to
+# Standby. The Host learns it from the Wayland compositor (ext-idle-notify); locking the session
+# dims it at once.
+# idle_minutes = 5
+
+# When the CockPit calls out a reading, shown here at their defaults. A temperature's alert eases
+# only 2 °C below its threshold, so a reading at the line never flickers.
+# Every critical glance or row of the bar feed is an alert too, one per item: each critical row
+# alerts on its own, and a critical glance only while no row of its section is critical.
+# [alerts]
+# cpu_warn_celsius = 90
+# cpu_critical_celsius = 95
+# gpu_warn_celsius = 80
+# gpu_critical_celsius = 90
+# ram_available_below_gb = 2      # RAM warns with less available (GB of 2^30 bytes)
+# disk_full_above_percent = 90    # a disk warns when fuller, as df counts it

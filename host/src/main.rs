@@ -1,0 +1,792 @@
+//! The CockPit Host: while the tablet is plugged in, it measures the PC at its cadence (every
+//! 2 s by default) and sends each Snapshot as one line of JSON to the app, over a link it dials through adb.
+
+mod adb;
+mod alerts;
+mod config;
+mod feed;
+mod gpu;
+mod measure;
+mod presence;
+mod track;
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::value::RawValue;
+
+use alerts::{Alert, Judge, Thresholds, Tone};
+use config::{Config, TABLET_PORT};
+use gpu::GpuSource;
+use measure::{Meter, System};
+use presence::Login;
+use track::Track;
+
+/// The least time between two dials of the app, so an app that keeps dropping its link is not
+/// hammered.
+const DIAL_PACE: Duration = Duration::from_secs(1);
+/// How long the Host waits for Wayland's first word before it sends without it. logind's it
+/// always waits for: each of its answers comes within its own timeout, or fails.
+const PRESENCE_GRACE: Duration = Duration::from_secs(15);
+/// How long the Host sleeps in Standby with nothing due; any event wakes it sooner.
+const STANDBY_REST: Duration = Duration::from_secs(3600);
+/// How often the Host measures in Standby, so an alert that arises or clears reaches the app.
+const STANDBY_WATCH: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Serialize)]
+struct Snapshot<'a> {
+    version: u32,
+    generated_at: String,
+    presence: Presence,
+    system: System,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bar_feed: Option<BarFeed<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    track: Option<&'a Track>,
+    /// The PC's local time zone at `generated_at`, so the clock reads as the PC's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    utc_offset_seconds: Option<libc::c_long>,
+    /// What the CockPit calls out, critical first.
+    alerts: &'a [Alert],
+    /// The thresholds the alerts were judged with, for the app's gauges.
+    thresholds: &'a Thresholds,
+}
+
+/// Whether someone is at the PC, as the Snapshot names it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Presence {
+    Active,
+    Idle,
+    Locked,
+}
+
+impl Presence {
+    fn name(self) -> &'static str {
+        match self {
+            Presence::Active => "active",
+            Presence::Idle => "idle",
+            Presence::Locked => "locked",
+        }
+    }
+}
+
+/// The factory's last good bar feed, relayed as it wrote it.
+#[derive(Serialize)]
+struct BarFeed<'a> {
+    /// True when the runs since that feed failed.
+    stale: bool,
+    feed: &'a RawValue,
+}
+
+enum Event {
+    Tablet(bool),
+    /// The dial `call` has ended, with the app's link or why not.
+    Dialled {
+        call: Arc<adb::Call>,
+        /// The dial looked for a leftover `adb reverse` first, and got an answer.
+        swept: bool,
+        result: Result<TcpStream, String>,
+    },
+    /// A link to the app has ended, from either side.
+    Hangup,
+    /// A bar feed run that started at `started` has ended.
+    Feed {
+        started: Instant,
+        result: Result<Box<RawValue>, String>,
+    },
+    Track(Option<Track>),
+    /// Whether the seat has gone without input for the configured time.
+    Idle(bool),
+    Login(presence::Login),
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("cockpit-host: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let path = config_path()?;
+    let config = Config::load(&path)?;
+    eprintln!("cockpit-host: watching for the tablet");
+
+    let (events, inbox) = mpsc::channel();
+    // Presence goes straight into the inbox, so a tick that takes in queued events sees
+    // every change adb has reported by then.
+    let tablet = events.clone();
+    adb::track(config.serial.clone(), move |present| {
+        tablet.send(Event::Tablet(present)).is_ok()
+    });
+    let tracks = events.clone();
+    track::watch(move |track| tracks.send(Event::Track(track)).is_ok());
+    let idle = events.clone();
+    presence::watch_idle(config.idle_after(), move |now| {
+        idle.send(Event::Idle(now)).is_ok()
+    });
+    let login = events.clone();
+    presence::watch_logind(move |news| login.send(Event::Login(news)).is_ok());
+    let mut host = Host {
+        events,
+        track: None,
+        feed: Feed::default(),
+        feed_timeout: Duration::from_secs(config.feed_timeout_seconds),
+        cadence: config.cadence(),
+        gpu: config.gpu(),
+        serial: config.serial,
+        root: config.root,
+        app: None,
+        live: None,
+        next_dial: Instant::now(),
+        idle: None,
+        locked: None,
+        started: Instant::now(),
+        sleeping: None,
+        news: true,
+        judge: Judge::new(config.alerts),
+        called: Vec::new(),
+        backlight: None,
+    };
+    loop {
+        let event = match &host.live {
+            Some(live) => inbox.recv_timeout(live.next.saturating_duration_since(Instant::now())),
+            None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match event {
+            Ok(event) => host.handle(event),
+            Err(RecvTimeoutError::Timeout) => host.tick(),
+            Err(RecvTimeoutError::Disconnected) => return Err("the adb watcher stopped".into()),
+        }
+    }
+}
+
+/// The tablet's presence, as the Host acts on it.
+struct Live {
+    /// None until the first tick after an arrival has taken a CPU sample.
+    meter: Option<Meter>,
+    next: Instant,
+    /// The dial to the app under way, which the Host calls off when the tablet leaves or the PC
+    /// is about to sleep.
+    dial: Option<Arc<adb::Call>>,
+    /// When the cadence next asks for a Snapshot while the PC is in use. A tick before it, for
+    /// a dial, the feed or a hangup, measures and sends nothing unless there is news.
+    beat: Instant,
+    /// The dials since the last link have failed, which is logged once.
+    failing: bool,
+    /// A leftover `adb reverse` of the app's port has been looked for, and cleared, since the
+    /// tablet arrived. Each dial looks first until one look gets an answer.
+    swept: bool,
+}
+
+/// When the next dial may start, once a dial that started at `started` (if it got that far)
+/// ended or was called off: a pace after the dial itself, however long the look for a reverse
+/// before it took.
+fn paced(next_dial: Instant, started: Option<Instant>) -> Instant {
+    started.map_or(next_dial, |started| next_dial.max(started + DIAL_PACE))
+}
+
+/// The bar feed as the Host relays it.
+#[derive(Default)]
+struct Feed {
+    last: Option<Box<RawValue>>,
+    stale: bool,
+    running: bool,
+    /// When the next run may start: 30 s after the last one started; None before the first.
+    next: Option<Instant>,
+}
+
+struct Host {
+    /// For the work the Host hands to other threads, such as the bar feed's runs.
+    events: Sender<Event>,
+    feed: Feed,
+    feed_timeout: Duration,
+    /// How often the Host measures and sends while the PC is in use.
+    cadence: Duration,
+    track: Option<Track>,
+    serial: String,
+    root: PathBuf,
+    gpu: GpuSource,
+    /// The link to the tablet's app, while there is one. The Host dials it and keeps only one.
+    app: Option<App>,
+    /// Some while the tablet is present.
+    live: Option<Live>,
+    /// When the next dial may start: a second after the last one started. Kept across the
+    /// tablet's comings and goings, so one that returns at once is not dialled at once.
+    next_dial: Instant,
+    /// Whether Wayland says the seat has gone without input for the idle time; None until it
+    /// has said, or failed to.
+    idle: Option<bool>,
+    /// Whether logind says the user's session is locked; None until it has said, or failed to.
+    locked: Option<bool>,
+    /// When the Host started: past PRESENCE_GRACE it sends without Wayland's word.
+    started: Instant,
+    /// True between logind's word that the PC is about to sleep and its word that it woke: the
+    /// Host keeps no link meanwhile and dials none. None until logind has first said the PC is
+    /// awake, once the Host listens for sleep, or failed to.
+    sleeping: Option<bool>,
+    /// Something the app shows in Standby has changed since the last Snapshot. In Standby the
+    /// Host sends only then, and on a link it has just dialled its first.
+    news: bool,
+    judge: Judge,
+    /// The alerts (source and tone) the app last heard of: one that arises or clears is news.
+    called: Vec<(String, Tone)>,
+    /// The backlight the app last heard of: a change is news, so the tablet follows the PC's
+    /// brightness in Standby too.
+    backlight: Option<f64>,
+}
+
+/// The link to the app. A thread of its own writes its lines, so an app that reads slowly or
+/// not at all never holds up the Host, nor the PC that waits to sleep; another hears the link
+/// end, so the Host dials again soon, at most once a second, in Standby too.
+struct App {
+    /// For shutting the link down, which also wakes a writer stuck in a write.
+    stream: TcpStream,
+    outbox: Arc<Outbox>,
+    /// It has had no Snapshot yet.
+    fresh: bool,
+}
+
+/// The line an app's writer is to write next. Only the latest counts: one that arrives before
+/// the last was written replaces it, so a slow app catches up on the news at once.
+#[derive(Default)]
+struct Outbox {
+    slot: Mutex<Slot>,
+    posted: Condvar,
+}
+
+#[derive(Default)]
+struct Slot {
+    line: Option<Arc<str>>,
+    /// The writer has stopped, or is to stop: the link is gone.
+    closed: bool,
+}
+
+impl App {
+    /// Keeps `stream` as the app's link, with its writer and its watcher started, the
+    /// watcher sending `Hangup` to `events` once the link ends; an error when the stream
+    /// cannot be shared or a thread cannot start (the link is then closed).
+    fn start(stream: TcpStream, events: Sender<Event>) -> std::io::Result<App> {
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        let writer = stream.try_clone()?;
+        let outbox = Arc::new(Outbox::default());
+        let shared = outbox.clone();
+        thread::Builder::new().spawn(move || write_lines(writer, &shared))?;
+        // From here, dropping the app closes the link and stops its writer.
+        let app = App {
+            stream,
+            outbox,
+            fresh: true,
+        };
+        let watcher = app.stream.try_clone()?;
+        let shared = app.outbox.clone();
+        thread::Builder::new().spawn(move || {
+            hear_hangup(watcher, &shared);
+            let _ = events.send(Event::Hangup);
+        })?;
+        Ok(app)
+    }
+
+    /// Hands `line` to the writer; false once the writer has stopped.
+    fn post(&self, line: &Arc<str>) -> bool {
+        let mut slot = self.outbox.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.closed {
+            return false;
+        }
+        slot.line = Some(line.clone());
+        self.outbox.posted.notify_one();
+        true
+    }
+
+    fn closed(&self) -> bool {
+        self.outbox
+            .slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed
+    }
+}
+
+impl Drop for App {
+    /// Closes the link at once, whatever its writer is doing.
+    fn drop(&mut self) {
+        self.outbox
+            .slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed = true;
+        self.outbox.posted.notify_one();
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// The link's watcher: returns once the link has ended, from either side, and marks it closed.
+/// The app sends nothing; whatever it might send is read and dropped.
+fn hear_hangup(mut stream: TcpStream, outbox: &Outbox) {
+    let mut buffer = [0u8; 512];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    outbox.slot.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+    outbox.posted.notify_one();
+}
+
+/// The link's writer: writes each line it is handed until a write fails or times out, or the
+/// Host closes the link.
+fn write_lines(mut stream: TcpStream, outbox: &Outbox) {
+    loop {
+        let line = {
+            let mut slot = outbox.slot.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if slot.closed {
+                    return;
+                }
+                if let Some(line) = slot.line.take() {
+                    break line;
+                }
+                slot = outbox.posted.wait(slot).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        if stream.write_all(line.as_bytes()).is_err() {
+            break;
+        }
+    }
+    outbox.slot.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+impl Host {
+    /// Takes in one event. Nothing here blocks, so presence is always current.
+    fn handle(&mut self, event: Event) {
+        match event {
+            Event::Dialled {
+                call,
+                swept,
+                result,
+            } => self.dialled(&call, swept, result),
+            Event::Hangup => {
+                if self.app.as_ref().is_some_and(App::closed) {
+                    eprintln!("cockpit-host: the app's link ended; dialling again");
+                    self.app = None;
+                }
+                self.wake();
+            }
+            Event::Tablet(true) => {
+                eprintln!("cockpit-host: tablet ready; dialling the app and measuring");
+                let now = Instant::now();
+                self.live = Some(Live {
+                    meter: None,
+                    next: now,
+                    dial: None,
+                    beat: now,
+                    failing: false,
+                    swept: false,
+                });
+                self.news = true;
+            }
+            Event::Feed { started, result } => self.feed_ended(started, result),
+            Event::Track(track) => {
+                if track != self.track {
+                    self.track = track;
+                    self.tell();
+                }
+            }
+            Event::Idle(idle) => {
+                let was = self.presence();
+                self.idle = Some(idle);
+                self.presence_changed(was);
+            }
+            Event::Login(Login::Locked(locked)) => {
+                let was = self.presence();
+                self.locked = Some(locked);
+                self.presence_changed(was);
+            }
+            Event::Login(Login::Sleeping(delay)) => {
+                eprintln!("cockpit-host: the PC is going to sleep; closing the app's link");
+                self.sleeping = Some(true);
+                // Dropping the app shuts its link down at once, even while its writer is stuck
+                // writing to an app that does not read: nothing here waits on the app. A dial
+                // under way is called off, so no link opens once the PC may sleep.
+                self.app = None;
+                self.call_off_dial();
+                // Only now may the PC sleep.
+                drop(delay);
+            }
+            Event::Login(Login::Awake) => match self.sleeping.replace(false) {
+                Some(true) => {
+                    eprintln!("cockpit-host: the PC woke");
+                    self.tell();
+                }
+                // Its first word, which may let the Host send its first Snapshot.
+                None => self.wake(),
+                Some(false) => {}
+            },
+            Event::Tablet(false) => {
+                self.call_off_dial();
+                if self.live.take().is_some() {
+                    eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
+                }
+                // Its link went with the USB link; one the Host still holds is closed too.
+                self.app = None;
+            }
+        }
+    }
+
+    /// Takes in the end of a bar feed run that started at `started`, or could not start then.
+    fn feed_ended(&mut self, started: Instant, result: Result<Box<RawValue>, String>) {
+        self.feed.running = false;
+        // Counted from when the run really started, however late its thread got to it.
+        let next = started + feed::INTERVAL;
+        self.feed.next = Some(next);
+        // In Standby the Host sleeps until the next run is due.
+        if let Some(live) = self.live.as_mut() {
+            live.next = live.next.min(next);
+        }
+        let (last, stale) = (
+            self.feed.last.as_deref().map(RawValue::get),
+            self.feed.stale,
+        );
+        let changed = match result {
+            Ok(feed) => {
+                let changed = stale || last != Some(feed.get());
+                self.feed.last = Some(feed);
+                self.feed.stale = false;
+                changed
+            }
+            Err(e) => {
+                eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
+                self.feed.stale = last.is_some();
+                self.feed.stale != stale
+            }
+        };
+        if changed {
+            self.tell();
+        }
+    }
+
+    /// Calls off the dial under way, if any.
+    fn call_off_dial(&mut self) {
+        if let Some(live) = self.live.as_mut()
+            && let Some(call) = live.dial.take()
+        {
+            self.next_dial = paced(self.next_dial, call.call_off());
+        }
+    }
+
+    /// Takes in the end of a dial: keeps the link it brought, unless the dial was called off
+    /// meanwhile, which has shut that link.
+    fn dialled(&mut self, call: &Arc<adb::Call>, swept: bool, result: Result<TcpStream, String>) {
+        let Some(live) = self.live.as_mut().filter(|live| {
+            live.dial
+                .as_ref()
+                .is_some_and(|dial| Arc::ptr_eq(dial, call))
+        }) else {
+            return;
+        };
+        live.dial = None;
+        live.swept |= swept;
+        self.next_dial = paced(self.next_dial, call.started());
+        let stream = match result {
+            Ok(stream) => stream,
+            Err(e) => {
+                if !live.failing {
+                    eprintln!("cockpit-host: cannot reach the app: {e}; trying each second");
+                    live.failing = true;
+                }
+                return;
+            }
+        };
+        live.failing = false;
+        match App::start(stream, self.events.clone()) {
+            Ok(app) => {
+                eprintln!("cockpit-host: linked to the app");
+                self.app = Some(app);
+                self.wake();
+            }
+            Err(e) => eprintln!("cockpit-host: cannot serve the app's link: {e}; dialling again"),
+        }
+    }
+
+    fn presence(&self) -> Presence {
+        if self.locked == Some(true) {
+            Presence::Locked
+        } else if self.idle == Some(true) {
+            Presence::Idle
+        } else {
+            Presence::Active
+        }
+    }
+
+    /// Logs and tells the app a presence that differs from `was`, and wakes the Host when
+    /// the presence is first known, which may let it send its first Snapshot.
+    fn presence_changed(&mut self, was: Presence) {
+        let now = self.presence();
+        if now != was {
+            eprintln!("cockpit-host: presence {}", now.name());
+            self.tell();
+        } else {
+            self.wake();
+        }
+    }
+
+    /// True once logind has said whether the session is locked and that the PC is awake,
+    /// however long that took, and Wayland whether it is idle, or the Host has waited long
+    /// enough for a Wayland that says nothing. A Snapshot sent before logind's word could call a
+    /// locked PC active, or reach an app before the Host listens for sleep.
+    fn ready(&self) -> bool {
+        self.locked.is_some()
+            && self.sleeping.is_some()
+            && (self.idle.is_some() || self.started.elapsed() >= PRESENCE_GRACE)
+    }
+
+    /// Notes news for the app and wakes the Host, so the app hears it at once, in Standby too,
+    /// where nothing else would send it.
+    fn tell(&mut self) {
+        self.news = true;
+        self.wake();
+    }
+
+    /// Brings the next tick forward to now.
+    fn wake(&mut self) {
+        if let Some(live) = self.live.as_mut() {
+            live.next = live.next.min(Instant::now());
+        }
+    }
+
+    /// Starts a bar feed run on a thread of its own, unless one runs or the last started less
+    /// than the feed's cadence ago.
+    fn start_feed(&mut self, now: Instant) {
+        if self.feed.running || self.feed.next.is_some_and(|next| now < next) {
+            return;
+        }
+        self.feed.running = true;
+        let (events, timeout) = (self.events.clone(), self.feed_timeout);
+        let run = thread::Builder::new().spawn(move || {
+            let (started, result) = feed::run(timeout);
+            let _ = events.send(Event::Feed { started, result });
+        });
+        if let Err(e) = run {
+            // A failed run, so the last feed turns stale and the next try comes no sooner
+            // than the feed's cadence.
+            self.feed_ended(now, Err(format!("cannot start factory bar: {e}")));
+        }
+    }
+
+    /// The tick's work: dials the app while there is no link, then measures and sends: at the
+    /// cadence while the PC is in use, only on news in Standby. Nothing here waits on adb or the
+    /// app: a dial runs on a thread of its own and ends in `Event::Dialled`.
+    fn tick(&mut self) {
+        let presence = self.presence();
+        let standby = presence != Presence::Active;
+        let ready = self.ready();
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        if self.sleeping == Some(true) {
+            // Waking up brings the next tick.
+            live.next = Instant::now() + STANDBY_REST;
+            return;
+        }
+        let now = Instant::now();
+        if self.app.is_none() && live.dial.is_none() && now >= self.next_dial {
+            self.next_dial = now + DIAL_PACE;
+            let call = Arc::new(adb::Call::default());
+            let (events, serial, ours) = (self.events.clone(), self.serial.clone(), call.clone());
+            let sweep = !live.swept;
+            let dial = thread::Builder::new().spawn(move || {
+                let swept = sweep && sweep_reverse(&serial, &ours);
+                let result = adb::dial(&serial, TABLET_PORT, &ours);
+                let _ = events.send(Event::Dialled {
+                    call: ours,
+                    swept,
+                    result,
+                });
+            });
+            match dial {
+                Ok(_) => live.dial = Some(call),
+                Err(e) => {
+                    eprintln!("cockpit-host: cannot start a dial: {e}; trying again in a second")
+                }
+            }
+        }
+        self.start_feed(now);
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let fresh = self.app.as_ref().is_some_and(|app| app.fresh);
+        let beat = !standby && now >= live.beat;
+        match live.meter.as_mut() {
+            None => {
+                live.meter = Some(Meter::start(&self.root, &self.gpu));
+                live.beat = now + self.cadence;
+            }
+            Some(_) if !ready => {}
+            // In use, a tick off the beat with no news and no new link has nothing to send.
+            Some(_) if !standby && !beat && !self.news && !fresh => {}
+            Some(meter) => {
+                // Measured in Standby too, where an alert that arises or clears is news.
+                let system = meter.read();
+                let alerts = self.judge.judge(&system, self.feed.last.as_deref());
+                if alerts::called(&alerts) != self.called
+                    || system.backlight_fraction != self.backlight
+                {
+                    self.news = true;
+                }
+                // In Standby only news is sent; a link just dialled gets its first.
+                let due = beat || self.news;
+                if due || fresh {
+                    if due {
+                        self.news = false;
+                        self.called = alerts::called(&alerts);
+                        self.backlight = system.backlight_fraction;
+                    }
+                    let now = jiff::Timestamp::now();
+                    let snapshot = Snapshot {
+                        version: 1,
+                        generated_at: rfc3339(now),
+                        presence,
+                        utc_offset_seconds: utc_offset_seconds(now),
+                        system,
+                        bar_feed: self.feed.last.as_deref().map(|feed| BarFeed {
+                            stale: self.feed.stale,
+                            feed,
+                        }),
+                        track: self.track.as_ref(),
+                        alerts: &alerts,
+                        thresholds: self.judge.thresholds(),
+                    };
+                    send(&mut self.app, &snapshot);
+                    if !standby {
+                        // The next beat: a full cadence after this Snapshot went out, beat or
+                        // news, however long measuring it took, so no two Snapshots in use come
+                        // closer than the cadence without news between.
+                        live.beat = Instant::now() + self.cadence;
+                    }
+                }
+            }
+        }
+        let now = Instant::now();
+        live.next = if !ready {
+            // At the cadence, and at the latest when the Host stops waiting for Wayland; logind's
+            // word wakes it.
+            let next = live.next + self.cadence;
+            let deadline = self.started + PRESENCE_GRACE;
+            if deadline > now {
+                next.min(deadline)
+            } else {
+                next
+            }
+            .max(now)
+        } else if !standby {
+            // The next beat while in use.
+            live.beat.max(now)
+        } else if self.app.is_none() || self.news {
+            // In Standby, to dial the app until it answers (at the dial's pace, below) or, with
+            // the first sample just taken, once more to send the first Snapshot.
+            (live.next + self.cadence).max(now)
+        } else {
+            // The feed's next run, or its end, which wakes the Host; and a look for alerts.
+            let feed = if self.feed.running {
+                now + STANDBY_REST
+            } else {
+                self.feed.next.unwrap_or(now)
+            };
+            feed.min(now + STANDBY_WATCH)
+        };
+        // The feed's next run, whatever the cadence: tick by then.
+        if let Some(feed) = self.feed.next.filter(|_| !self.feed.running) {
+            live.next = live.next.min(feed.max(now));
+        }
+        // Without a link or a dial, the next dial is due once its pace allows: tick by then.
+        if self.app.is_none() && live.dial.is_none() {
+            live.next = live.next.min(self.next_dial.max(now));
+        }
+    }
+}
+
+/// Clears a leftover `adb reverse` of the app's port, saying so when there was one; true once
+/// the tablet has answered.
+fn sweep_reverse(serial: &str, call: &adb::Call) -> bool {
+    match adb::clear_reverse(serial, TABLET_PORT, call) {
+        Ok(cleared) => {
+            if cleared {
+                eprintln!(
+                    "cockpit-host: cleared a leftover adb reverse of tcp:{TABLET_PORT}, which held the app's port"
+                );
+            }
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn config_path() -> Result<PathBuf, String> {
+    let mut args = std::env::args_os().skip(1);
+    match (args.next(), args.next(), args.next()) {
+        (None, _, _) => Config::default_path(),
+        (Some(flag), Some(path), None) if flag == "--config" => Ok(PathBuf::from(path)),
+        _ => Err("usage: cockpit-host [--config <path>]".into()),
+    }
+}
+
+unsafe extern "C" {
+    /// POSIX; the libc crate leaves it out. Rereads TZ, so a change of zone shows.
+    fn tzset();
+}
+
+/// The furthest a zone may lie from UTC, in seconds: 18 hours, as the contract allows.
+const MAX_UTC_OFFSET: libc::c_long = 18 * 3600;
+
+/// The local time zone's offset from UTC at `at`, as the C library reads TZ or /etc/localtime.
+fn utc_offset_seconds(at: jiff::Timestamp) -> Option<libc::c_long> {
+    let seconds: libc::time_t = at.as_second();
+    // SAFETY: tzset only rereads the zone; localtime_r writes into the tm it is given.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        tzset();
+        if libc::localtime_r(&seconds, &mut tm).is_null() {
+            return None;
+        }
+    }
+    // java.time, which the app reads it with, holds no zone beyond 18 hours.
+    Some(tm.tm_gmtoff).filter(|offset| offset.abs() <= MAX_UTC_OFFSET)
+}
+
+fn rfc3339(now: jiff::Timestamp) -> String {
+    let millis = now.as_millisecond();
+    jiff::Timestamp::from_millisecond(millis)
+        .unwrap_or(now)
+        .to_string()
+}
+
+/// Hands one line to the link's writer, dropping the link once it has gone. It never waits on
+/// the app.
+fn send(app: &mut Option<App>, snapshot: &Snapshot) {
+    let Some(link) = app.as_mut() else {
+        return;
+    };
+    let mut line = serde_json::to_string(snapshot).expect("a Snapshot always serializes");
+    line.push('\n');
+    link.fresh = false;
+    if !link.post(&line.into()) {
+        *app = None;
+    }
+}

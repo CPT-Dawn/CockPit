@@ -1,10 +1,25 @@
 # CockPit
 
-A desk display on a spare Android tablet: a Rust **Host** on the PC pushes **Snapshots** over `adb reverse` to a Kotlin app that renders them (ADR 0001). Read `GLOSSARY.md` and `docs/adr/` before working here.
+A desk display on a spare Android tablet: a Rust **Host** on the PC pushes **Snapshots** over a **Link** it dials through adb to a Kotlin app that renders them (ADR 0001). Read `GLOSSARY.md` and `docs/adr/` before working here.
 
 ## Public repo
 
 - Paths in code, tests, docs and commits use `$HOME`, `~` or a temp dir. Real home directories, usernames, hostnames and the tablet's serial stay out of the repo: the serial lives only in the Host's config under `~/.config` and in devlab's machine config.
+
+## Done
+
+Work is done when the gate passes. `bun run gate` runs it, and `.github/workflows/gate.yml` runs the same scripts on every pull request:
+
+- `gate:host`: in `host/`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and the Host's tests, which drive the built binary with a fake `/proc` and a fake `adb` on PATH.
+- `gate:contract`: the contract checks. Every example in `contract/examples/v1` passes the v1 schema, and every one in `contract/examples/future` fails it.
+- `gate:app`: the app's JVM unit tests (`./gradlew :app:testDebugUnitTest` in `android/`).
+- `gate:scripts`: `bun test scripts`, the deploy script against a fake Gradle and a fake adb.
+
+The gate never touches a device. What only the tablet can show (`bun run deploy`, the live demo) is checked by hand once the tablet is plugged in, inside the rules of ADR 0001.
+
+## Flakes
+
+- Log every flaky failure in `docs/flakes.md`.
 
 ## Agent skills
 

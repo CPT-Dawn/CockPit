@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "generated": "2026-12-06T18:04:19.894Z",
+  "glance": [
+    { "id": "claude", "label": "󰚩", "text": "32%", "tone": "ok", "tooltip": "Claude: 5h 3%, weekly 32%" },
+    { "id": "lab", "label": "󰄜", "text": "3/3 󰦉 0 󰆼 4", "tone": "busy" }
+  ],
+  "sections": [
+    {
+      "id": "claude",
+      "title": "Claude",
+      "rows": [
+        { "kind": "meter", "label": "5h", "value": 0.030, "text": "3%", "tone": "ok", "until": "2026-12-06T22:40:00.000Z" },
+        { "kind": "sparkline", "label": "a row kind from the future", "points": [1e2, -0.5] }
+      ],
+      "note": "tab\there, \"quoted\", \u00e9"
+    }
+  ],
+  "from_a_later_factory": { "nested": [true, false, null] }
+}

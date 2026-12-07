@@ -1,3 +1,12 @@
+# Rust
+/host/target/
+
+# Bun
+node_modules/
+
+# The release signing key, filled from 1Password by `dots secrets pull` (mode 600)
+/.signing.local.json
+
 # Gradle files
 .gradle/
 build/
