@@ -3,6 +3,7 @@ package dev.cptdawn.cockpit.panel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,12 +45,14 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.State
 import dev.cptdawn.cockpit.Disk
 import dev.cptdawn.cockpit.Gpu
 import dev.cptdawn.cockpit.Network
 import dev.cptdawn.cockpit.Ram
 import dev.cptdawn.cockpit.BarFeed
+import dev.cptdawn.cockpit.Docket
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.Readout
 import dev.cptdawn.cockpit.Row as FeedRow
@@ -143,7 +146,7 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             MemoryPanel(readings.ram, limits, telemetry)
             NetworkPanel(readings.network, telemetry)
             DisksPanel(readings.disks, telemetry)
-            DocketPanel()
+            DocketPanel(feed?.docket, feed?.stale == true, readings.utcOffset ?: zone)
             FeedPanels(feed, lights, now, readings.utcOffset ?: zone, telemetry, turn)
             ClockPanel(clockText(readings, zone), dateText(readings, zone), readings.uptimeSeconds, readings.tabletBattery)
             // Until the deck's Controls land, the sound deck's slot holds the track.
@@ -265,13 +268,141 @@ private fun PlayingPanel(track: Track?, telemetry: Telemetry) {
     }
 }
 
-/** The Docket's slot: it waits for the factory's counts. */
+/**
+ * The Docket: the owner's open issues and PRs in counts, from the feed v3. Yours (mint) against
+ * Agents' (cyan), each with its parts and today's opened and closed counts; a split bar of the
+ * parts; the busiest repos as chips, by name; Parked muted in the caption. Never amber or red for a
+ * count, as a pile of work is no Alert: a stale Docket says why and since when in its note, and its
+ * counts fade. A feed without a Docket (v1 or v2) leaves it waiting for the factory.
+ */
 @Composable
-private fun DocketPanel() {
-    Panel(Grid.docket, title = "Docket") {
-        Spacer(Modifier.weight(1f))
-        Txt("Waiting for the factory", Type.body.copy(color = Palette.muted), Modifier.align(Alignment.CenterHorizontally))
-        Spacer(Modifier.weight(1f))
+private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
+    val counts = docket?.counts
+    Panel(Grid.docket, title = "Docket", trailing = counts?.let { "${it.parked} parked" }) {
+        if (docket == null) {
+            Spacer(Modifier.weight(1f))
+            Txt("Waiting for the factory", Type.body.copy(color = Palette.muted), Modifier.align(Alignment.CenterHorizontally))
+            Spacer(Modifier.weight(1f))
+            return@Panel
+        }
+        val notes = listOfNotNull(docket.error, docket.staleSince?.let { "stale since " + hourMinute.format(it.atZone(zone)) }, "feed stale".takeIf { feedStale })
+        if (notes.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (note in notes) Txt(note, Type.small.copy(color = Palette.amber))
+            }
+        }
+        if (counts == null) {
+            Spacer(Modifier.weight(1f))
+            Txt("No counts yet", Type.body.copy(color = Palette.muted), Modifier.align(Alignment.CenterHorizontally))
+            Spacer(Modifier.weight(1f))
+            return@Panel
+        }
+        val fade = if (notes.isEmpty()) 1f else STALE_FADE
+        val yours = counts.yours
+        val agents = counts.agents
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth()) {
+            DocketGroup("Yours", yours.total, listOf("${yours.triage} triage", "${yours.build} build", "${yours.review} review"), Palette.mint, fade, end = false)
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(SIDE_GAP))
+            DocketGroup("Agents'", agents.total, listOf("${agents.waiting} waiting", "${agents.inProgress} in progress"), Palette.cyan, fade, end = true)
+        }
+        // Today's counts under each side, the word between them once.
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            val today = Type.small.copy(color = Palette.dim.copy(alpha = fade))
+            Txt("${yours.openedToday} opened · ${yours.closedToday} closed", today)
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(SIDE_GAP))
+            Caption("Today", Palette.muted)
+            Spacer(Modifier.width(SIDE_GAP))
+            Spacer(Modifier.weight(1f))
+            Txt("${agents.openedToday} opened · ${agents.closedToday} closed", today)
+        }
+        Spacer(Modifier.height(8.dp))
+        SplitBar(listOf(yours.triage, yours.build, yours.review), listOf(agents.waiting, agents.inProgress), fade)
+        Spacer(Modifier.height(10.dp))
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (repo in counts.repos) RepoChip(repo, fade)
+        }
+    }
+}
+
+/** The least room between Yours' side of the Docket and Agents'. */
+private val SIDE_GAP = 12.dp
+
+/** How much a stale Docket's counts fade: still readable, plainly not live. */
+private const val STALE_FADE = 0.55f
+
+private val docketNumber = Type.hero.copy(fontSize = 34.sp)
+
+/** One side of the Docket: its caption, its total large, and its parts beside it; Agents' mirrors Yours from the [end]. */
+@Composable
+private fun DocketGroup(caption: String, total: Int, parts: List<String>, accent: Color, fade: Float, end: Boolean) {
+    Column(horizontalAlignment = if (end) Alignment.End else Alignment.Start) {
+        Caption(caption, accent.copy(alpha = 0.9f * fade))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val number = @Composable { Txt(total.toString(), docketNumber.copy(color = accent.copy(alpha = fade))) }
+            val list = @Composable {
+                Column(horizontalAlignment = if (end) Alignment.End else Alignment.Start) {
+                    for (part in parts) Txt(part, Type.small.copy(color = accent.copy(alpha = 0.8f * fade)))
+                }
+            }
+            if (end) {
+                list()
+                Spacer(Modifier.width(10.dp))
+                number()
+            } else {
+                number()
+                Spacer(Modifier.width(10.dp))
+                list()
+            }
+        }
+    }
+}
+
+/**
+ * The Docket's parts as one bar: Yours' from the left in mint, Agents' after them in cyan, each part
+ * a shade of its side, as wide as its share. Empty, it is a faint track.
+ */
+@Composable
+private fun SplitBar(yours: List<Int>, agents: List<Int>, fade: Float) {
+    val parts = yours.mapIndexed { i, n -> n to Palette.mint.copy(alpha = SHADES[i]) } + agents.mapIndexed { i, n -> n to Palette.cyan.copy(alpha = SHADES.reversed().drop(1)[i]) }
+    val name = "docket:bar:" + yours.joinToString(",") + ":" + agents.joinToString(",")
+    Spacer(
+        Modifier.fillMaxWidth().height(6.dp).then(auditedMark(name)).still {
+            val gap = 2.dp.toPx()
+            val corner = CornerRadius(3.dp.toPx())
+            val shown = parts.filter { it.first > 0 }
+            val total = shown.sumOf { it.first }.toFloat()
+            onDrawBehind {
+                drawRoundRect(Palette.faint, cornerRadius = corner)
+                val room = size.width - gap * (shown.size - 1).coerceAtLeast(0)
+                var x = 0f
+                for ((n, color) in shown) {
+                    val w = room * n / total
+                    drawRoundRect(color.copy(alpha = color.alpha * fade), topLeft = Offset(x, 0f), size = Size(w, size.height), cornerRadius = corner)
+                    x += w + gap
+                }
+            }
+        },
+    )
+}
+
+/** Each part's shade, strongest first: Yours' triage, build and review; Agents' in progress, then waiting. */
+private val SHADES = listOf(1f, 0.7f, 0.45f)
+
+/** One of the busiest repos: its name (its owner left off), then its Yours and Agents' counts. A long name wraps rather than being cut. */
+@Composable
+private fun RepoChip(repo: Docket.Repo, fade: Float) {
+    Row(
+        Modifier.drawBehind { drawRoundRect(Palette.faint.copy(alpha = 0.6f), cornerRadius = CornerRadius(4.dp.toPx())) }.padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(repo.repo.substringAfter('/'), Type.small.copy(color = Palette.dim.copy(alpha = fade)), Modifier.weight(1f, fill = false), lines = 3)
+        Spacer(Modifier.width(10.dp))
+        Txt(repo.yours.toString(), Type.small.copy(color = Palette.mint.copy(alpha = fade)))
+        Spacer(Modifier.width(10.dp))
+        Txt(repo.agents.toString(), Type.small.copy(color = Palette.cyan.copy(alpha = fade)))
     }
 }
 
@@ -678,7 +809,7 @@ private fun DisksPanel(disks: List<Disk>?, telemetry: Telemetry) {
 /** The feed's panels, each showing its sections a page at a time. */
 @Composable
 private fun FeedPanels(feed: BarFeed?, lights: Lights, now: State<Instant>, zone: ZoneId, telemetry: Telemetry, turn: Long) {
-    val places = remember(feed) { feedPlaces(feed?.sections.orEmpty()) }
+    val places = remember(feed) { feedPlaces(feed?.sections.orEmpty().map(::withGreenCount)) }
     FeedPanel(Spot.HARNESSES, "Harnesses", feed, places[Spot.HARNESSES].orEmpty(), lights, now, zone, telemetry, turn)
     FeedPanel(Spot.FACTORY, "Factory", feed, places[Spot.FACTORY].orEmpty(), lights, now, zone, telemetry, turn)
     FeedPanel(Spot.CI, "CI", feed, places[Spot.CI].orEmpty(), lights, now, zone, telemetry, turn)
@@ -720,6 +851,21 @@ private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<I
             }
         }
     }
+}
+
+/**
+ * [section] with its count of green repos (the feed v3's CI) as a quiet line under its rows: "31
+ * others green" ("none green") under the red and unknown ones, "all 31 green" ("no repos watched")
+ * alone. Added after the feed's own rows, so their places (which Alerts light) stay as they are.
+ */
+private fun withGreenCount(section: Section): Section {
+    val green = section.green ?: return section
+    val line = when {
+        section.rows.isNotEmpty() -> if (green == 0) "none green" else "$green others green"
+        green == 0 -> "no repos watched"
+        else -> "all $green green"
+    }
+    return section.copy(rows = section.rows + FeedRow.Quiet(line))
 }
 
 /** A feed row's and a gap's height, in design dp. */
@@ -948,6 +1094,7 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
                 val until = row.until
                 if (until != null) Countdown(until, now, resets) else if (resets != null) ResetRoom(resets)
             }
+            is FeedRow.Quiet -> Txt(row.text, Type.feed.copy(color = Palette.muted), shrink = true)
             is FeedRow.Text -> {
                 // The value keeps its room; a long label (a repository's name) gives way first, shrinking as it must.
                 Txt(withGlyphs(row.label), Type.feed, Modifier.weight(1f), shrink = true)
