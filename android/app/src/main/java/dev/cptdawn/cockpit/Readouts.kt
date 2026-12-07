@@ -61,11 +61,12 @@ fun countdown(until: Instant, now: Instant): String {
     }
 }
 
-private val NUMBER = Regex("""\d+(?:\.\d+)?""")
+/** A number in a text, with its sign if it has one. */
+private val NUMBER = Regex("""[-+]?\d+(?:\.\d+)?""")
 
 /**
- * [to] as it reads [progress] of the way (0 to 1) from [from], each of its numbers counting from
- * the old text's, with the new text's decimals. Texts that differ in more than their numbers do
+ * [to] as it reads [progress] of the way (0 to 1) from [from], each of its numbers (sign and all)
+ * counting from the old text's, with the new text's decimals. Texts that differ in more than their numbers do
  * not count: they read [to] at once. Any text counts alike, so the feed stays generic.
  */
 fun countText(from: String, to: String, progress: Float): String {
@@ -80,7 +81,11 @@ fun countText(from: String, to: String, progress: Float): String {
         out.append(to, last, b.range.first)
         val decimals = b.value.substringAfter('.', "").length
         val v = a.value.toDouble() + (b.value.toDouble() - a.value.toDouble()) * p
-        out.append(BigDecimal(v).setScale(decimals, RoundingMode.HALF_UP).toPlainString())
+        // A number past a double's range cannot count.
+        if (!v.isFinite()) return to
+        val number = BigDecimal(v).setScale(decimals, RoundingMode.HALF_UP).toPlainString()
+        // The new text's plus sign stays while its number is positive.
+        out.append(if (b.value.startsWith('+') && !number.startsWith('-')) "+$number" else number)
         last = b.range.last + 1
     }
     return out.append(to, last, to.length).toString()

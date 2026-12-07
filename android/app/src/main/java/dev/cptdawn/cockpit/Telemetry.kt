@@ -94,9 +94,9 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         if (at == heardAt) return
         heardAt?.let { before ->
             val gap = Duration.between(before, at).toMillis() / 1000f
-            // A clock stepped back gives no gap; a Snapshot that waited on a sleeping PC, no more than the longest.
+            // A clock stepped back gives no gap; one late Snapshot gives a long one, which the median passes over.
             if (gap > 0f) {
-                gaps.addLast(gap.coerceIn(MIN_CADENCE, MAX_CADENCE))
+                gaps.addLast(gap.coerceAtLeast(MIN_CADENCE))
                 if (gaps.size > CADENCE_SAMPLES) gaps.removeFirst()
             }
         }
@@ -191,9 +191,11 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
 
         /** The gap assumed before two Snapshots have shown one: the Host's cadence when this was written. */
         const val DEFAULT_CADENCE = 1f
-        /** Bounds on one gap, wide enough for any cadence a Host keeps: past them a gap is a Snapshot missed, not a cadence. */
-        const val MIN_CADENCE = 0.1f
-        const val MAX_CADENCE = 10f
+        /**
+         * The shortest gap taken, so a glide always has some time. There is no longest: a gap a
+         * Host keeps is its cadence, however long, and the median shrugs off one that is not.
+         */
+        const val MIN_CADENCE = 0.05f
 
         /** How many gaps the cadence is the middle of. */
         const val CADENCE_SAMPLES = 5
@@ -283,6 +285,12 @@ class History(val window: Duration = HISTORY_WINDOW, capacity: Int = 1_024) {
         size++
         val oldest = millis - window.toMillis()
         while (size > 0 && times[first] < oldest) drop()
+    }
+
+    /** Drops every sample. */
+    fun clear() {
+        first = 0
+        size = 0
     }
 
     fun timeAt(i: Int): Instant = Instant.ofEpochMilli(millisAt(i))

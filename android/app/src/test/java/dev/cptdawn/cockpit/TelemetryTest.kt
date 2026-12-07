@@ -57,19 +57,21 @@ class TelemetryTest {
 
     @Test
     fun aSteadySlowCadenceIsGlidedOverWhole() {
-        val telemetry = Telemetry()
-        val first = readings("v1/full.json").copy(cpuLoadPercent = 20.0)
-        fun at(seconds: Long, load: Double) = first.copy(generatedAt = first.generatedAt.plusSeconds(seconds), time = first.time.plusSeconds(seconds), cpuLoadPercent = load)
-        // A Host that sends a Snapshot every five seconds: the glides take all five.
-        for (t in 0L..15L step 5) {
-            telemetry.heard(at(t, 20.0))
-            telemetry.run(5f)
+        // Hosts that send a Snapshot every five or every twelve seconds: the glides take all of it.
+        for (gap in listOf(5L, 12L)) {
+            val telemetry = Telemetry()
+            val first = readings("v1/full.json").copy(cpuLoadPercent = 20.0)
+            fun at(seconds: Long, load: Double) = first.copy(generatedAt = first.generatedAt.plusSeconds(seconds), time = first.time.plusSeconds(seconds), cpuLoadPercent = load)
+            for (t in 0L until 4 * gap step gap) {
+                telemetry.heard(at(t, 20.0))
+                telemetry.run(gap.toFloat())
+            }
+            telemetry.heard(at(4 * gap, 80.0))
+            telemetry.run(gap / 2f)
+            assertTrue("$gap s: part-way at half the gap: ${telemetry.cpu.glide.value}", telemetry.cpu.glide.value in 0.3f..0.7f)
+            telemetry.run(gap / 2f)
+            assertEquals(0.8f, telemetry.cpu.glide.value, 1e-4f)
         }
-        telemetry.heard(at(20, 80.0))
-        telemetry.run(2.5f)
-        assertTrue("part-way at half the gap: ${telemetry.cpu.glide.value}", telemetry.cpu.glide.value in 0.3f..0.7f)
-        telemetry.run(2.5f)
-        assertEquals(0.8f, telemetry.cpu.glide.value, 1e-4f)
     }
 
     @Test
