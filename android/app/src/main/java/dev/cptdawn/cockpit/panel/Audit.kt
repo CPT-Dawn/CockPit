@@ -7,6 +7,9 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.text.TextAutoSize
@@ -36,8 +39,8 @@ class LayoutAudit {
         var cutShort = false
     }
 
-    /** Where a panel or the screen sits, once laid out. */
-    class Area {
+    /** Where a panel or the screen sits, once laid out; a [round] area is the circle inscribed in its bounds. */
+    class Area(val round: Boolean = false) {
         var bounds: Rect? = null
     }
 
@@ -50,16 +53,29 @@ class LayoutAudit {
     /** Every text on screen now. */
     fun texts(): List<String> = shown.map { it.text }
 
+    /** Every text on screen now that must stay inside a ring (see [Area.round]). */
+    fun ringed(): List<String> = shown.filter { it.area?.round == true }.map { it.text }
+
+    /** Where [text] sits on screen, once laid out: the first shown with that text. */
+    fun bounds(text: String): Rect? = shown.firstOrNull { it.text == text }?.bounds
+
     fun problems(): List<String> =
         shown.mapNotNull { p ->
             val bounds = p.bounds ?: return@mapNotNull "'${p.text}' was never laid out"
             when {
                 p.cutShort -> "'${p.text}' is cut short"
+                p.area?.round == true && p.area.bounds?.circleHolds(bounds) == false -> "'${p.text}' leaves its ring"
                 p.screen?.bounds?.encloses(bounds) == false -> "'${p.text}' leaves the screen"
                 p.area?.bounds?.encloses(bounds) == false -> "'${p.text}' leaves its panel"
                 else -> null
             }
         }
+
+    /** Whether [r] lies inside the circle inscribed in this square, give or take half a pixel. */
+    private fun Rect.circleHolds(r: Rect): Boolean {
+        val radius = minOf(width, height) / 2 + 0.5f
+        return listOf(r.topLeft, r.topRight, r.bottomLeft, r.bottomRight).all { (it - center).getDistance() <= radius }
+    }
 
     private fun Rect.encloses(r: Rect) = r.left >= left - 0.5f && r.top >= top - 0.5f && r.right <= right + 0.5f && r.bottom <= bottom + 0.5f
 }
@@ -70,11 +86,11 @@ internal val LocalScreen = staticCompositionLocalOf<LayoutAudit.Area?> { null }
 
 private fun LayoutCoordinates.rectInRoot(): Rect = Rect(positionInRoot(), Size(size.width.toFloat(), size.height.toFloat()))
 
-/** An area texts must stay inside, when a test audits the layout. */
+/** An area texts must stay inside, when a test audits the layout: its bounds, or with [round] the circle inscribed in them. */
 @Composable
-internal fun auditArea(): Pair<LayoutAudit.Area?, Modifier> {
+internal fun auditArea(round: Boolean = false): Pair<LayoutAudit.Area?, Modifier> {
     if (LocalAudit.current == null) return null to Modifier
-    val area = remember { LayoutAudit.Area() }
+    val area = remember(round) { LayoutAudit.Area(round) }
     return area to Modifier.onGloballyPositioned { area.bounds = it.rectInRoot() }
 }
 
@@ -117,6 +133,34 @@ fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, 
     val autoSize = if (shrink) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
     val hidden = if (LocalPass.current == Pass.LIVE) Modifier.drawWithContent { } else Modifier
     BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
+}
+
+/** A Nerd Font glyph's ink at [fontSizePx], from its pen position: its advance does not hold it. */
+internal fun glyphInk(glyph: String, fontSizePx: Float, fonts: FontFamily.Resolver): android.graphics.Rect {
+    val paint = android.graphics.Paint().apply {
+        typeface = fonts.resolve(Faces.mono, FontWeight.Normal).value as android.graphics.Typeface
+        textSize = fontSizePx
+    }
+    return android.graphics.Rect().also { paint.getTextBounds(glyph, 0, glyph.length, it) }
+}
+
+/**
+ * One Nerd Font glyph in a box as wide as its ink rather than its advance: the ink runs past the
+ * advance, so a gap set beside it shows as set. Drawn in the still pass.
+ */
+@Composable
+fun Glyph(glyph: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    val text = withGlyphs(glyph)
+    val layout = remember(glyph, style) { measurer.measure(text, style, maxLines = 1, softWrap = false) }
+    val fonts = LocalFontFamilyResolver.current
+    val density = LocalDensity.current
+    val ink = remember(glyph, style, density) { glyphInk(glyph, with(density) { style.fontSize.toPx() }, fonts) }
+    Spacer(
+        with(density) { modifier.size(ink.width().toDp(), layout.size.height.toDp()) }
+            .then(auditedText(glyph))
+            .still { onDrawBehind { drawText(layout, topLeft = Offset(-ink.left.toFloat(), 0f)) } },
+    )
 }
 
 /**

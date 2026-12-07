@@ -2,6 +2,8 @@
 
 Every flaky failure seen in CI or locally, newest first: the date, what failed, why, and what was done.
 
+- 2026-12-07 · CI "deploy script" on PR #39 (#38) · `release-key` test "stores a working release key and its password in the 1Password item" timed out at bun's default 5 s. Each test starts keytool's JVM to make and check an RSA key, which runs close to 5 s on a CI runner. The file now sets a 30 s default timeout.
+
 - 2026-12-07 · CI "host and contract" on PR #33 (#29) · `feed` test `keeps_the_last_good_feed_and_marks_it_stale_when_factory_fails` saw the fake factory's two runs 29.992 s apart. The Host spaces runs 30 s apart from its own start time, but the fake stamps each run when its process starts, so spawn latency shifts both stamps by different amounts. The assertion now allows 100 ms for that.
 
 - 2026-12-07 · CI "app JVM tests" on PR #33 (#29) · Maven Central's HTTP 429 again, on the same robolectric nativeruntime-dist-compat 1.0.18 jar. Second time: the Gradle cache in CI is read-only on PRs, so each run downloads afresh. Re-run the job; a lasting fix is caching that jar where PR runs can read it.
