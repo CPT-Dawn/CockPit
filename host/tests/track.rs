@@ -988,3 +988,125 @@ fn a_player_without_a_position_sends_none() {
     assert!(track.get("rate").is_none(), "{track}");
     assert_eq!(track["length_ms"], 215_000, "{track}");
 }
+
+/// Tells the bus the player's status changed to `status`, and nothing else.
+fn signal_status(connection: &Connection, status: &'static str) {
+    connection
+        .object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .settle();
+    connection
+        .object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .status = status;
+    let mut changed = HashMap::new();
+    changed.insert("PlaybackStatus".to_string(), Variant::from(status));
+    connection
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            &(
+                "org.mpris.MediaPlayer2.Player",
+                changed,
+                Vec::<String>::new(),
+            ),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_pause_while_a_new_track_is_asked_about_never_lends_it_the_old_tracks_position() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(&bus, "fake", song_a());
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+
+    // The player moves to a new track from its start and only says its track changed; slow to
+    // answer, it pauses while the Host asks what it now plays.
+    {
+        let iface = music
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap();
+        let mut player = iface.get_mut();
+        player.title = "Song B";
+        player.position = Some(0);
+        player.since = Instant::now();
+        player.delay = Duration::from_millis(250);
+    }
+    invalidate(&music);
+    std::thread::sleep(Duration::from_millis(50));
+    signal_status(&music, "Paused");
+
+    let deadline = Instant::now() + SOON;
+    loop {
+        let snapshot = app.next_snapshot();
+        if title(&snapshot) == Some("Song B") {
+            match position_ms(&snapshot) {
+                None => {}
+                Some(at) if at < 5_000 => break,
+                Some(at) => panic!("Song B went out at Song A's {at} ms"),
+            }
+        }
+        assert!(Instant::now() < deadline, "Song B never got its position");
+    }
+}
+
+#[test]
+fn a_beat_waiting_on_a_slow_answer_is_dropped_once_another_player_is_followed() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let slow = player(&bus, "bbb_slow", song_a());
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    let position_reads = |connection: &Connection| {
+        connection
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap()
+            .get()
+            .position_reads
+            .load(Ordering::SeqCst)
+    };
+
+    // Each read of its rate and position now takes three seconds: the next beat asks it, and
+    // the one after waits on that answer.
+    after_a_beat(&mut app);
+    slow.object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .delay = Duration::from_millis(1_500);
+    after_a_beat(&mut app);
+    after_a_beat(&mut app);
+    // Then a player earlier by name plays, and its track is the one the Snapshots carry.
+    let _first = player(
+        &bus,
+        "aaa_first",
+        Player {
+            title: "First Song",
+            ..song_a()
+        },
+    );
+    app.snapshot_where(SOON, |s| title(s) == Some("First Song"));
+    // The slow answer comes in; the beat that waited on it must not ask again.
+    std::thread::sleep(Duration::from_millis(1_500));
+    let answered = position_reads(&slow);
+    std::thread::sleep(Duration::from_millis(3_500));
+    assert_eq!(
+        position_reads(&slow),
+        answered,
+        "a player no longer followed was asked where it is"
+    );
+}

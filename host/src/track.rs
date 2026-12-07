@@ -207,10 +207,12 @@ enum Heard {
     Beat,
 }
 
-/// What a question asks a player: where its track has got to (its position and rate), or all
-/// of that and its status and track too.
+/// What a question asks a player: where its track has got to (its position and rate), for the
+/// beat or for a change the player signalled, or all of that and its status and track too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Ask {
+    /// Only while the player is the followed one and plays, when it comes to be asked.
+    Beat,
     Position,
     All,
 }
@@ -328,6 +330,12 @@ impl Watcher {
                         changed = true;
                     }
                     if player.metadata_at <= asked_at {
+                        // A position is the track's it was read with: one kept from before a new
+                        // track, and newer than this answer, is no longer anyone's.
+                        if !same_track(&player.metadata, &metadata) && player.position_at > asked_at
+                        {
+                            player.position = None;
+                        }
                         player.metadata = metadata;
                         changed = true;
                     }
@@ -344,7 +352,9 @@ impl Watcher {
                         player.seeked_at = None;
                     }
                 }
-                if let Some(again) = again {
+                let beaten = again == Some(Ask::Beat)
+                    && followed(players).is_none_or(|(by, track)| by != owner || !track.playing);
+                if let Some(again) = again.filter(|_| !beaten) {
                     self.ask(owner, again);
                 }
                 return Ok(changed);
@@ -354,7 +364,7 @@ impl Watcher {
                 if let Some((owner, track)) = followed(players)
                     && track.playing
                 {
-                    self.ask(owner.to_string(), Ask::Position);
+                    self.ask(owner.to_string(), Ask::Beat);
                 }
                 return Ok(false);
             }
