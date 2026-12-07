@@ -380,7 +380,9 @@ impl Watcher {
                 // about, and until the answer the position runs on as it did, or starts a new
                 // track from its beginning.
                 let moved = status.is_some() || metadata.is_some() || rate.is_some();
-                player.settle(Instant::now(), self.clock);
+                if status.is_some() || rate.is_some() {
+                    player.settle(Instant::now(), self.clock);
+                }
                 if let Some(status) = status {
                     player.status = String::try_from(status).ok();
                     player.status_at = self.clock;
