@@ -34,8 +34,7 @@ pub struct Track {
     pub playing: bool,
     /// Where the player last said it was; None when it gives no position.
     pub position: Option<Position>,
-    /// The track's length in µs; None when the player gives none, or less than a millisecond (0
-    /// included), as a live stream does.
+    /// The track's length in µs; None when the player gives none, or 0, as a live stream does.
     pub length_us: Option<i64>,
     /// How many seeks the player has said it made: a seek is news, however short.
     pub seeks: u64,
@@ -90,7 +89,8 @@ impl Track {
             album: self.album.as_deref(),
             playing: self.playing,
             position_ms: self.position_us(now).map(|us| us / 1000),
-            length_ms: self.length_us.map(|us| us / 1000),
+            // Under a millisecond is still a recording's: as short as a Snapshot can carry.
+            length_ms: self.length_us.map(|us| (us / 1000).max(1)),
             rate: self.position.map(|position| position.rate),
         }
     }
@@ -157,8 +157,8 @@ struct Player {
     rate: Option<f64>,
     /// Where it said it was in its track, in µs, and when; None when it gives no position.
     position: Option<(i64, Instant)>,
-    /// When `status`, `metadata`, `rate` and `position` were last set, by the watcher's clock:
-    /// an answer to a question asked before then is older than what they hold.
+    /// When `status`, `metadata`, `rate` and `position` were last set or said to have changed,
+    /// by the watcher's clock: an answer to a question asked before then is older than they are.
     status_at: u64,
     metadata_at: u64,
     rate_at: u64,
@@ -429,6 +429,21 @@ impl Watcher {
                     player.rate = f64::try_from(rate).ok();
                     player.rate_at = self.clock;
                 }
+                // A property said to have changed, without its value, makes an answer asked
+                // before it stale for that property; a new track, for its position too. Such an
+                // answer leaves them as they were, and the question this asks says what they are.
+                for property in &invalidated {
+                    match property.as_str() {
+                        "PlaybackStatus" => player.status_at = self.clock,
+                        "Metadata" => {
+                            player.metadata_at = self.clock;
+                            player.position_at = self.clock;
+                        }
+                        "Rate" => player.rate_at = self.clock,
+                        "Position" => player.position_at = self.clock,
+                        _ => {}
+                    }
+                }
                 if !invalidated.is_empty() {
                     self.ask(sender, Ask::All);
                 } else if moved {
@@ -578,8 +593,7 @@ fn track(player: &Player) -> Option<Track> {
             at,
             rate: rate(player.rate),
         }),
-        // Under a millisecond is no length a Snapshot can carry.
-        length_us: length_us.filter(|&us| us >= 1000),
+        length_us: length_us.filter(|&us| us > 0),
         seeks: player.seeks,
     })
 }

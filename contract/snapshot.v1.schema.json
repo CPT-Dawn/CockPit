@@ -204,7 +204,7 @@
           "minimum": 0
         },
         "length_ms": {
-          "description": "The track's length in ms, from its mpris:length. Absent when the player gives none, or less than a millisecond (0 included), as a live stream does.",
+          "description": "The track's length in ms, from its mpris:length; 1 for a recording shorter than a millisecond. Absent when the player gives none, or 0, as a live stream does.",
           "type": "integer",
           "minimum": 1
         },
