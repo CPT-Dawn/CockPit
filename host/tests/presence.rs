@@ -226,9 +226,7 @@ fn asks_the_tablet_nothing_more_once_the_pc_sleeps_during_the_look_for_a_reverse
     std::fs::write(rig.adb_dir().join("transport-delay"), "1.5").unwrap();
     let logind = Logind::start(&rig);
     let _host = start_on_logind(&rig, &logind);
-    while rig.adb_requests().is_empty() {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    rig.wait_adb_requests(1);
 
     logind.prepare_for_sleep(true);
     logind.wait_released(0);

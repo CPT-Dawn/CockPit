@@ -303,6 +303,22 @@ impl Rig {
             .collect()
     }
 
+    /// Waits until the fake adb server has heard `count` requests of any kind.
+    pub fn wait_adb_requests(&self, count: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let requests = self.adb_requests();
+            if requests.len() >= count {
+                return requests;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected {count} adb requests, the adb server heard {requests:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Waits until the Host has dialled the app `count` times, whether or not the app answered.
     pub fn wait_dials(&self, count: usize) -> Vec<String> {
         let deadline = Instant::now() + Duration::from_secs(10);
