@@ -45,11 +45,12 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 
 ## The cockpit feed, version 2
 
-- `cockpit-feed.v2.schema.json` is the factory's feed of version 2 (JSON Schema 2020-12), which `factory cockpit --json` prints and the Host relays as `bar_feed.feed`. CockPit owns this contract; Factory pins a copy of the schema and checks its feed against it, so a change here is a contract change on both sides.
-- It is built for the owner's glance: what is up or down, how loaded the PC is, each harness's quota, and the work in counts. It keeps version 1's shape, glance chips and sections of text and meter rows, so the app renders it as it does version 1.
-- Its sections are Systems, Leads, Queue, Harnesses, Host, Lab and CI, each exactly once; the app shows them in the order given. There is at most one chip per section, with the section's `id`, and a section that is fine shows only as its chip's tone: a system that is up has no row.
-- It names no holder, slot owner or waiter, and the schema leaves no place for one. Every object is closed (no member the schema does not name: no `url`, `tooltip` or `note`), every section's `title` is fixed, a chip's `label` is a glyph of at most two characters, and every row's `label` comes from its section's own set: Systems names a system, Harnesses a harness and its window, CI a watched repo as `owner/name`, and Leads, Queue, Host and Lab one of their fixed words. Leads and Queue carry only counts and the oldest wait's age as their rows' `text`.
-- A section that could not be read carries an `error`, such as `daemon down`, and `stale_since` when its rows are the last known ones. With the daemon down the feed is still a valid document whose Systems row `daemon` is critical.
+- `cockpit-feed.v2.schema.json` is the factory's feed of version 2 (JSON Schema 2020-12), which `factory cockpit --json` prints and the Host relays as `bar_feed.feed`. CockPit owns this contract; Factory pins a copy of the schema for its tests, so a change here is a contract change on both sides.
+- It is built for the owner's glance: what is up or down, how loaded the PC is, each harness's quota, and the work in counts. It keeps version 1's shape, glance chips and sections of text and meter rows, so the app can render it as it does version 1.
+- Its sections are Systems, Leads, Queue, Harnesses, Host, Lab and CI, each exactly once; the app shows them in the order given. There is at most one chip per section, with the section's `id`, and a section that is fine shows only as its chip's tone.
+- A system that is up has no row. A Systems row is a system `down` or `unknown`, never in the `ok` tone, or the `stacks` as a count up out of the total (`3/4 up`), which the factory sends only while not all are up.
+- It names no holder, slot owner or waiter, and the schema leaves no place for one. Every object is closed (no member the schema does not name: no `url`, `tooltip` or `note`). Every section's `title` is fixed, and a chip's `label` is one Nerd Font glyph, a single character of a Unicode Private Use Area. Every row's `label` comes from its section's own set: Systems names a system, Harnesses a harness and its window, CI a watched repo as `owner/name`, and Leads, Queue, Host and Lab one of their fixed words. Every text the app shows (a chip's or a row's `text`, a section's `error`) is figures and words of the schema's fixed vocabulary, one space apart, and Leads and Queue carry only counts and the oldest wait's age. A new member, label or word is a contract change.
+- A section that could not be read carries an `error`, such as `daemon down`. If it still shows rows, they are the last known ones, and it carries `stale_since` too; `stale_since` comes only with an `error`. With the daemon down the feed is still a valid document whose Systems row `daemon` is `down`.
 
 ## Alerts
 
@@ -67,9 +68,9 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 
 - `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines, its alerts the bar feed's two critical items. `stale-feed.json` carries a stale bar feed with chips, rows and tones the app does not know. `unknown-fields.json` carries fields v1 does not define. `standby.json` is `full.json` with the PC locked.
 - `examples/future/`: every file carries another version, fails the v1 schema, and makes the app ask for an update.
-- `examples/cockpit-feed-v2/`: every file passes the cockpit feed's v2 schema. `full.json` carries every section, a system that is down, a stale section and every member the schema defines; `daemon-down.json` is the feed the factory prints while its daemon is down.
+- `examples/cockpit-feed-v2/`: every file passes the cockpit feed's v2 schema. `full.json` carries every section, a system that is down, a stale section and every member the schema defines; `daemon-down.json` is a feed with the daemon down: its Systems row `daemon` is `down` and every other section carries the `error` and no rows.
 
-`host/tests/contract.rs` checks the examples against their schemas, and that the v2 feed's schema refuses a member or a row that could name a holder, slot owner or waiter; `android/app/src/test/.../ScreenTest.kt` feeds each one to the app's state function; the Host's tests check every Snapshot it sends against the schema.
+`host/tests/contract.rs` checks the examples against their schemas, and that the v2 feed's schema refuses every member, label and text that could name a holder, slot owner or waiter; `android/app/src/test/.../ScreenTest.kt` feeds each v1 and future Snapshot example to the app's state function (no v2 feed example reaches the app's tests until the app reads version 2); the Host's tests check every Snapshot it sends against the v1 schema.
 
 ## How the Host finds the tablet
 

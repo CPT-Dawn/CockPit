@@ -389,11 +389,18 @@ fn every_row_label_comes_from_its_sections_own_set() {
     ];
     let with = |id: &str, label: &str| {
         let at = section(&base, id);
-        full_feed_with(|doc| {
-            doc["sections"][at]["rows"][0] = serde_json::json!(
+        let row = match (id, label) {
+            ("systems", "stacks") => serde_json::json!(
+                { "kind": "meter", "label": label, "value": 0.75, "text": "3/4 up", "tone": "warn" }
+            ),
+            ("systems", _) => serde_json::json!(
+                { "kind": "text", "label": label, "text": "down", "tone": "critical" }
+            ),
+            _ => serde_json::json!(
                 { "kind": "meter", "label": label, "value": 0.5, "text": "50%", "tone": "ok" }
-            );
-        })
+            ),
+        };
+        full_feed_with(|doc| doc["sections"][at]["rows"][0] = row)
     };
     for (id, label) in good {
         let errors = feed_errors(&with(id, label));
@@ -499,4 +506,135 @@ fn the_full_feed_example_shows_every_member_and_the_daemon_down_one_says_so() {
     let systems = &down["sections"][section(&down, "systems")];
     assert_eq!(systems["rows"][0]["label"], "daemon");
     assert_eq!(systems["rows"][0]["tone"], "critical");
+}
+
+/// Every place the feed holds text the app shows: each chip's text, each row's text, and each
+/// section's error, as JSON pointers into the full example.
+fn text_places(doc: &Value) -> Vec<String> {
+    let mut places = Vec::new();
+    for (c, _) in doc["glance"].as_array().unwrap().iter().enumerate() {
+        places.push(format!("/glance/{c}/text"));
+    }
+    for (s, section) in doc["sections"].as_array().unwrap().iter().enumerate() {
+        places.push(format!("/sections/{s}/error"));
+        for (r, _) in section["rows"].as_array().unwrap().iter().enumerate() {
+            places.push(format!("/sections/{s}/rows/{r}/text"));
+        }
+    }
+    places
+}
+
+/// The full example with `text` put at `place`; a section's error comes with a stale_since.
+fn full_feed_with_text(place: &str, text: &str) -> Value {
+    full_feed_with(|doc| {
+        let (parent, member) = place.rsplit_once('/').unwrap();
+        let object = doc.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        object.insert(member.to_string(), Value::String(text.to_string()));
+        if member == "error" {
+            object.insert(
+                "stale_since".to_string(),
+                Value::String("2026-12-07T17:50:00.000Z".to_string()),
+            );
+        }
+    })
+}
+
+#[test]
+fn no_text_in_the_feed_has_room_for_a_holder_slot_owner_or_waiter() {
+    let full = full_feed_with(|_| {});
+    let places = text_places(&full);
+    assert!(places.len() > 20, "{places:?}");
+    for place in &places {
+        for named in [
+            "lead-a",
+            "Lead A",
+            "2/4 active (slot owner: lead-a)",
+            "2/4 active, held by lead-a",
+            "2 waiting: lead-c, lead-d",
+            "3 running lead-a",
+            "down since lead-a",
+        ] {
+            assert!(
+                !feed_errors(&full_feed_with_text(place, named)).is_empty(),
+                "the schema took {named:?} at {place}"
+            );
+        }
+    }
+    let errors = feed_errors(&full_feed_with_text("/sections/2/error", "daemon down"));
+    assert!(errors.is_empty(), "an error of the vocabulary: {errors:?}");
+}
+
+#[test]
+fn a_system_that_is_up_has_no_row() {
+    let systems = section(&full_feed_with(|_| {}), "systems");
+    let with = |row: Value| full_feed_with(|doc| doc["sections"][systems]["rows"][0] = row);
+    for down in [
+        serde_json::json!({ "kind": "text", "label": "docker", "text": "down", "tone": "critical" }),
+        serde_json::json!({ "kind": "text", "label": "github", "text": "unknown", "tone": "muted" }),
+        serde_json::json!({ "kind": "meter", "label": "stacks", "value": 0.5, "text": "2/4 up", "tone": "warn" }),
+    ] {
+        let errors = feed_errors(&with(down.clone()));
+        assert!(errors.is_empty(), "{down}: {errors:?}");
+    }
+    for up in [
+        serde_json::json!({ "kind": "text", "label": "docker", "text": "up", "tone": "ok" }),
+        serde_json::json!({ "kind": "text", "label": "docker", "text": "down", "tone": "ok" }),
+        serde_json::json!({ "kind": "text", "label": "daemon", "text": "running", "tone": "busy" }),
+        serde_json::json!({ "kind": "meter", "label": "stacks", "value": 1, "text": "4/4 up", "tone": "ok" }),
+        serde_json::json!({ "kind": "meter", "label": "stacks", "value": 0.5, "text": "2 of 4", "tone": "warn" }),
+    ] {
+        assert!(
+            !feed_errors(&with(up.clone())).is_empty(),
+            "the schema took {up}"
+        );
+    }
+}
+
+#[test]
+fn a_section_that_keeps_its_last_known_rows_says_since_when() {
+    let ci = section(&full_feed_with(|_| {}), "ci");
+    let unstamped = full_feed_with(|doc| {
+        doc["sections"][ci]
+            .as_object_mut()
+            .unwrap()
+            .remove("stale_since");
+    });
+    assert!(
+        !feed_errors(&unstamped).is_empty(),
+        "the schema took last known rows with no stale_since"
+    );
+    let emptied = full_feed_with(|doc| {
+        let section = doc["sections"][ci].as_object_mut().unwrap();
+        section.remove("stale_since");
+        section.insert("rows".to_string(), serde_json::json!([]));
+    });
+    let errors = feed_errors(&emptied);
+    assert!(
+        errors.is_empty(),
+        "an unread section with no rows: {errors:?}"
+    );
+    let unexplained = full_feed_with(|doc| {
+        doc["sections"][ci].as_object_mut().unwrap().remove("error");
+    });
+    assert!(
+        !feed_errors(&unexplained).is_empty(),
+        "the schema took stale_since with no error"
+    );
+}
+
+#[test]
+fn a_chip_is_labelled_by_one_glyph() {
+    let with = |label: &str| {
+        full_feed_with(|doc| doc["glance"][0]["label"] = Value::String(label.to_string()))
+    };
+    for glyph in ["\u{e0a0}", "\u{f8ff}", "\u{f048b}", "\u{f0207}"] {
+        let errors = feed_errors(&with(glyph));
+        assert!(errors.is_empty(), "{glyph:?}: {errors:?}");
+    }
+    for word in ["", "A", "AB", "CI", "\u{f048b}\u{f0207}", "\u{e0a0}A"] {
+        assert!(
+            !feed_errors(&with(word)).is_empty(),
+            "the schema took {word:?}"
+        );
+    }
 }

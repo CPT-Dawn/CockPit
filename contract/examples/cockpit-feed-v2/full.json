@@ -214,7 +214,7 @@
     {
       "id": "ci",
       "title": "CI",
-      "error": "VPS runners unreachable",
+      "error": "vps runners unreachable",
       "stale_since": "2026-12-07T17:50:00.000Z",
       "rows": [
         {
