@@ -463,6 +463,13 @@ impl Watcher {
                 position,
             } => {
                 let again = self.questions.remove(&owner).flatten();
+                // Where it is counts only from the player followed when the answer comes, and
+                // still once it is taken in: one that has stopped being since it was asked keeps
+                // what it had, even if what it plays wins it back, and is asked again then.
+                let ours = |players: &BTreeMap<String, Player>| {
+                    followed(players).is_some_and(|(followed, _)| followed == owner)
+                };
+                let ours_when_it_came = ours(players);
                 let Some(player) = players.get_mut(&owner) else {
                     return Ok(false);
                 };
@@ -484,9 +491,7 @@ impl Watcher {
                         changed = true;
                     }
                 }
-                // Where it is counts only from the player followed: one that has stopped being
-                // since it was asked keeps what it had, and is asked again once it is followed.
-                let ours = followed(players).is_some_and(|(followed, _)| followed == owner);
+                let ours = ours_when_it_came && ours(players);
                 if let Some(player) = players.get_mut(&owner).filter(|_| ours) {
                     if let Some(rate) = rate
                         && player.rate_at <= asked_at

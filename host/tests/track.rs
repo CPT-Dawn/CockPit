@@ -1789,3 +1789,53 @@ fn a_position_read_before_its_player_stopped_being_followed_is_dropped() {
     held.recv_timeout(SOON)
         .expect("the player followed again was not asked where it is");
 }
+
+#[test]
+fn a_position_read_before_its_player_stopped_being_followed_is_dropped_though_its_answer_wins_it_back()
+ {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // Song A is paused at 30 s, then says it plays when its track is asked again; that read's
+    // position is held back, and so is the read it is asked once it is followed again.
+    let (music, held) = scripted_player(&bus, |property, n| match property {
+        "PlaybackStatus" if n == 1 => Some(Variant::from("Paused")),
+        "PlaybackStatus" => Some(Variant::from("Playing")),
+        "Metadata" => Some(metadata_titled("Song A")),
+        "Rate" => Some(Variant::from(1.0)),
+        "Position" if n == 1 => Some(Variant::from(30_000_000i64)),
+        _ => None,
+    });
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(30_000));
+    invalidate(&music);
+    let track = held
+        .recv_timeout(SOON)
+        .expect("the new track asked nothing");
+
+    // While it is asked, a player later by name plays, and its track is the one sent; then Song
+    // A's answer says it plays, which makes its track the one sent again, at 200 s.
+    let _last = player(
+        &bus,
+        "zzz_last",
+        Player {
+            title: "Last Song",
+            ..song_a()
+        },
+    );
+    app.snapshot_where(SOON, |s| title(s) == Some("Last Song"));
+    music
+        .reply(&track.header(), &Variant::from(200_000_000i64))
+        .unwrap();
+
+    // Until it says where it is now, its track runs on from 30 s.
+    let snapshot = app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
+    let at = position_ms(&snapshot).unwrap();
+    assert!(
+        at < 100_000,
+        "a position read while another player was followed went out: {at} ms"
+    );
+    held.recv_timeout(SOON)
+        .expect("the player followed again was not asked where it is");
+}
