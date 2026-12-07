@@ -258,10 +258,15 @@ class FullViewTest {
         compose.setContent {
             CompositionLocalProvider(LocalAudit provides audit) { FullView(now.value, telemetry, zone = ZoneOffset.UTC) }
         }
-        for (load in listOf(0, 9, 23, 88, 100)) {
-            now.value = base.copy(cpuLoadPercent = load.toDouble())
-            compose.mainClock.advanceTimeBy(1_000)
+        for ((i, load) in listOf(0, 9, 23, 88, 100).withIndex()) {
+            // A Snapshot at each load, heard as the tablet hears it, so the figure and the arcs drawn follow it too.
+            val at = base.generatedAt.plusSeconds(2L * (i + 1))
+            val next = base.copy(time = at, generatedAt = at, cpuLoadPercent = load.toDouble())
+            telemetry.heard(next, nanos = compose.mainClock.currentTime * 1_000_000)
+            now.value = next
+            compose.mainClock.advanceTimeBy(3_000)
             compose.waitForIdle()
+            assertEquals("the load drawn at $load %", load.toFloat(), telemetry.cpu.glide.value * 100, 0.5f)
             // Inside the free circle within the temperature arc: clear of the arc, the load arc and the core dots.
             assertEquals("at $load %", emptyList<String>(), audit.problems())
             assertEquals("at $load %", setOf("$load%", "LOAD", "72 °C"), audit.ringed().toSet())
