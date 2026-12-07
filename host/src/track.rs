@@ -586,11 +586,15 @@ impl Watcher {
                 // The seek is news at once, however long the player takes to answer.
                 player.seeks += 1;
                 player.position_at = self.clock;
-                player.position = message
-                    .body()
-                    .deserialize::<i64>()
-                    .ok()
-                    .map(|us| (us, Instant::now()));
+                // Taken only from a player that has said where it is: one without a position, or
+                // a new track it has yet to say it for, gets none from a signal.
+                if player.position.is_some() {
+                    player.position = message
+                        .body()
+                        .deserialize::<i64>()
+                        .ok()
+                        .map(|us| (us, Instant::now()));
+                }
                 self.want(sender, Ask::PLAYBACK);
                 Ok(true)
             }

@@ -1565,3 +1565,47 @@ fn a_seek_goes_out_at_once_while_its_player_is_slow_to_answer() {
     assert_eq!(position_ms(&check_snapshot(&line)), Some(100_000));
     drop(question);
 }
+
+#[test]
+fn a_seek_from_a_player_without_a_position_sends_none() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(
+        &bus,
+        "fake",
+        Player {
+            status: "Paused",
+            position: None,
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
+    after_a_beat(&mut app);
+
+    // It signals a seek, all the same, and is slow to say it has no position.
+    music
+        .object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap()
+        .get_mut()
+        .delay = Duration::from_millis(1_500);
+    music
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.mpris.MediaPlayer2.Player",
+            "Seeked",
+            &(100_000_000i64,),
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(1_200);
+    while let Some(line) = app.next_line(deadline.saturating_duration_since(Instant::now())) {
+        let snapshot = check_snapshot(&line);
+        let track = &snapshot["track"];
+        assert!(track.get("position_ms").is_none(), "{track}");
+        assert!(track.get("rate").is_none(), "{track}");
+    }
+}
