@@ -113,13 +113,13 @@ class TelemetryTest {
     }
 
     @Test
-    fun aHistoryKeepsAboutTheLastTenMinutesAndDropsOlderSamples() {
+    fun aHistoryKeepsAboutTheLastFiveMinutesAndDropsOlderSamples() {
         val history = History()
         for (second in 0L..900L) history.add(start.plusSeconds(second), second.toDouble())
-        // 15 minutes heard once a second: only the samples of the last 10 minutes stay, oldest first.
-        assertEquals(601, history.size)
-        assertEquals(start.plusSeconds(300), history.timeAt(0))
-        assertEquals(300f, history.valueAt(0))
+        // 15 minutes heard once a second: only the samples of the last 5 minutes stay, oldest first.
+        assertEquals(301, history.size)
+        assertEquals(start.plusSeconds(600), history.timeAt(0))
+        assertEquals(600f, history.valueAt(0))
         assertEquals(start.plusSeconds(900), history.timeAt(history.size - 1))
         assertEquals(900f, history.valueAt(history.size - 1))
     }
@@ -201,11 +201,11 @@ class TelemetryTest {
     }
 
     @Test
-    fun aHistoryHeardTwiceASecondStillKeepsTenMinutes() {
+    fun aHistoryHeardTwiceASecondStillKeepsFiveMinutes() {
         val history = History()
         for (half in 0L..2_400L) history.add(start.plusMillis(half * 500), half.toDouble())
-        assertEquals(1_201, history.size)
-        assertEquals(start.plusSeconds(600), history.timeAt(0))
+        assertEquals(601, history.size)
+        assertEquals(start.plusSeconds(900), history.timeAt(0))
         assertEquals(2_400f, history.valueAt(history.size - 1))
     }
 

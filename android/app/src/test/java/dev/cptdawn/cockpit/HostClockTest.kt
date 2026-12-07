@@ -5,6 +5,7 @@ import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HostClockTest {
@@ -61,5 +62,21 @@ class HostClockTest {
 
         assertSame(Screen.LinkLost, Screen.LinkLost.at(now))
         assertEquals(Screen.UpdateApp("2"), Screen.UpdateApp("2").at(now))
+    }
+
+    @Test
+    fun theScreenWakesOnlyForTheNextMinuteOrPageTurnNeverEachSecond() {
+        // Epoch second 1_000_000_000 starts a page turn (a multiple of 8) but no minute.
+        val turn = Instant.ofEpochSecond(1_000_000_000)
+        assertEquals(8_000L, untilNextTick(turn))
+        assertEquals(7_750L, untilNextTick(turn.plusMillis(250)))
+        // A minute starts at epoch second 1_000_000_020, before the turn at 1_000_000_024.
+        assertEquals(1_500L, untilNextTick(Instant.ofEpochSecond(1_000_000_018, 500_000_000)))
+        assertEquals(4_000L, untilNextTick(Instant.ofEpochSecond(1_000_000_020)))
+        // Every wake lands on a minute or a page turn, never on a plain second.
+        for (ms in 0L until 120_000L step 250) {
+            val wake = turn.toEpochMilli() + ms + untilNextTick(turn.plusMillis(ms))
+            assertTrue("at +$ms ms", wake % 60_000L == 0L || wake % 8_000L == 0L)
+        }
     }
 }

@@ -25,7 +25,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -42,6 +41,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.Readout
+import dev.cptdawn.cockpit.HISTORY_WINDOW
 import dev.cptdawn.cockpit.History
 import dev.cptdawn.cockpit.Ram
 import dev.cptdawn.cockpit.Thresholds
@@ -229,9 +229,8 @@ private class Rings(size: Size, dp: Float, room: Float) {
 
 /**
  * The CPU reactor: one spoke per core the Snapshot reports, rippling as a load spike runs round
- * the ring; an outer arc for the total load that breathes; a temperature arc on the inside; a
- * radar sweep turning once a minute that lights the spokes it passes; a flash on a core that jumps.
- * Ticks, rings and spoke tracks are kept as a texture; the sweep is a kept layer that only turns.
+ * the ring; an outer arc for the total load that breathes; a temperature arc on the inside; a flash
+ * on a core that jumps. Ticks, rings and spoke tracks are kept as a texture.
  * [readout] sits in the middle and is told the radius of the free circle it must stay inside: the
  * spokes and the temperature arc move out until that circle is [room] across the radius, as far as the spokes allow.
  */
@@ -267,14 +266,6 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
                 }
             },
         )
-        // The radar sweep, a minute a lap: slow enough to read as calm.
-        Spacer(
-            Modifier.fillMaxSize().turning(motion, SCAN_SECONDS) {
-                val g = Rings(size, 1.dp.toPx(), room.toPx())
-                val brush = Brush.sweepGradient(0f to Color.Transparent, 0.62f to Color.Transparent, 1f to Palette.mint.copy(alpha = 0.085f), center = g.c)
-                onDrawBehind { rotate(-90f, g.c) { drawCircle(brush, g.r1 + 2.dp.toPx(), g.c) } }
-            },
-        )
         Spacer(
             Modifier.fillMaxSize().live {
                 val g = Rings(size, 1.dp.toPx(), room.toPx())
@@ -282,7 +273,6 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
                     val now = motion.seconds()
                     val list = cores()
                     val n = list.size.coerceAtLeast(1)
-                    val scan = motion.cycle(SCAN_SECONDS) * 360f - 90f
                     val step = 360f / n
                     val width = min(8.dp.toPx(), 0.55f * (2 * PI.toFloat() * g.r0 / n))
                     cores16.clear()
@@ -292,13 +282,11 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
                         val f = list[i].value.coerceIn(0f, 1f)
                         val start = polar(g.c, g.r0, deg)
                         val tip = polar(g.c, g.r0 + (g.r1 - g.r0) * max(f, 0.035f), deg)
-                        val behind = ((scan - deg) % 360f + 360f) % 360f
-                        val lit = behind < 40f
                         val shade = (f * (SPOKE_SHADES - 1)).toInt()
                         val color = loadColor(shade / (SPOKE_SHADES - 1f))
-                        cores16.add(shade, if (lit) lerp(color, Palette.text, 0.25f) else color.copy(alpha = 0.82f), start, tip)
-                        // Light only where it means something: under the sweep, or a core running hot.
-                        if (lit || f > 0.5f) glows.add(shade, color.copy(alpha = if (lit) 0.2f else 0.12f), start, tip)
+                        cores16.add(shade, color.copy(alpha = 0.82f), start, tip)
+                        // Light only where it means something: a core running hot.
+                        if (f > 0.5f) glows.add(shade, color.copy(alpha = 0.12f), start, tip)
                         val flash = flashes.strength(i, list[i].target, now)
                         if (flash > 0f) drawCircle(lerp(color, Palette.text, 0.6f).copy(alpha = 0.5f * flash), width * 0.8f, tip)
                     }
@@ -329,8 +317,6 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
         }
     }
 }
-
-private const val SCAN_SECONDS = 60.0
 
 /** The shortest a spoke's track may get, in dp, when the rings make room for the readout. */
 private const val MIN_SPOKE = 18f
@@ -501,7 +487,7 @@ fun Graph(
     modifier: Modifier = Modifier,
     floor: () -> Float = { 0f },
     haze: Haze? = null,
-    windowSeconds: Float = 600f,
+    windowSeconds: Float = HISTORY_WINDOW.seconds.toFloat(),
     fill: Boolean = true,
     grid: Boolean = true,
     dot: Boolean = true,
@@ -543,7 +529,7 @@ fun Graph(
                 var builtTop = 1f
                 var anchor = 0L
                 // A series shows once its samples span a short line: before that (one sample, or two a
-                // beat apart, a sliver of a pixel on a ten-minute sparkline) it would read as a stray tick.
+                // beat apart, a sliver of a pixel on a five-minute sparkline) it would read as a stray tick.
                 // A gap spans nothing, so the line is a run of samples with none missing.
                 val minSpanMs = MIN_LINE.toPx() / (w / (windowSeconds * 1000f))
                 fun History.drawn(): Boolean {

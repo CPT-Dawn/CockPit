@@ -184,25 +184,16 @@ private fun Caption(text: String, color: Color = Palette.dim, modifier: Modifier
 private fun ClockPanel(time: String, date: String, uptimeSeconds: Long?, battery: TabletBattery?) {
     Panel(Grid.clock, title = null) {
         Row(verticalAlignment = Alignment.Bottom) {
-            val hm = time.substring(0, 5)
             val glyphs = rememberGlyphs(Type.clock)
             val density = LocalDensity.current
             Rolling(
-                hm,
+                time,
                 Type.clock,
-                with(density) { Modifier.padding(top = 6.dp).size(glyphs.width("00:00").toDp(), glyphs.inkHeight.toDp()) }.then(auditedText(hm)),
+                with(density) { Modifier.padding(top = 6.dp).size(glyphs.width("00:00").toDp(), glyphs.inkHeight.toDp()) }.then(auditedText(time)),
                 alpha = { i -> if (i == 2) 0.7f else 1f },
             )
-            // The tablet's battery sits over the seconds, beside the clock.
-            Column(Modifier.padding(start = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (battery != null) {
-                    BatteryIcon(battery)
-                    Spacer(Modifier.height(10.dp))
-                }
-                val seconds = ":" + time.substring(6, 8)
-                val small = rememberGlyphs(Type.seconds)
-                Rolling(seconds, Type.seconds, with(density) { Modifier.size(small.width(":00").toDp(), small.inkHeight.toDp()) }.then(auditedText(seconds)))
-            }
+            // The tablet's battery beside the clock, level with its foot.
+            if (battery != null) Box(Modifier.padding(start = 10.dp, bottom = 6.dp)) { BatteryIcon(battery) }
         }
         Spacer(Modifier.weight(1f))
         // The date over the uptime: side by side they would not fit beside each other at their longest.
@@ -387,14 +378,15 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
         val room = rememberReadoutRoom()
         val density = LocalDensity.current
         Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, Modifier.fillMaxSize(), room = with(density) { room.radius.toDp() }) { free ->
-            // The GPU's readout at the GPU's size, set where it sits widest in the free circle. No
-            // temperature trace: too short to read in the middle, and the CPU's history graph shows the trend.
+            // The GPU's readout at the GPU's size, with its temperature trace, set where it sits widest in the free circle.
             val shift = remember(room, free, density) { with(density) { room.shift(free.toPx()).toDp() } }
             Column(Modifier.offset(y = shift), horizontalAlignment = Alignment.CenterHorizontally) {
                 HeroNumber(telemetry.cpu.glide, 100f, percentText(loadPercent))
                 Caption("Load", Palette.muted)
                 Spacer(Modifier.height(READOUT_GAP))
                 Temperature(telemetry.cpuTemperature, temperatureCelsius, heatTone)
+                Spacer(Modifier.height(TRACE_GAP))
+                TemperatureTrace(telemetry.cpuTemperature, "cpu-temperature")
             }
         }
     }
@@ -402,6 +394,13 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
 
 /** Between a readout's caption and its temperature. */
 private val READOUT_GAP = 4.dp
+
+/** Between a temperature and its trace. */
+private val TRACE_GAP = 3.dp
+
+/** A temperature trace's size under its readout. */
+private val TRACE_WIDTH = 52.dp
+private val TRACE_HEIGHT = 12.dp
 
 /** The CPU readout's rows in px, each centred under the last, and the radius of the smallest circle that holds them whole. */
 private class ReadoutRoom(val rows: List<Size>, val radius: Float) {
@@ -426,6 +425,8 @@ private fun rememberReadoutRoom(): ReadoutRoom {
                 Size(caption.width.toFloat(), caption.height.toFloat()),
                 Size(0f, READOUT_GAP.toPx()),
                 Size(value.width("100") + value.width(" °C"), value.height),
+                Size(0f, TRACE_GAP.toPx()),
+                Size(TRACE_WIDTH.toPx(), TRACE_HEIGHT.toPx()),
             )
             // From a radius too small for the widest row to one that holds every row, halved to within a quarter pixel.
             var lo = rows.maxOf { it.width } / 2
@@ -468,15 +469,15 @@ private fun Temperature(reading: dev.cptdawn.cockpit.Reading, celsiusNow: Double
     Counter(reading.glide, Readout(celsius(celsiusNow), "°C"), { Readout(celsius(it.toDouble()), "°C") }, Readout("100", "°C"), Type.value, Type.value, color = color, unitColor = color, align = TextAlign.Center)
 }
 
-/** A temperature's last ten minutes as a slim line under its readout, scaled to the range it moved in. */
+/** A temperature's last five minutes as a slim line under its readout, scaled to the range it moved in; [name] marks it for a test's audit. */
 @Composable
-private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading) {
+private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading, name: String) {
     val series = remember(reading) { listOf(Series(reading.history, reading.glide, Palette.cyan.copy(alpha = 0.7f))) }
     val history = reading.history
     Graph(
         series,
         scale = { max(history.max().orZero() + 2f, history.min().orZero() + 6f) },
-        modifier = Modifier.width(52.dp).height(12.dp),
+        modifier = Modifier.width(TRACE_WIDTH).height(TRACE_HEIGHT).then(auditedMark("trace:$name")),
         floor = { history.min().orZero() - 2f },
         fill = false,
         grid = false,
@@ -498,8 +499,8 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
                 Caption("Load", Palette.muted)
                 Spacer(Modifier.height(4.dp))
                 Temperature(telemetry.gpuTemperature, gpu?.temperatureCelsius, heatTone)
-                Spacer(Modifier.height(3.dp))
-                TemperatureTrace(telemetry.gpuTemperature)
+                Spacer(Modifier.height(TRACE_GAP))
+                TemperatureTrace(telemetry.gpuTemperature, "gpu-temperature")
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
@@ -525,7 +526,7 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
             Caption("GPU", Palette.violet, Modifier.padding(end = 6.dp))
             Caption("VRAM", Palette.cyan)
             Spacer(Modifier.weight(1f))
-            Caption("10 min", Palette.muted)
+            Caption("5 min", Palette.muted)
         }
         Spacer(Modifier.height(6.dp))
         val series = remember(telemetry) {
@@ -546,7 +547,7 @@ private val GAUGE: Dp = 186.dp
 
 /**
  * RAM as the GPU's twin: a gauge of the share in use with what that is in GiB, then what is still
- * available, and the last ten minutes. It turns amber where the Host's RAM alert arises.
+ * available, and the last five minutes. It turns amber where the Host's RAM alert arises.
  */
 @Composable
 private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
@@ -590,7 +591,7 @@ private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
         Row(Modifier.fillMaxWidth()) {
             Caption("RAM in use", ramColor)
             Spacer(Modifier.weight(1f))
-            Caption("10 min", Palette.muted)
+            Caption("5 min", Palette.muted)
         }
         Spacer(Modifier.height(6.dp))
         val ramSeries = remember(telemetry, ramColor) { listOf(Series(telemetry.ram.history, telemetry.ram.glide, ramColor)) }
@@ -609,7 +610,7 @@ private fun ScaleLabel(scale: Glide) {
 private class Flow(val caption: String, val color: Color, val reading: dev.cptdawn.cockpit.Reading, val bytesPerSecond: Double?)
 
 /**
- * Two rates and their last ten minutes: network down and up, or disk read and write. The rates
+ * Two rates and their last five minutes: network down and up, or disk read and write. The rates
  * stand on the left, counting as they glide; the graph takes the rest, scaled to [scale].
  */
 @Composable
@@ -703,7 +704,7 @@ private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<I
         pages.getOrNull(page)?.forEachIndexed { k, block ->
             if (k > 0) Spacer(Modifier.height(SECTION_GAP))
             SectionHeader(block, stale, zone, lights.sections[block.index], fit)
-            // Changes only when a reset time changes its form, not each second.
+            // Changes only when a reset time changes its form, not each minute.
             val resets by remember(block.section, now) { derivedStateOf { resetRoom(block.section, now.value) } }
             val labels = meterLabelWidth(block.section)
             block.rows.forEachIndexed { r, row ->
@@ -989,7 +990,7 @@ internal fun countingText(text: String): String {
     return shown
 }
 
-/** A reset time's form, every digit a 0: "0h 00m 00s" for any time between one hour and a day. */
+/** A reset time's form, every digit a 0: "0h 00m" for any time under ten hours, "00h 00m" up to a hundred. */
 private fun resetForm(until: Instant, now: Instant): String = countdown(until, now).replace(Regex("[0-9]"), "0")
 
 /** The room the widest reset time among [section]'s meters takes, in the form it reads now; null when none has one. */
@@ -999,7 +1000,7 @@ private fun resetRoom(section: Section, now: Instant): String? =
 
 /**
  * A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each
- * second. It takes the room of [room], its section's widest form, so the row moves only when that changes.
+ * minute. It takes the room of [room], its section's widest form, so the row moves only when that changes.
  */
 @Composable
 private fun Countdown(until: Instant, now: State<Instant>, room: String?) {

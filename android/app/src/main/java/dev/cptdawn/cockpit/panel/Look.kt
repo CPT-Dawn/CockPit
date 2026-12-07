@@ -59,7 +59,6 @@ object Faces {
 object Type {
     private const val TABULAR = "tnum"
     val clock = TextStyle(fontFamily = Faces.display, fontWeight = FontWeight.Light, fontSize = 74.sp, letterSpacing = (-0.03).em, fontFeatureSettings = TABULAR, color = Palette.text)
-    val seconds = TextStyle(fontFamily = Faces.display, fontWeight = FontWeight.Medium, fontSize = 28.sp, fontFeatureSettings = TABULAR, color = Palette.mint)
     val hero = TextStyle(fontFamily = Faces.display, fontWeight = FontWeight.Medium, fontSize = 46.sp, letterSpacing = (-0.02).em, fontFeatureSettings = TABULAR, color = Palette.text)
     val heroUnit = TextStyle(fontFamily = Faces.display, fontWeight = FontWeight.Medium, fontSize = 20.sp, color = Palette.dim)
     val reading = TextStyle(fontFamily = Faces.display, fontWeight = FontWeight.Medium, fontSize = 20.sp, fontFeatureSettings = TABULAR, color = Palette.text)

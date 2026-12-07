@@ -5,7 +5,7 @@ import java.time.Duration
 import java.time.Instant
 
 /** How much of each reading's past the panel keeps and draws. */
-val HISTORY_WINDOW: Duration = Duration.ofMinutes(10)
+val HISTORY_WINDOW: Duration = Duration.ofMinutes(5)
 
 /**
  * The system readings as the panel draws them: each one's history over [window], and the glide

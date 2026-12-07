@@ -89,12 +89,12 @@ class MainActivity : ComponentActivity() {
 
     private val ticker = Handler(Looper.getMainLooper())
 
-    /** Moves the clock and the countdowns on each second of the Host's time, between Snapshots too. */
+    /** Moves the clock, the countdowns and the page turns on with the Host's time, between Snapshots too (see [untilNextTick]). */
     private val tick = object : Runnable {
         override fun run() {
             val now = clock.now(SystemClock.elapsedRealtime())
             now?.let { screen = screen.at(it) }
-            ticker.postDelayed(this, 1_000 - (now?.toEpochMilli()?.mod(1_000L) ?: 0L))
+            ticker.postDelayed(this, now?.let(::untilNextTick) ?: 1_000L)
         }
     }
 
