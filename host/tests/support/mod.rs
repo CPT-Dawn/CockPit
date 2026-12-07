@@ -670,8 +670,11 @@ fn clamp_numbers(json: &str) -> String {
                 chars.next();
             }
             let number = &json[at..end];
+            // Only a number JSON allows: anything else stays as written, for the parser to refuse.
             match number.parse::<f64>() {
-                Ok(f) if f.is_infinite() => out.push_str(&format!("{:e}", f.signum() * f64::MAX)),
+                Ok(f) if f.is_infinite() && is_json_number(number) => {
+                    out.push_str(&format!("{:e}", f.signum() * f64::MAX))
+                }
                 _ => out.push_str(number),
             }
         } else {
@@ -680,6 +683,31 @@ fn clamp_numbers(json: &str) -> String {
         }
     }
     out
+}
+
+/// True when `token` is a number as JSON writes it: an optional minus, an integer part without
+/// leading zeros, an optional fraction with digits, and an optional exponent with digits.
+fn is_json_number(token: &str) -> bool {
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = token.strip_prefix('-').unwrap_or(token);
+    let whole = digits(rest);
+    if whole == 0 || (whole > 1 && rest.starts_with('0')) {
+        return false;
+    }
+    let mut rest = &rest[whole..];
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let n = digits(fraction);
+        if n == 0 {
+            return false;
+        }
+        rest = &fraction[n..];
+    }
+    if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
+        let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        let n = digits(exponent);
+        return n > 0 && n == exponent.len();
+    }
+    rest.is_empty()
 }
 
 /// The size and free space of the filesystem that holds `path`, as statvfs reports them:
