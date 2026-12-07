@@ -1387,7 +1387,9 @@ fn a_position_read_before_a_seek_never_goes_out_after_it() {
     let mut app = host.app();
     rig.tablet_present();
     app.snapshot_where(SOON, |s| position_ms(s).is_some());
-    let beat = held.recv_timeout(SOON).expect("no beat asked where the track is");
+    let beat = held
+        .recv_timeout(SOON)
+        .expect("no beat asked where the track is");
 
     // The player seeks to 100 s, then gives the beat the 25 s it read before the seek.
     music
@@ -1408,7 +1410,10 @@ fn a_position_read_before_a_seek_never_goes_out_after_it() {
     let deadline = Instant::now() + Duration::from_millis(1_200);
     while let Some(line) = app.next_line(deadline.saturating_duration_since(Instant::now())) {
         let at = position_ms(&check_snapshot(&line)).unwrap();
-        assert!(at >= 30_000, "a position read before the seek went out: {at} ms");
+        assert!(
+            at >= 30_000,
+            "a position read before the seek went out: {at} ms"
+        );
     }
     music
         .reply(&after_seek.header(), &Variant::from(100_000_000i64))
@@ -1461,5 +1466,61 @@ fn a_beat_that_waited_on_a_slow_answer_reads_nothing_once_the_pc_locks() {
         position_reads(),
         answered,
         "a beat read the player's position in Standby"
+    );
+}
+
+#[test]
+fn a_player_the_host_does_not_follow_is_never_asked_where_it_is() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let followed = player(&bus, "aaa_followed", song_a());
+    let other = player(
+        &bus,
+        "bbb_other",
+        Player {
+            status: "Paused",
+            title: "Other Song",
+            position: Some(100_000_000),
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| {
+        title(s) == Some("Song A") && position_ms(s).is_some()
+    });
+    let position_reads = || {
+        other
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap()
+            .get()
+            .position_reads
+            .load(Ordering::SeqCst)
+    };
+
+    // The other player seeks, then signals its track and status at a new rate, and nobody asks
+    // it where it is.
+    let before = position_reads();
+    seek(&other, 150_000_000);
+    change(&other, |p| p.rate = 1.5);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        position_reads(),
+        before,
+        "a player not followed was asked where it is"
+    );
+
+    // Once its track is the one the Snapshots carry, it is: its rate is news only it can tell,
+    // and its seek shows.
+    drop(followed);
+    let snapshot = app.snapshot_where(SOON, |s| {
+        title(s) == Some("Other Song") && s["track"]["rate"] == 1.5
+    });
+    assert_eq!(position_ms(&snapshot), Some(150_000), "{snapshot}");
+    assert!(
+        position_reads() > before,
+        "the newly followed player was never asked"
     );
 }
