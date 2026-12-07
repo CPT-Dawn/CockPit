@@ -642,14 +642,9 @@ impl Host {
             Some(_) if !standby && !beat && !self.news && !fresh => {}
             Some(meter) => {
                 if !standby {
-                    // The next beat: a cadence after this one, or after this news. A beat more
-                    // than a cadence late (the PC was in Standby) starts afresh.
-                    let on_time = live.beat + self.cadence;
-                    live.beat = if beat && on_time > now {
-                        on_time
-                    } else {
-                        now + self.cadence
-                    };
+                    // The next beat: a full cadence after this Snapshot, beat or news, so no
+                    // two Snapshots in use come closer than the cadence without news between.
+                    live.beat = now + self.cadence;
                 }
                 // Measured in Standby too, where an alert that arises or clears is news.
                 let system = meter.read();

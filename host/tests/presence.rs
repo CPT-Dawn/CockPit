@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use support::*;
 
@@ -279,6 +279,28 @@ fn back_from_standby_sends_the_news_then_keeps_the_cadence() {
     app.snapshot_where(SOON, |s| presence(s) == "locked");
     // Long enough for the in-use cadence to fall more than a beat behind.
     std::thread::sleep(Duration::from_secs(5));
+
+    logind.set_locked_hint(false);
+    app.snapshot_where(SOON, |s| presence(s) == "active");
+
+    app.assert_silent(Duration::from_millis(1500));
+}
+
+#[test]
+fn back_from_a_short_standby_waits_a_full_cadence_before_its_next_beat() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.app();
+    // The link's first Snapshot, then a beat: the next is due 2 s after it.
+    app.next_snapshot();
+    app.next_snapshot();
+    let beat = Instant::now();
+    logind.set_locked_hint(true);
+    app.snapshot_where(SOON, |s| presence(s) == "locked");
+    // The beat falls due in Standby; the PC is in use again less than a cadence after it.
+    std::thread::sleep((beat + Duration::from_secs(3)).saturating_duration_since(Instant::now()));
 
     logind.set_locked_hint(false);
     app.snapshot_where(SOON, |s| presence(s) == "active");
