@@ -43,14 +43,18 @@ fun uptime(seconds: Long): String {
     return if (days > 0) "$days d $hours h" else "$hours h $minutes min"
 }
 
-/** How long until a usage window resets, short enough for a feed row; it ticks each second in the last hour. */
+/**
+ * How long until a usage window resets, short enough for a feed row. It always ends in seconds, so it
+ * ticks each second however far away the reset is, as the contract says the app counts down.
+ */
 fun countdown(until: Instant, now: Instant): String {
     val left = Duration.between(now, until)
     if (left.isNegative || left.isZero) return "now"
     val s = left.seconds
+    val ms = "%02dm %02ds".format(Locale.ROOT, s % 3_600 / 60, s % 60)
     return when {
         s < 3_600 -> "%dm %02ds".format(Locale.ROOT, s / 60, s % 60)
-        s < 86_400 -> "${s / 3_600}h ${s % 3_600 / 60}m"
-        else -> "${s / 86_400}d ${s % 86_400 / 3_600}h"
+        s < 86_400 -> "${s / 3_600}h $ms"
+        else -> "${s / 86_400}d %02dh $ms".format(Locale.ROOT, s % 86_400 / 3_600)
     }
 }

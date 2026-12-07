@@ -84,6 +84,16 @@ class StandbyViewTest {
     }
 
     @Test
+    fun alertsPastStandbysRoomTakeTurnsWithAMarkerAndNoneIsOnlyCounted() {
+        val base = readings("v1/standby.json")
+        val alerts = List(40) { Alert(Tone.CRITICAL, "agy weekly 99% on a very long and winding label number $it", "a$it") }
+        val texts = shown(base.copy(alerts = alerts))
+        assertTrue("the first page shows its marker: ${texts.filter { "/" in it }}", texts.any { it.matches(Regex("1/[2-9][0-9]?")) })
+        assertTrue("the first alert shows on the first page", alerts[0].text in texts)
+        assertTrue(texts.none { it.startsWith("+") && it.endsWith(" more") })
+    }
+
+    @Test
     fun withoutAFeedThereAreNoGlancesAndTheRestShows() {
         val texts = shown(readings("v1/standby.json").copy(feed = null, alerts = emptyList()))
         assertTrue("23:30" in texts)

@@ -50,6 +50,8 @@ sealed interface Screen {
         val presence: Presence = Presence.ACTIVE,
         /** What the tablet calls out about itself (its battery); see [withTablet]. */
         val tabletAlerts: List<Alert> = emptyList(),
+        /** The lines the Host judges its alerts by; its defaults when it sent none. */
+        val thresholds: Thresholds = Thresholds(),
     ) : Screen {
         /** Everything called out, the Host's and the tablet's own: critical first, else in order. */
         val called: List<Alert>
@@ -59,6 +61,19 @@ sealed interface Screen {
     /** The Host speaks a Snapshot version this app does not know, written as it came. */
     data class UpdateApp(val version: String) : Screen
 }
+
+/**
+ * The alert thresholds of the Host's config, as its Snapshots carry them, so the gauges change
+ * tone where the alerts arise. Each defaults to the Host's own default.
+ */
+data class Thresholds(
+    val cpuWarnCelsius: Double = 90.0,
+    val cpuCriticalCelsius: Double = 95.0,
+    val gpuWarnCelsius: Double = 80.0,
+    val gpuCriticalCelsius: Double = 90.0,
+    /** RAM warns with less than this available, in units of 2^30 bytes. */
+    val ramAvailableBelowGib: Double = 2.0,
+)
 
 /** Whether someone is at the PC, as the Host learns it from Wayland and logind. */
 enum class Presence { ACTIVE, IDLE, LOCKED }
@@ -182,7 +197,8 @@ private fun read(line: String): Screen? {
     } ?: return null
     // Any number is a version, however large or odd; only version 1 is read further.
     val version = snapshot.number("version") ?: return null
-    if (version.doubleOrNull != SNAPSHOT_VERSION.toDouble()) return Screen.UpdateApp(version.content)
+    // Compared exactly: a number that only rounds to 1 as a double (1.0000000000000001) is another version.
+    if (version.content.toBigDecimalOrNull()?.compareTo(SNAPSHOT_VERSION.toBigDecimal()) != 0) return Screen.UpdateApp(version.content)
     val time = snapshot.text("generated_at")?.let(::instantOrNull) ?: return null
     val system = snapshot["system"] as? JsonObject ?: return null
     val cpu = system["cpu"] as? JsonObject
@@ -225,6 +241,20 @@ private fun read(line: String): Screen? {
             "locked" -> Presence.LOCKED
             else -> Presence.ACTIVE
         },
+        thresholds = (snapshot["thresholds"] as? JsonObject)?.let(::thresholds) ?: Thresholds(),
+    )
+}
+
+/** The Host's thresholds; one missing or not a finite number keeps its default. */
+private fun thresholds(sent: JsonObject): Thresholds {
+    val defaults = Thresholds()
+    fun value(key: String, default: Double) = sent.number(key)?.doubleOrNull?.takeIf { it.isFinite() } ?: default
+    return Thresholds(
+        cpuWarnCelsius = value("cpu_warn_celsius", defaults.cpuWarnCelsius),
+        cpuCriticalCelsius = value("cpu_critical_celsius", defaults.cpuCriticalCelsius),
+        gpuWarnCelsius = value("gpu_warn_celsius", defaults.gpuWarnCelsius),
+        gpuCriticalCelsius = value("gpu_critical_celsius", defaults.gpuCriticalCelsius),
+        ramAvailableBelowGib = value("ram_available_below_gb", defaults.ramAvailableBelowGib),
     )
 }
 

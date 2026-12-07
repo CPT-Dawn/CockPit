@@ -144,6 +144,41 @@ class ScreenTest {
     }
 
     @Test
+    fun readsTheThresholdsTheHostJudgesBy() {
+        val line = """{"version": 1, "generated_at": "2026-12-06T18:00:00Z", "system": {}, "thresholds": {"cpu_warn_celsius": 85.0, "cpu_critical_celsius": 100, "gpu_warn_celsius": 70.5, "gpu_critical_celsius": 88.0, "ram_available_below_gb": 4.0, "disk_full_above_percent": 80.0}}"""
+
+        val screen = Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings
+
+        assertEquals(Thresholds(85.0, 100.0, 70.5, 88.0, 4.0), screen.thresholds)
+        // The contract's full example carries the Host's defaults.
+        assertEquals(Thresholds(), (Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings).thresholds)
+    }
+
+    @Test
+    fun withoutThresholdsTheHostsDefaultsHold() {
+        val line = """{"version": 1, "generated_at": "2026-12-06T18:00:00Z", "system": {}, "thresholds": {"cpu_warn_celsius": "hot", "gpu_critical_celsius": 99}}"""
+
+        val screen = Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings
+
+        assertEquals(Thresholds(gpuCriticalCelsius = 99.0), screen.thresholds)
+        assertEquals(Thresholds(90.0, 95.0, 80.0, 90.0, 2.0), Thresholds())
+    }
+
+    @Test
+    fun aVersionThatOnlyRoundsToOneAsksForAnUpdate() {
+        for (version in listOf("1.0000000000000001", "0.99999999999999999", "1.00000000000000000000001e0")) {
+            val line = example("v1/full.json").replace("\"version\": 1,", "\"version\": $version,")
+
+            assertEquals(Screen.UpdateApp(version), Screen.LinkLost.after(LinkEvent.Line(line)))
+        }
+        for (version in listOf("1e0", "10e-1", "1.000")) {
+            val line = example("v1/full.json").replace("\"version\": 1,", "\"version\": $version,")
+
+            assertTrue("$version led to ${Screen.LinkLost.after(LinkEvent.Line(line))}", Screen.LinkLost.after(LinkEvent.Line(line)) is Screen.Readings)
+        }
+    }
+
+    @Test
     fun aV1SnapshotAfterAnUpdateScreenShowsReadings() {
         val update = Screen.LinkLost.after(LinkEvent.Line(example("future/unknown-version.json")))
 

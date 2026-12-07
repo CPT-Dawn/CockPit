@@ -54,6 +54,7 @@ import dev.cptdawn.cockpit.Row as FeedRow
 import dev.cptdawn.cockpit.Screen
 import dev.cptdawn.cockpit.Section
 import dev.cptdawn.cockpit.Telemetry
+import dev.cptdawn.cockpit.Thresholds
 import dev.cptdawn.cockpit.Tone
 import dev.cptdawn.cockpit.Track
 import dev.cptdawn.cockpit.celsius
@@ -91,6 +92,11 @@ private const val GIB = 1_073_741_824.0
 /**
  * The full view: the clock, the track and the alerts on top; the reactor, the GPU, memory and
  * network, and disks in the middle; the factory's bar feed in four columns along the bottom.
+ *
+ * No glance chips here, by the owner's decision on #1 (made on #6): the glances show on Standby
+ * only, and their critical ones reach this view as alerts. Its rich motion (data-driven plus calm
+ * ambient) is the owner's decision on #1 too (made on #7), in place of "no distracting loops";
+ * it stays burn-in safe and never strobes.
  */
 @Composable
 fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = ZoneId.systemDefault()) {
@@ -101,21 +107,24 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             // clock is read only by its countdowns, so the feed itself recomposes only when it changes.
             val now = rememberUpdatedState(readings.time)
             val feed = remember(readings.feed) { readings.feed }
+            // Panels with more than their room hold show it a page at a time, on the Host's clock.
+            val turn = pageTurn(readings.time.epochSecond)
             ClockPanel(clockText(readings, zone), dateText(readings, zone), readings.uptimeSeconds)
             PlayingPanel(readings.track)
-            AlertsPanel(readings.called)
-            CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, telemetry)
-            GpuPanel(readings.gpu, telemetry)
-            MemoryPanel(readings.ram, readings.network, telemetry)
-            DisksPanel(readings.disks, telemetry)
-            FeedPanels(feed, now, readings.utcOffset ?: zone, telemetry)
+            AlertsPanel(readings.called, turn)
+            val limits = readings.thresholds
+            CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, limits, telemetry)
+            GpuPanel(readings.gpu, limits, telemetry)
+            MemoryPanel(readings.ram, readings.network, limits, telemetry)
+            DisksPanel(readings.disks, telemetry, turn)
+            FeedPanels(feed, now, readings.utcOffset ?: zone, telemetry, turn)
         }
     }
 }
 
 /** A smoked-glass panel's content box (the glass itself is baked), with its caption row. */
 @Composable
-fun Panel(area: Area, title: String?, accent: Color = Palette.mint, trailing: String? = null, content: @Composable ColumnScope.() -> Unit) {
+fun Panel(area: Area, title: String?, accent: Color = Palette.mint, trailing: String? = null, marker: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val (audit, audited) = auditArea()
     Column(Modifier.at(area).then(audited).padding(horizontal = 14.dp, vertical = 10.dp)) {
         CompositionLocalProvider(LocalArea provides audit) {
@@ -124,6 +133,10 @@ fun Panel(area: Area, title: String?, accent: Color = Palette.mint, trailing: St
                     Txt(title.uppercase(Locale.ROOT), Type.label.copy(color = accent.copy(alpha = 0.9f)))
                     Spacer(Modifier.weight(1f))
                     if (trailing != null) Txt(trailing.uppercase(Locale.ROOT), Type.label.copy(color = Palette.muted))
+                    if (marker != null) {
+                        Spacer(Modifier.width(10.dp))
+                        marker()
+                    }
                 }
             }
             content()
@@ -198,9 +211,13 @@ private fun PlayingPanel(track: Track?) {
 }
 
 @Composable
-private fun AlertsPanel(alerts: List<Alert>) {
+private fun AlertsPanel(alerts: List<Alert>, turn: Long) {
     val ordered = alerts.sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
-    Panel(Grid.alerts, title = "Alerts", accent = if (alerts.isEmpty()) Palette.mint else (ordered.first().tone.color()), trailing = if (alerts.isEmpty()) "none active" else "${alerts.size} active") {
+    // The panel's width less its padding. More than two lines take turns, the marker in the caption.
+    val room = Grid.alerts.width - 28f
+    val paging = rememberAlertPaging(ordered, room, lines = 2, gap = 8f, turn = turn, inlineMarker = false)
+    val marker: (@Composable () -> Unit)? = if (paging.pages.size > 1) ({ AlertPageMarker(paging, Modifier, Type.label) }) else null
+    Panel(Grid.alerts, title = "Alerts", accent = if (alerts.isEmpty()) Palette.mint else (ordered.first().tone.color()), trailing = if (alerts.isEmpty()) "none active" else "${alerts.size} active", marker = marker) {
         Spacer(Modifier.height(8.dp))
         if (alerts.isEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -213,8 +230,7 @@ private fun AlertsPanel(alerts: List<Alert>) {
                 }
             }
         } else {
-            // The panel's width less its padding.
-            AlertStrip(ordered, room = Grid.alerts.width - 28f, lines = 2, gap = 8f)
+            AlertStrip(ordered, paging, room = room, lines = 2, gap = 8f, inlineMarker = false)
         }
     }
 }
@@ -364,10 +380,10 @@ private fun HeroNumber(glide: Glide, scale: Float, shown: String, modifier: Modi
 private fun percentText(percent: Double?): String = percent?.let { "%.0f%%".format(Locale.ROOT, it) } ?: "--%"
 
 @Composable
-private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Double?, telemetry: Telemetry) {
-    // The spec's alert thresholds, as #9 will default them; the tone here only colours the gauge.
-    val heat = remember { Heat(warn = 90f, critical = 95f) }
-    val heatTone = heat.tone(temperatureCelsius?.toFloat())
+private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Double?, limits: Thresholds, telemetry: Telemetry) {
+    // The Host's own alert thresholds, so the gauge turns as the CPU's alert does.
+    val heat = remember(limits.cpuWarnCelsius, limits.cpuCriticalCelsius) { limits.cpuHeat() }
+    val heatTone = heat.tone(temperatureCelsius)
     val tone by rememberUpdatedState(heatTone)
     Panel(Grid.cpu, title = "CPU", trailing = if (cores > 0) "$cores cores" else "cores --") {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -403,9 +419,9 @@ private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading) {
 private fun Float.orZero() = if (isNaN()) 0f else this
 
 @Composable
-private fun GpuPanel(gpu: Gpu?, telemetry: Telemetry) {
-    val heat = remember { Heat(warn = 80f, critical = 90f) }
-    val heatTone = heat.tone(gpu?.temperatureCelsius?.toFloat())
+private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
+    val heat = remember(limits.gpuWarnCelsius, limits.gpuCriticalCelsius) { limits.gpuHeat() }
+    val heatTone = heat.tone(gpu?.temperatureCelsius)
     Panel(Grid.gpu, title = "GPU", accent = Palette.violet, trailing = if (gpu == null) "none" else null) {
         Box(Modifier.fillMaxWidth().height(186.dp), contentAlignment = Alignment.Center) {
             ArcGauge(telemetry.gpu.glide, Palette.violet, Modifier.fillMaxSize())
@@ -452,9 +468,8 @@ private fun GpuPanel(gpu: Gpu?, telemetry: Telemetry) {
 }
 
 @Composable
-private fun MemoryPanel(ram: Ram?, network: Network?, telemetry: Telemetry) {
-    // The spec's warning: under 2 GB available.
-    val tight = ram != null && ram.availableBytes < 2_000_000_000L
+private fun MemoryPanel(ram: Ram?, network: Network?, limits: Thresholds, telemetry: Telemetry) {
+    val tight = limits.ramTight(ram)
     val ramColor = if (tight) Palette.amber else Palette.mint
     val color by rememberUpdatedState(ramColor)
     Panel(Grid.memory, title = "Memory") {
@@ -503,9 +518,17 @@ private fun ScaleLabel(top: () -> Float) {
     Txt("max " + r.number + " " + r.unit, Type.small)
 }
 
+/**
+ * Read and write throughput: the totals, their history, and each disk's own. No storage usage
+ * shows here, by the owner's decision on #1 (made on #7): a disk past its full threshold is an
+ * alert only. More disks than [MAX_DISK_ROWS] take turns a page at a time, so every disk's I/O shows.
+ */
 @Composable
-private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry) {
+private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry, turn: Long) {
     val disks = list.orEmpty()
+    // Paged, a page gives a row to its marker.
+    val pages = if (disks.size <= MAX_DISK_ROWS) listOf(disks) else pagesOf(disks, MAX_DISK_ROWS - 1)
+    val page = pageAt(turn, pages.size)
     Panel(Grid.disks, title = "Disks") {
         Spacer(Modifier.height(6.dp))
         val total = remember(list) { diskTotals(disks) }
@@ -526,9 +549,8 @@ private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry) {
             ScaleLabel { telemetry.diskScale.target }
         }
         Spacer(Modifier.height(6.dp))
-        val shown = if (disks.size > MAX_DISK_ROWS) disks.take(MAX_DISK_ROWS - 1) else disks
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (disk in shown) {
+            for (disk in pages[page]) {
                 val t = telemetry.disks[disk.mountPoint]
                 Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
                     Txt(disk.mountPoint, Type.feed.copy(color = Palette.dim), Modifier.width(84.dp), shrink = true)
@@ -543,7 +565,13 @@ private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry) {
                     RateCell(rate(disk.writeBytesPerSecond), Palette.violet)
                 }
             }
-            if (shown.size < disks.size) Txt("+${disks.size - shown.size} more", Type.small)
+        }
+        if (pages.size > 1) {
+            Spacer(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth()) {
+                Spacer(Modifier.weight(1f))
+                PageMarker(page, pages.size, Type.small, Palette.dim)
+            }
         }
     }
 }
@@ -559,7 +587,7 @@ private fun RateCell(readout: Readout, color: Color) {
 // The bar feed.
 
 @Composable
-private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, telemetry: Telemetry) {
+private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, telemetry: Telemetry, turn: Long) {
     val stale = feed?.stale == true
     val columns = feedColumns(feed?.sections.orEmpty(), Grid.feed.size, stale)
     Grid.feed.forEachIndexed { i, area ->
@@ -574,12 +602,19 @@ private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, teleme
                 Txt("FEED STALE", Type.label.copy(color = Palette.amber))
                 Spacer(Modifier.height(4.dp))
             }
-            column?.blocks?.forEachIndexed { k, block ->
+            val page = column?.let { pageAt(turn, it.pages.size) } ?: 0
+            column?.pages?.get(page)?.forEachIndexed { k, block ->
                 if (k > 0) Spacer(Modifier.height(SECTION_GAP))
                 SectionHeader(block, stale, zone)
                 block.rows.forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r)) }
             }
-            if (column != null && column.more > 0) FeedMore(column.more)
+            if (column != null && column.pages.size > 1) {
+                Spacer(Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.weight(1f))
+                    PageMarker(page, column.pages.size, Type.small, Palette.dim)
+                }
+            }
         }
     }
 }
@@ -593,8 +628,14 @@ private const val FEED_ROWS = 16
  */
 data class FeedBlock(val section: Section, val index: Int, val first: Int, val rows: List<FeedRow>, val continued: Boolean)
 
-/** One feed column: its blocks, and how many rows past the last column's room it can only count. */
-data class FeedColumn(val blocks: List<FeedBlock>, val more: Int = 0)
+/**
+ * One feed column, as pages of blocks. Only the last column can have more than one: it then
+ * shows them in turn (see [pageAt]), so every row of the feed shows and none is only counted.
+ */
+data class FeedColumn(val pages: List<List<FeedBlock>>) {
+    /** Its first page: all a column that does not page shows. */
+    val blocks: List<FeedBlock> get() = pages.first()
+}
 
 private val SECTION_GAP: Dp = 6.dp
 private val ROW: Dp = 17.dp
@@ -603,16 +644,20 @@ private val ROW: Dp = 17.dp
  * The feed's sections in [count] columns of [FEED_ROWS] rows each (a header takes one; a [stale]
  * feed's first column gives one to its notice), in the factory's order. When whole sections fit,
  * they split where the tallest column is shortest. When they do not, the rows flow on from column
- * to column, a section going on in the next under its header again; only what overflows the last
- * column is counted as "+N more", so no row is lost while a column has room.
+ * to column, a section going on in the next under its header again; what the last column cannot
+ * hold goes on in pages of it, each giving a row to its page marker, so no row is ever lost.
  */
 fun feedColumns(sections: List<Section>, count: Int, stale: Boolean = false): List<FeedColumn> {
     if (sections.isEmpty() || count <= 0) return emptyList()
     val room = List(count) { if (it == 0 && stale) FEED_ROWS - 1 else FEED_ROWS }
     val whole = sections.mapIndexed { s, section -> FeedBlock(section, s, 0, section.rows, continued = false) }
     val balanced = balance(whole, count)
-    if (balanced.withIndex().all { (j, column) -> column.sumOf { 1 + it.rows.size } <= room[j] }) return balanced.map { FeedColumn(it) }
-    return flow(sections, room)
+    if (balanced.withIndex().all { (j, column) -> column.sumOf { 1 + it.rows.size } <= room[j] }) return balanced.map { FeedColumn(listOf(it)) }
+    val flowed = flow(sections, room)
+    if (flowed.size <= count) return flowed.map { FeedColumn(listOf(it)) }
+    // Paged: the last column's pages each give a row to the marker.
+    val paged = flow(sections, room.dropLast(1) + (room.last() - 1))
+    return paged.take(count - 1).map { FeedColumn(listOf(it)) } + FeedColumn(paged.drop(count - 1))
 }
 
 /** Whole blocks in at most [count] columns, cut where the tallest column is shortest. */
@@ -642,41 +687,27 @@ private fun balance(blocks: List<FeedBlock>, count: Int): List<List<FeedBlock>> 
     return out
 }
 
-/** Every row in order, filling each column's [room] before the next; the last column ends with a count of what is left. */
-private fun flow(sections: List<Section>, room: List<Int>): List<FeedColumn> {
-    val columns = room.map { ArrayList<FeedBlock>() }
-    var column = 0
-    var left = room[0]
-    var hidden = 0
+/** Every row in order, filling each column's [room] before the next; past the last column, more of its room, as many as it takes. */
+private fun flow(sections: List<Section>, room: List<Int>): List<List<FeedBlock>> {
+    fun roomOf(column: Int) = room[minOf(column, room.lastIndex)]
+    val columns = mutableListOf(ArrayList<FeedBlock>())
+    var left = roomOf(0)
     for ((s, section) in sections.withIndex()) {
         var first = 0
         do {
             // A header needs a row under it, unless the section has none.
             val need = if (section.rows.size > first) 2 else 1
-            while (column < room.size && left < need) {
-                column++
-                left = room.getOrElse(column) { 0 }
-            }
-            if (column >= room.size) {
-                hidden += section.rows.size - first
-                break
+            if (left < need) {
+                columns += ArrayList<FeedBlock>()
+                left = roomOf(columns.lastIndex)
             }
             val take = minOf(section.rows.size - first, left - 1)
-            columns[column].add(FeedBlock(section, s, first, section.rows.subList(first, first + take), continued = first > 0))
+            columns.last().add(FeedBlock(section, s, first, section.rows.subList(first, first + take), continued = first > 0))
             left -= 1 + take
             first += take
         } while (first < section.rows.size)
     }
-    if (hidden > 0) {
-        // The count needs a row of the last column: give it the last row shown there.
-        val last = columns.last()
-        if (left < 1 && last.isNotEmpty()) {
-            val block = last.removeAt(last.size - 1)
-            if (block.rows.size > 1) last.add(block.copy(rows = block.rows.dropLast(1)))
-            hidden += if (block.rows.size > 1) 1 else block.rows.size
-        }
-    }
-    return columns.mapIndexed { j, blocks -> FeedColumn(blocks, if (j == columns.size - 1) hidden else 0) }.dropLastWhile { it.blocks.isEmpty() && it.more == 0 }
+    return columns
 }
 
 
@@ -729,12 +760,8 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?) {
 /** A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each second. */
 @Composable
 private fun Countdown(until: Instant, now: State<Instant>) {
-    LiveText(countdown(until, now.value), Type.small, template = "00m 00s", modifier = Modifier.padding(start = 6.dp), end = true)
+    val text = countdown(until, now.value)
+    // Room for the widest text of its form ("0h 00m 00s"), so the row moves only when the form changes.
+    LiveText(text, Type.small, template = text.replace(Regex("[0-9]"), "0"), modifier = Modifier.padding(start = 6.dp), end = true)
 }
 
-@Composable
-private fun FeedMore(count: Int) {
-    Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
-        Txt("+$count more", Type.small)
-    }
-}

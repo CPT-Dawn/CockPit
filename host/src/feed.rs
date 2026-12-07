@@ -40,14 +40,26 @@ fn run_once(timeout: Duration, started: &mut Instant) -> Result<Box<RawValue>, S
     let pid = libc::pid_t::try_from(child.id()).expect("pids fit in pid_t");
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let (read, output) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = read.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
-    });
     let (done, exited) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = done.send(child.wait());
-    });
+    let started_threads = thread::Builder::new()
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = read.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
+        })
+        .and_then(|_| {
+            thread::Builder::new().spawn(move || {
+                let _ = done.send(child.wait());
+            })
+        });
+    if let Err(e) = started_threads {
+        // Without its threads the run cannot be watched: end it, and reap it.
+        // SAFETY: kill and waitpid have no memory effects; a negative pid names the run's group.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+        return Err(format!("cannot watch factory bar: {e}"));
+    }
     // Both by the deadline: a process the run left behind can hold its output open.
     let (Some(status), Some(bytes)) = (
         exited.recv_timeout(left(deadline)).ok(),

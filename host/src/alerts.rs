@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::measure::System;
@@ -15,8 +14,9 @@ const GIB: f64 = (1u64 << 30) as f64;
 /// own tones do: a reading that hovers at the line never flickers.
 const TEMPERATURE_BAND: f64 = 2.0;
 
-/// The config's `[alerts]` table; each one left out keeps its default.
-#[derive(Debug, Deserialize)]
+/// The config's `[alerts]` table; each one left out keeps its default. Each Snapshot carries
+/// them, so the app's gauges colour by the same lines as the alerts.
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Thresholds {
     pub cpu_warn_celsius: f64,
@@ -175,6 +175,11 @@ impl Judge {
         now
     }
 
+    /// The thresholds it judges with.
+    pub fn thresholds(&self) -> &Thresholds {
+        &self.thresholds
+    }
+
     fn was(&self, source: &str) -> Option<Tone> {
         self.active
             .iter()
@@ -211,35 +216,69 @@ fn heat(was: Option<Tone>, celsius: f64, warn: f64, critical: f64) -> Option<Ton
 }
 
 /// Every glance and row of the bar feed with the critical tone, in the feed's order.
+///
+/// The feed is the factory's to shape, and JSON holds values no Rust type does (a number such
+/// as 1e400 no f64 holds), so it is walked as raw JSON, one level at a time, and only the
+/// strings an alert needs are read: a value that cannot be read costs only what it stands for,
+/// never the rest of the feed.
 fn feed_alerts(feed: &RawValue) -> Vec<Alert> {
-    let Ok(feed) = serde_json::from_str::<Value>(feed.get()) else {
-        return Vec::new();
-    };
-    let critical = |item: &Value| item["tone"] == "critical";
-    let text = |item: &Value, key: &str| item[key].as_str().unwrap_or_default().to_string();
+    let feed = Item::read(feed);
     let mut names = Names::default();
     let mut alerts = Vec::new();
-    for glance in feed["glance"].as_array().into_iter().flatten() {
-        let id = text(glance, "id");
+    for glance in feed.list("glance").iter().map(|raw| Item::read(raw)) {
+        let id = glance.text("id");
         // Every glance takes its name, critical or not, so the names stay put as tones change.
         let source = names.name("glance", &[&id]);
-        if critical(glance) {
-            let shown = join(&[&id, &text(glance, "text")]);
+        if glance.critical() {
+            let shown = join(&[&id, &glance.text("text")]);
             alerts.push(alert(&source, Tone::Critical, shown));
         }
     }
-    for section in feed["sections"].as_array().into_iter().flatten() {
-        let (id, title) = (text(section, "id"), text(section, "title"));
-        for row in section["rows"].as_array().into_iter().flatten() {
-            let label = text(row, "label");
+    for section in feed.list("sections").iter().map(|raw| Item::read(raw)) {
+        let (id, title) = (section.text("id"), section.text("title"));
+        for row in section.list("rows").iter().map(|raw| Item::read(raw)) {
+            let label = row.text("label");
             let source = names.name("feed", &[&id, &label]);
-            if critical(row) {
-                let shown = join(&[&title, &label, &text(row, "text")]);
+            if row.critical() {
+                let shown = join(&[&title, &label, &row.text("text")]);
                 alerts.push(alert(&source, Tone::Critical, shown));
             }
         }
     }
     alerts
+}
+
+/// One JSON object of the feed, its members left unread; anything else reads as an empty one.
+struct Item<'a> {
+    members: HashMap<String, &'a RawValue>,
+}
+
+impl<'a> Item<'a> {
+    fn read(raw: &'a RawValue) -> Item<'a> {
+        Item {
+            members: serde_json::from_str(raw.get()).unwrap_or_default(),
+        }
+    }
+
+    /// The member `key` if it is a string, else nothing.
+    fn text(&self, key: &str) -> String {
+        self.members
+            .get(key)
+            .and_then(|raw| serde_json::from_str(raw.get()).ok())
+            .unwrap_or_default()
+    }
+
+    /// The items of the member `key` if it is an array, else none.
+    fn list(&self, key: &str) -> Vec<&'a RawValue> {
+        self.members
+            .get(key)
+            .and_then(|raw| serde_json::from_str(raw.get()).ok())
+            .unwrap_or_default()
+    }
+
+    fn critical(&self) -> bool {
+        self.text("tone") == "critical"
+    }
 }
 
 /// Gives each item an alert source of its own: `<kind>:<part>:<part>`, each part with `%` and

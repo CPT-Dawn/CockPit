@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use serde_json::Value;
-use support::{assert_valid, contract_dir, schema};
+use support::{assert_valid, check_snapshot, contract_dir, schema};
 
 fn examples(kind: &str) -> Vec<(PathBuf, Value)> {
     let mut found: Vec<(PathBuf, Value)> = fs::read_dir(contract_dir().join("examples").join(kind))
@@ -148,6 +148,21 @@ fn the_full_example_carries_every_reading_the_schema_defines() {
 }
 
 #[test]
+fn the_schema_takes_thresholds_only_as_numbers() {
+    let doc = |thresholds: Value| {
+        serde_json::json!({
+            "version": 1,
+            "generated_at": "2026-12-06T18:00:01.250Z",
+            "system": {},
+            "thresholds": thresholds,
+        })
+    };
+    assert!(schema().is_valid(&doc(serde_json::json!({ "cpu_warn_celsius": 85.5 }))));
+    assert!(!schema().is_valid(&doc(serde_json::json!({ "cpu_warn_celsius": "85" }))));
+    assert!(!schema().is_valid(&doc(serde_json::json!([90, 95]))));
+}
+
+#[test]
 fn the_schema_rejects_a_snapshot_without_its_time() {
     let doc: Value = serde_json::json!({ "version": 1, "system": {} });
     assert!(!schema().is_valid(&doc));
@@ -156,4 +171,27 @@ fn the_schema_rejects_a_snapshot_without_its_time() {
         !schema().is_valid(&doc),
         "generated_at must be an RFC 3339 date-time"
     );
+}
+
+/// A Snapshot line whose bar feed carries `number` as written.
+fn line_with(number: &str) -> String {
+    format!(
+        r#"{{"version":1,"generated_at":"2026-12-06T18:00:01.250Z","system":{{}},"bar_feed":{{"stale":false,"feed":{{"future":{number}}}}}}}"#
+    ) + "\n"
+}
+
+#[test]
+fn the_snapshot_check_never_lets_a_malformed_number_through() {
+    // Each of these is no JSON number, so a line that carries it is no Snapshot, however large it is.
+    for number in [
+        "01e400", "-01e400", "1.e400", "00", "01", "1.", "-.5e400", "1e400e1",
+    ] {
+        let line = line_with(number);
+        let refused = std::panic::catch_unwind(|| check_snapshot(&line)).is_err();
+        assert!(refused, "the schema check took {number}");
+    }
+    // A number JSON allows passes, however large.
+    for number in ["1e400", "-1e400", "0.5e400", "1E+400", "0", "-0.25"] {
+        check_snapshot(&line_with(number));
+    }
 }

@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -574,6 +574,39 @@ impl Client {
         }
     }
 
+    /// Asserts that the Host closes the connection within `within`, reading through whatever it
+    /// sent first: each whole line is checked against the v1 schema, and the last may be cut
+    /// short, as when the Host shuts a link in the middle of a Snapshot.
+    pub fn assert_ends(&mut self, within: Duration) {
+        let deadline = Instant::now() + within;
+        let mut line = Vec::new();
+        let mut chunk = vec![0u8; 1 << 16];
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "the Host did not close the connection within {within:?}"
+            );
+            self.reader.get_ref().set_read_timeout(Some(left)).unwrap();
+            let n = match self.reader.read(&mut chunk) {
+                Ok(0) => return,
+                Ok(n) => n,
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => return,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    panic!("the Host did not close the connection within {within:?}")
+                }
+                Err(e) => panic!("reading from the Host failed: {e}"),
+            };
+            for &byte in &chunk[..n] {
+                line.push(byte);
+                if byte == b'\n' {
+                    check_snapshot(std::str::from_utf8(&line).expect("a Snapshot is UTF-8"));
+                    line.clear();
+                }
+            }
+        }
+    }
+
     /// Asserts that every Snapshot the Host sends for `quiet`, if any, satisfies `ok`.
     pub fn assert_silent_or(&mut self, quiet: Duration, ok: impl Fn(&Value) -> bool) {
         let deadline = Instant::now() + quiet;
@@ -597,16 +630,84 @@ impl Client {
     }
 }
 
-/// Parses one line from the Host and checks it against the v1 schema.
+/// Parses one line from the Host and checks it against the v1 schema. JSON allows numbers no
+/// f64 holds, such as a bar feed's 1e400, which the test's JSON reader refuses: each is read as
+/// the largest finite f64 of its sign, which the schema judges alike.
 pub fn check_snapshot(line: &str) -> Value {
     assert!(
         line.ends_with('\n'),
         "a Snapshot line must end with a newline"
     );
-    let snapshot: Value =
-        serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+    let snapshot: Value = serde_json::from_str(&clamp_numbers(line))
+        .unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
     assert_valid(&snapshot);
     snapshot
+}
+
+/// `json` with every number outside a string that no f64 holds, being too large, written as the
+/// largest finite f64 of its sign. Strings and every other token stay as they are.
+fn clamp_numbers(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    let mut chars = json.char_indices().peekable();
+    let (mut in_string, mut escaped) = (false, false);
+    while let Some((at, c)) = chars.next() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            out.push(c);
+        } else if c == '-' || c.is_ascii_digit() {
+            let mut end = at + c.len_utf8();
+            while let Some(&(next, n)) = chars.peek() {
+                if !(n.is_ascii_digit() || matches!(n, '.' | 'e' | 'E' | '+' | '-')) {
+                    break;
+                }
+                end = next + n.len_utf8();
+                chars.next();
+            }
+            let number = &json[at..end];
+            // Only a number JSON allows: anything else stays as written, for the parser to refuse.
+            match number.parse::<f64>() {
+                Ok(f) if f.is_infinite() && is_json_number(number) => {
+                    out.push_str(&format!("{:e}", f.signum() * f64::MAX))
+                }
+                _ => out.push_str(number),
+            }
+        } else {
+            in_string = c == '"';
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// True when `token` is a number as JSON writes it: an optional minus, an integer part without
+/// leading zeros, an optional fraction with digits, and an optional exponent with digits.
+fn is_json_number(token: &str) -> bool {
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = token.strip_prefix('-').unwrap_or(token);
+    let whole = digits(rest);
+    if whole == 0 || (whole > 1 && rest.starts_with('0')) {
+        return false;
+    }
+    let mut rest = &rest[whole..];
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let n = digits(fraction);
+        if n == 0 {
+            return false;
+        }
+        rest = &fraction[n..];
+    }
+    if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
+        let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        let n = digits(exponent);
+        return n > 0 && n == exponent.len();
+    }
+    rest.is_empty()
 }
 
 /// The size and free space of the filesystem that holds `path`, as statvfs reports them:

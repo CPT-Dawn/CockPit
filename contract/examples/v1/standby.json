@@ -172,5 +172,14 @@
       "source": "feed:ci:runners",
       "tone": "critical",
       "text": "CI runners 9/10 busy"
-    }  ]
+    }
+  ],
+  "thresholds": {
+    "cpu_warn_celsius": 90,
+    "cpu_critical_celsius": 95,
+    "gpu_warn_celsius": 80,
+    "gpu_critical_celsius": 90,
+    "ram_available_below_gb": 2,
+    "disk_full_above_percent": 90
+  }
 }

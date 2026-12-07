@@ -1,10 +1,12 @@
 package dev.cptdawn.cockpit
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
 import dev.cptdawn.cockpit.panel.FullView
 import dev.cptdawn.cockpit.panel.LayoutAudit
 import dev.cptdawn.cockpit.panel.LocalAudit
+import dev.cptdawn.cockpit.panel.PAGE_SECONDS
 import dev.cptdawn.cockpit.panel.feedColumns
 import java.io.File
 import java.time.Instant
@@ -44,6 +46,25 @@ class FullViewTest {
         compose.waitForIdle()
         assertEquals(emptyList<String>(), audit.problems())
         return audit.texts()
+    }
+
+    /** Lays [readings] out at each of [turns] page turns on the Host's clock, checking each fits, and returns what each shows. */
+    private fun shownOverTurns(readings: Screen.Readings, turns: Int): List<List<String>> {
+        val audit = LayoutAudit()
+        val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
+        val now = mutableStateOf(readings)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(LocalAudit provides audit) { FullView(now.value, telemetry, zone = ZoneOffset.UTC) }
+        }
+        val start = readings.time.epochSecond - Math.floorMod(readings.time.epochSecond, PAGE_SECONDS)
+        return List(turns) { turn ->
+            now.value = readings.copy(time = Instant.ofEpochSecond(start + turn * PAGE_SECONDS))
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.waitForIdle()
+            assertEquals("turn $turn", emptyList<String>(), audit.problems())
+            audit.texts()
+        }
     }
 
     @Test
@@ -110,9 +131,13 @@ class FullViewTest {
             alerts = listOf(Alert(Tone.WARN, "CPU 96 °C"), Alert(Tone.CRITICAL, "agy weekly 99 %"), Alert(Tone.WARN, "Tablet 46 °C"), Alert(Tone.WARN, "RAM 1.3 GB")),
             feed = feed,
         )
-        val texts = shown(busy)
+        val turns = shownOverTurns(busy, 2)
+        val texts = turns[0]
         assertTrue("the reactor counts every core: ${texts.filter { it.endsWith("CORES") }}", "24 CORES" in texts)
-        assertTrue("disks past the room left say how many more", "+3 more" in texts)
+        // Seven disks take turns, four and three: every disk's I/O shows, and none is only counted.
+        assertTrue("the disks' page marker: ${turns[0].filter { "/" in it }}", "1/2" in turns[0] && "2/2" in turns[1])
+        assertEquals(List(7) { "archive-$it" }, turns.flatMap { shown -> shown.filter { it.startsWith("archive-") } })
+        assertTrue(turns.flatten().none { it.startsWith("+") })
     }
 
     @Test
@@ -138,11 +163,13 @@ class FullViewTest {
         val long = Section("Lab", List(57) { Row.Text("slot $it", "free", Tone.OK) })
         val all = feedColumns(listOf(long), 4)
         assertEquals((0 until 57).toList(), all.flatMap { column -> column.blocks.flatMap { b -> b.rows.indices.map { b.first + it } } })
-        assertEquals(listOf(0, 0, 0, 0), all.map { it.more })
-        // Past that, the last column counts what is left on its last row.
+        assertEquals(listOf(1, 1, 1, 1), all.map { it.pages.size })
+        // Past that, the last column shows the rest in pages, each giving a row to its marker: no row is lost.
         val over = feedColumns(listOf(Section("Lab", List(70) { Row.Text("slot $it", "free", Tone.OK) })), 4)
-        assertEquals(listOf(15, 15, 15, 14), over.map { column -> column.blocks.sumOf { it.rows.size } })
-        assertEquals(listOf(0, 0, 0, 11), over.map { it.more })
+        assertEquals(listOf(listOf(15), listOf(15), listOf(15), listOf(14, 11)), over.map { column -> column.pages.map { page -> page.sumOf { it.rows.size } } })
+        assertEquals((0 until 70).toList(), over.flatMap { column -> column.pages.flatten().flatMap { b -> b.rows.indices.map { b.first + it } } })
+        // Each page of the last column goes on with the section under its header again.
+        assertEquals(listOf(true, true), over.last().pages.map { it.first().continued })
 
         val base = readings("v1/full.json")
         val stale = Instant.parse("2026-12-06T17:05:00Z")
@@ -167,26 +194,25 @@ class FullViewTest {
         assertTrue("ALL CLEAR" in texts)
     }
     @Test
-    fun alertsPastThePanelsTwoLinesAreCountedAndTheRestShowWhole() {
+    fun alertsPastThePanelsTwoLinesTakeTurnsCriticalFirstAndEachShowsWhole() {
         val alerts = listOf(
             Alert(Tone.CRITICAL, "GPU 91 °C", "gpu"), Alert(Tone.CRITICAL, "agy weekly 99%", "a"), Alert(Tone.WARN, "CPU 92 °C", "cpu"),
             Alert(Tone.WARN, "RAM 1.3 GB free", "ram"), Alert(Tone.WARN, "Disk /home 93 % full", "d1"), Alert(Tone.WARN, "Disk /mnt/archive 97 % full", "d2"),
             Alert(Tone.WARN, "Tablet battery 47.0 °C", "t"), Alert(Tone.WARN, "Disk /boot 91 % full", "d3"),
         )
-        val texts = shown(readings("v1/full.json").copy(alerts = alerts))
-        val more = texts.single { it.startsWith("+") && it.endsWith(" more") }
-        val hidden = more.removePrefix("+").removeSuffix(" more").toInt()
-        assertEquals(alerts.size - hidden, alerts.count { it.text in texts })
-        // Critical first: both critical alerts are among those shown.
-        assertTrue("GPU 91 °C" in texts && "agy weekly 99%" in texts)
+        val turns = shownOverTurns(readings("v1/full.json").copy(alerts = alerts), 4)
+        // Critical first: both critical alerts are on the first page.
+        assertTrue("GPU 91 °C" in turns[0] && "agy weekly 99%" in turns[0])
+        assertEquals("every alert shows on some turn", emptyList<String>(), alerts.map { it.text }.filterNot { text -> turns.any { text in it } })
+        assertTrue("a page marker says which page shows: ${turns[0]}", turns[0].any { it.startsWith("1/") })
+        assertTrue(turns.flatten().none { it.startsWith("+") && it.endsWith(" more") })
     }
+
     @Test
-    fun criticalAlertsPastTheRoomAreAlwaysCounted() {
+    fun criticalAlertsPastTheRoomAllShowInTurnNoneOnlyCounted() {
         val alerts = List(9) { Alert(Tone.CRITICAL, "agy weekly 99% on a very long and winding label number $it", "a$it") }
-        val texts = shown(readings("v1/full.json").copy(alerts = alerts))
-        val more = texts.singleOrNull { it.startsWith("+") && it.endsWith(" more") }
-        val hidden = more?.removePrefix("+")?.removeSuffix(" more")?.toInt() ?: 0
-        assertTrue("every alert shows or is counted: $texts", alerts.count { it.text in texts } + hidden == alerts.size)
-        assertTrue("some do not fit, so a count shows", hidden > 0)
+        val turns = shownOverTurns(readings("v1/full.json").copy(alerts = alerts), 9)
+        assertEquals(emptyList<String>(), alerts.map { it.text }.filterNot { text -> turns.any { text in it } })
+        assertTrue(turns.flatten().none { it.startsWith("+") && it.endsWith(" more") })
     }
 }
