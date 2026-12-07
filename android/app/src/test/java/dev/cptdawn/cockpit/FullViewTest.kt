@@ -125,7 +125,7 @@ class FullViewTest {
         val texts = shown(readings("v1/full.json"))
         val expected = listOf(
             // The clock and date in the PC's zone (+05:30), and the uptime.
-            "23:30", ":01", "Sunday 6 December 2026", "8 h 46 min",
+            "23:30", "Sunday 6 December 2026", "8h 46m",
             // The reactor: load, core count, temperature.
             "38%", "4 CORES", "72 °C",
             // The GPU: load, temperature, VRAM.
@@ -147,6 +147,10 @@ class FullViewTest {
         // The disks show their totals only, no row per disk.
         val mounts = readings("v1/full.json").disks.orEmpty().map { it.mountPoint }
         assertEquals(emptyList<String>(), mounts.filter { it in texts })
+        // Every graph spans 5 minutes, and says so.
+        assertEquals(listOf("5 MIN", "5 MIN"), texts.filter { it.endsWith(" MIN") })
+        // Nothing ticks each second: the clock has no seconds, and no duration shows days or seconds.
+        assertEquals(emptyList<String>(), texts.filter { it.matches(Regex(""":\d\d|\d\d:\d\d:\d\d|.*\d+ ?d \d+.*|\d+ ?h \d+ ?min""")) })
     }
 
     @Test
@@ -543,7 +547,7 @@ class FullViewTest {
             sections = listOf(
                 // AGY's 5h window gives no reset time; its weekly one does.
                 Section("agy", listOf(meter("5h", "7%", null), meter("weekly", "41%", 3 * 86_400L + 2 * 3_600))),
-                // Reset times of different forms: hours, then days.
+                // Reset times of different forms: under ten hours, then past a day.
                 Section("Claude", listOf(meter("5h", "4%", 2 * 3_600L + 14 * 60), meter("weekly", "36%", 86_400L + 16 * 3_600))),
             ),
         )
@@ -575,6 +579,9 @@ class FullViewTest {
             // Inside the free circle within the temperature arc: clear of the arc, the load arc and the core dots.
             assertEquals("at $load %", emptyList<String>(), audit.problems())
             assertEquals("at $load %", setOf("$load%", "LOAD", "72 °C"), audit.ringed().toSet())
+            // The temperature's trace sits under it, inside the ring too (the audit checks every mark's ring).
+            val trace = audit.markBounds("trace:cpu-temperature") ?: error("no CPU temperature trace at $load %")
+            assertTrue("the trace at $load % starts at ${trace.top}, above the temperature's foot", trace.top >= audit.bounds("72 °C", ringed = true)!!.bottom - 0.5f)
             // As large as the GPU's readout beside it ("23%", "LOAD", "52 °C"): the ring makes room, the text never shrinks.
             for ((cpu, gpu) in listOf("$load%" to "23%", "LOAD" to "LOAD", "72 °C" to "52 °C")) {
                 val mine = audit.bounds(cpu, ringed = true)!!

@@ -55,8 +55,8 @@ class FullViewShotTest {
         assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
         val base = readings("v1/full.json")
         val telemetry = Telemetry()
-        // Ten minutes of Snapshots two seconds apart, each reading wandering on its own slow wave.
-        val count = 300
+        // Five minutes of Snapshots two seconds apart, each reading wandering on its own slow wave.
+        val count = 150
         var last = base
         for (i in 0 until count) {
             val t = i.toDouble()

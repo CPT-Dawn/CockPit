@@ -41,7 +41,7 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 - The Host runs `factory cockpit --json` while the tablet is present, at most once every 30 s, and ends a run that takes longer than its `feed_timeout_seconds` (30 by default). It never starts a run while one runs.
 - `bar_feed.feed` is the factory's document as it printed it, with only the whitespace between tokens taken out: same keys, same order, same numbers. The factory owns its shape; the app reads chips (`glance`) and `sections` of version 1, which `factory bar` printed, of version 2 and of version 3 (both below), and ignores what it does not know: a row of an unknown `kind` is skipped, and an unknown or missing tone reads as muted.
 - A run that fails, times out or prints no JSON object leaves the last good feed in place with `bar_feed.stale` set; the next good run clears it. Until a run has succeeded there is no `bar_feed`.
-- A meter row's `until` is when its usage window resets; the app counts down to it every second on its own clock.
+- A meter row's `until` is when its usage window resets; the app counts down to it in hours and minutes (`62h 14m`, rounded up), once a minute on its own clock.
 
 ## The cockpit feed, version 2
 
