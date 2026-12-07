@@ -94,6 +94,8 @@ enum Event {
         call: Arc<adb::Call>,
         /// The dial looked for a leftover `adb reverse` first, and got an answer.
         swept: bool,
+        /// When the dial itself started, once any look for a reverse was over.
+        started: Instant,
         result: Result<TcpStream, String>,
     },
     /// A link to the app has ended, from either side.
@@ -364,8 +366,9 @@ impl Host {
             Event::Dialled {
                 call,
                 swept,
+                started,
                 result,
-            } => self.dialled(&call, swept, result),
+            } => self.dialled(&call, swept, started, result),
             Event::Hangup => {
                 if self.app.as_ref().is_some_and(App::closed) {
                     eprintln!("cockpit-host: the app's link ended; dialling again");
@@ -475,7 +478,13 @@ impl Host {
 
     /// Takes in the end of a dial: keeps the link it brought, unless the dial was called off
     /// meanwhile, which has shut that link.
-    fn dialled(&mut self, call: &Arc<adb::Call>, swept: bool, result: Result<TcpStream, String>) {
+    fn dialled(
+        &mut self,
+        call: &Arc<adb::Call>,
+        swept: bool,
+        started: Instant,
+        result: Result<TcpStream, String>,
+    ) {
         let Some(live) = self.live.as_mut().filter(|live| {
             live.dial
                 .as_ref()
@@ -485,6 +494,8 @@ impl Host {
         };
         live.dial = None;
         live.swept |= swept;
+        // The pace counts from the dial itself, however long the look for a reverse took.
+        live.next_dial = live.next_dial.max(started + DIAL_PACE);
         let stream = match result {
             Ok(stream) => stream,
             Err(e) => {
@@ -593,11 +604,13 @@ impl Host {
             let (events, serial, ours) = (self.events.clone(), self.serial.clone(), call.clone());
             let sweep = !live.swept;
             let dial = thread::Builder::new().spawn(move || {
-                let swept = sweep && sweep_reverse(&serial);
+                let swept = sweep && sweep_reverse(&serial, &ours);
+                let started = Instant::now();
                 let result = adb::dial(&serial, TABLET_PORT, &ours);
                 let _ = events.send(Event::Dialled {
                     call: ours,
                     swept,
+                    started,
                     result,
                 });
             });
@@ -684,8 +697,8 @@ impl Host {
 
 /// Clears a leftover `adb reverse` of the app's port, saying so when there was one; true once
 /// the tablet has answered.
-fn sweep_reverse(serial: &str) -> bool {
-    match adb::clear_reverse(serial, TABLET_PORT) {
+fn sweep_reverse(serial: &str, call: &adb::Call) -> bool {
+    match adb::clear_reverse(serial, TABLET_PORT, call) {
         Ok(cleared) => {
             if cleared {
                 eprintln!(

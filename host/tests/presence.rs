@@ -220,6 +220,29 @@ fn opens_no_link_when_the_pc_sleeps_during_a_dial() {
 }
 
 #[test]
+fn asks_the_tablet_nothing_more_once_the_pc_sleeps_during_the_look_for_a_reverse() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    std::fs::write(rig.adb_dir().join("transport-delay"), "1.5").unwrap();
+    let logind = Logind::start(&rig);
+    let _host = start_on_logind(&rig, &logind);
+    while rig.adb_requests().is_empty() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    logind.prepare_for_sleep(true);
+    logind.wait_released(0);
+    std::thread::sleep(Duration::from_secs(2));
+
+    let asked: Vec<_> = rig
+        .adb_requests()
+        .into_iter()
+        .filter(|r| !r.starts_with("host:"))
+        .collect();
+    assert_eq!(asked, Vec::<String>::new());
+}
+
+#[test]
 fn delays_sleep_only_until_the_apps_link_is_closed() {
     let rig = Rig::new();
     rig.tablet_present();

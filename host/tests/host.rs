@@ -116,6 +116,26 @@ fn clears_a_leftover_adb_reverse_of_the_apps_port_and_says_so_once() {
 }
 
 #[test]
+fn keeps_its_dial_pace_however_long_the_look_for_a_reverse_takes() {
+    let rig = Rig::new();
+    std::fs::write(rig.adb_dir().join("reverse-delay"), "0.8").unwrap();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    rig.wait_dials(1);
+
+    app.hang_up();
+    rig.wait_dials(2);
+
+    let times = rig.dial_times();
+    assert!(
+        times[1] - times[0] >= Duration::from_millis(900),
+        "the Host dialled the app again {:?} after its last dial",
+        times[1] - times[0]
+    );
+}
+
+#[test]
 fn listens_on_no_port() {
     let rig = Rig::new();
     let host = rig.start();
