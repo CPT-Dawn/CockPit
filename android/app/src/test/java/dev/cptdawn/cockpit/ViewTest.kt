@@ -110,7 +110,8 @@ class ViewTest {
     @Test
     fun theFullViewFollowsThePcsBacklightFromATwentyPercentFloor() {
         assertEquals(0.2f, View.FULL.brightness(own = 102, pc = 0.0), 0.0001f)
-        assertEquals(0.2f, View.FULL.brightness(own = 102, pc = 0.01), 0.0001f)
+        // The PC's dimmest step: 20 % + 80 % of 1 %, a hair over the floor.
+        assertEquals(0.208f, View.FULL.brightness(own = 102, pc = 0.01), 0.0001f)
         assertEquals(0.6f, View.FULL.brightness(own = 102, pc = 0.5), 0.0001f)
         assertEquals(1f, View.FULL.brightness(own = 102, pc = 1.0), 0.0001f)
         // The tablet's own setting no longer counts while the PC leads.
@@ -118,12 +119,14 @@ class ViewTest {
     }
 
     @Test
-    fun theFollowedBrightnessRisesWithThePcsAndStaysWithinTwentyAndAHundredPercent() {
+    fun theFollowedBrightnessRisesWithEveryStepOfThePcsAndStaysWithinTwentyAndAHundredPercent() {
+        // Linear, unrounded: however small the PC's step, the tablet's moves with it.
+        assertEquals(0.4992f, View.FULL.brightness(own = 102, pc = 0.374), 0.00001f)
         var last = 0f
-        for (percent in 0..100) {
-            val followed = View.FULL.brightness(own = 102, pc = percent / 100.0)
-            assertEquals("at $percent %", true, followed >= 0.2f - 0.0001f && followed <= 1f + 0.0001f)
-            assertEquals("at $percent %", true, followed >= last)
+        for (permille in 0..1000) {
+            val followed = View.FULL.brightness(own = 102, pc = permille / 1000.0)
+            assertEquals("at $permille ‰", true, followed >= 0.2f - 0.0001f && followed <= 1f + 0.0001f)
+            if (permille > 0) assertEquals("at $permille ‰", true, followed > last)
             last = followed
         }
     }

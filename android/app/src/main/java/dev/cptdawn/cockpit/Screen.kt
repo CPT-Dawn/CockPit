@@ -1,7 +1,6 @@
 package dev.cptdawn.cockpit
 
 import java.time.Instant
-import kotlin.math.floor
 import kotlin.math.roundToInt
 import java.time.ZoneOffset
 import java.time.format.DateTimeParseException
@@ -113,13 +112,10 @@ private fun standby(own: Int): Int = if (own <= 1) own else maxOf((own * STANDBY
 private const val FOLLOWED_FLOOR = 0.2f
 
 /**
- * The tablet's brightness for the PC's backlight [pc], 0 to 1: 20 % + 80 % of it, rounded down to
- * a whole percent, so the PC's 0 % and 1 % both give 20 %, its 50 % gives 60 % and its 100 % 100 %.
+ * The tablet's brightness for the PC's backlight [pc], 0 to 1: 20 % + 80 % of it, linear and
+ * unrounded, so the PC's 0 % gives 20 %, its 1 % 20.8 %, its 50 % 60 % and its 100 % 100 %.
  */
-private fun followed(pc: Double): Float {
-    val percent = floor(100 * (FOLLOWED_FLOOR + (1 - FOLLOWED_FLOOR) * pc.coerceIn(0.0, 1.0)) + 1e-6)
-    return (percent / 100).toFloat()
-}
+private fun followed(pc: Double): Float = FOLLOWED_FLOOR + (1 - FOLLOWED_FLOOR) * pc.coerceIn(0.0, 1.0).toFloat()
 
 /** Standby's backlight while the tablet follows the PC at [level]: a third of it, but never below 20 %. */
 private fun standbyFollowed(level: Float): Float = maxOf(level * STANDBY_SHARE, FOLLOWED_FLOOR)

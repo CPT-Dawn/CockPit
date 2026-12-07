@@ -24,7 +24,7 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 ## The backlight
 
 - `system.backlight_fraction` is the PC's display backlight from 0 to 1: `brightness` over `max_brightness` of a device under `/sys/class/backlight`, which `brightnessctl` sets. With several devices the Host takes a `firmware` one over a `platform` one over a `raw` one, as the kernel's ABI advises, and the first by name among equals. A PC without one sends none, and so does one whose device cannot be read or has a maximum of 0 (the Host logs that once).
-- The app follows it: its window brightness is 20 % + 80 % of the fraction, rounded down to a whole percent, so the PC's 0 % and 1 % give 20 %, 50 % gives 60 % and 100 % gives 100 %; the backlight never goes below 20 % while it follows. Standby's backlight takes a third of that level, down to 20 %, and its black shade takes off the rest, at most half, so a dimmer PC never gets a brighter Standby. A Snapshot without the field leaves the tablet at its own brightness, as before.
+- The app follows it: its window brightness is 20 % + 80 % of the fraction, linear and unrounded, so the PC's 0 % gives 20 % (its 1 % 20.8 %), 50 % gives 60 % and 100 % gives 100 %, and every step of the PC's moves the tablet's; the backlight never goes below 20 % while it follows. Standby's backlight takes a third of that level, down to 20 %, and its black shade takes off the rest, at most half, so a dimmer PC never gets a brighter Standby; below the PC's 12.5 % Standby rests at its darkest, a tenth of full light. A Snapshot without the field leaves the tablet at its own brightness, as before.
 - A change shows within one Snapshot: in use at the next beat, in Standby as news (the Host measures every 5 s there).
 
 ## The clock
