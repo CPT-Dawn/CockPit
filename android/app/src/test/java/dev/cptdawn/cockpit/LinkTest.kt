@@ -1,18 +1,23 @@
 package dev.cptdawn.cockpit
 
 import java.io.File
+import java.io.IOException
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-/** The link to a stand-in Host on a local port, with the screen it leads to. */
+/** The app's end of the link, dialled by a stand-in Host on a local port, with the screen it leads to. */
 class LinkTest {
     private val contract = File(System.getProperty("cockpit.contract") ?: "../../contract")
     private val full = File(contract, "examples/v1/full.json").readText().replace("\n", "")
@@ -21,10 +26,11 @@ class LinkTest {
     private val events = LinkedBlockingQueue<LinkEvent>()
     private var screen: Screen = Screen.LinkLost
     private val loopback = InetAddress.getLoopbackAddress()
+    private val port = ServerSocket(0, 1, loopback).use { it.localPort }
     private var link: Link? = null
 
-    private fun startLink(port: Int) =
-        Link(host = "127.0.0.1", port = port, backoff = Backoff(firstMillis = 20, maxMillis = 200)) { events.put(it) }
+    private fun startLink() =
+        Link(port = port, backoff = Backoff(firstMillis = 20, maxMillis = 200)) { events.put(it) }
             .also { link = it; it.start() }
 
     private fun next(): LinkEvent {
@@ -33,13 +39,22 @@ class LinkTest {
         return event
     }
 
-    /** A stand-in Host that gives up after 5 s instead of hanging the test. */
-    private fun listener(port: Int = 0): ServerSocket =
-        ServerSocket().apply {
-            reuseAddress = true
-            soTimeout = 5_000
-            bind(InetSocketAddress(loopback, port))
+    /** Dials the app as the Host does through adb, trying for up to 5 s while it starts listening. */
+    private fun dial(): Socket {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (true) {
+            val socket = Socket()
+            try {
+                socket.connect(InetSocketAddress(loopback, port), 1_000)
+                socket.soTimeout = 5_000
+                return socket
+            } catch (e: IOException) {
+                socket.close()
+                if (System.nanoTime() > deadline) throw e
+                Thread.sleep(20)
+            }
         }
+    }
 
     private fun Socket.send(line: String) {
         getOutputStream().write("$line\n".toByteArray())
@@ -53,13 +68,11 @@ class LinkTest {
 
     @Test
     fun showsReadingsFromTheHostsLines() {
-        listener().use { host ->
-            startLink(host.localPort)
-            host.accept().use { conn ->
-                assertEquals(LinkEvent.Connected, next())
-                conn.send(full)
-                next()
-            }
+        startLink()
+        dial().use { host ->
+            assertEquals(LinkEvent.Connected, next())
+            host.send(full)
+            next()
         }
 
         assertEquals(37.5, (screen as Screen.Readings).cpuLoadPercent!!, 0.0)
@@ -67,21 +80,19 @@ class LinkTest {
 
     @Test
     fun losingTheLinkAndGettingItBackResumesTheDisplay() {
-        listener().use { host ->
-            startLink(host.localPort)
-            host.accept().use { conn ->
-                next()
-                conn.send(full)
-                next()
-            }
-            assertEquals(LinkEvent.Lost, next())
-            assertEquals(Screen.LinkLost, screen)
+        startLink()
+        dial().use { host ->
+            next()
+            host.send(full)
+            next()
+        }
+        assertEquals(LinkEvent.Lost, next())
+        assertEquals(Screen.LinkLost, screen)
 
-            host.accept().use { conn ->
-                assertEquals(LinkEvent.Connected, next())
-                conn.send(first)
-                next()
-            }
+        dial().use { host ->
+            assertEquals(LinkEvent.Connected, next())
+            host.send(first)
+            next()
         }
 
         assertTrue("screen is $screen", screen is Screen.Readings)
@@ -89,18 +100,54 @@ class LinkTest {
     }
 
     @Test
-    fun keepsTryingUntilTheHostListens() {
-        val port = listener().use { it.localPort }
-        startLink(port)
-        Thread.sleep(300)
-        assertTrue("events before any Host listened: $events", events.isEmpty())
+    fun aNewerLinkReplacesTheOlderWithoutGoingBlack() {
+        startLink()
+        dial().use { older ->
+            next()
+            older.send(full)
+            next()
 
-        listener(port).use { host ->
-            host.accept().use { conn ->
+            dial().use { newer ->
                 assertEquals(LinkEvent.Connected, next())
-                conn.send(full)
-                next()
+                assertEquals("the older link is closed", -1, older.getInputStream().read())
+                newer.send(first)
+                assertTrue(next() is LinkEvent.Line)
+                assertEquals(null, events.poll(300, TimeUnit.MILLISECONDS))
             }
+        }
+
+        assertEquals(LinkEvent.Lost, next())
+    }
+
+    @Test
+    fun listensOnlyOnTheTabletsLoopback() {
+        val outside = NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is Inet4Address }
+        assumeTrue("this machine has no address beyond its loopback", outside != null)
+        startLink()
+        dial().use { next() }
+
+        assertThrows(IOException::class.java) {
+            Socket().use { it.connect(InetSocketAddress(outside, port), 1_000) }
+        }
+    }
+
+    @Test
+    fun keepsTryingUntilItsPortIsFree() {
+        val taken = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(loopback, port))
+        }
+        startLink()
+        Thread.sleep(300)
+        taken.close()
+
+        dial().use { host ->
+            assertEquals(LinkEvent.Connected, next())
+            host.send(full)
+            next()
         }
 
         assertTrue("screen is $screen", screen is Screen.Readings)
@@ -108,12 +155,10 @@ class LinkTest {
 
     @Test
     fun stopsWithoutReportingALostLink() {
-        listener().use { host ->
-            val link = startLink(host.localPort)
-            host.accept().use {
-                next()
-                link.stop()
-            }
+        val link = startLink()
+        dial().use {
+            next()
+            link.stop()
         }
 
         assertEquals(null, events.poll(300, TimeUnit.MILLISECONDS))
