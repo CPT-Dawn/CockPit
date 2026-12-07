@@ -1524,3 +1524,38 @@ fn a_player_the_host_does_not_follow_is_never_asked_where_it_is() {
         "the newly followed player was never asked"
     );
 }
+
+#[test]
+fn a_seek_goes_out_at_once_while_its_player_is_slow_to_answer() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // A paused player at 30 s that, once it has seeked, holds back its answers.
+    let (music, held) = scripted_player(&bus, |property, n| match property {
+        "PlaybackStatus" => Some(Variant::from("Paused")),
+        "Metadata" => Some(metadata_titled("Song A")),
+        "Rate" if n == 1 => Some(Variant::from(1.0)),
+        "Position" if n == 1 => Some(Variant::from(30_000_000i64)),
+        _ => None,
+    });
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(30_000));
+    after_a_beat(&mut app);
+
+    music
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.mpris.MediaPlayer2.Player",
+            "Seeked",
+            &(100_000_000i64,),
+        )
+        .unwrap();
+    let question = held.recv_timeout(SOON).expect("the seek asked nothing");
+    let line = app
+        .next_line(Duration::from_millis(1_000))
+        .expect("the seek waited on its player's answer");
+    assert_eq!(position_ms(&check_snapshot(&line)), Some(100_000));
+    drop(question);
+}

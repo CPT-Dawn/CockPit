@@ -165,9 +165,8 @@ struct Player {
     metadata_at: u64,
     rate_at: u64,
     position_at: u64,
-    /// The seeks it has said it made, and the clock at one whose position is still to be read.
+    /// The seeks it has said it made.
     seeks: u64,
-    seeked_at: Option<u64>,
 }
 
 impl Player {
@@ -453,10 +452,6 @@ impl Watcher {
                     if player.position_at <= asked_at {
                         player.position = position;
                         changed = true;
-                        if player.seeked_at.is_some_and(|at| at <= asked_at) {
-                            player.seeks += 1;
-                            player.seeked_at = None;
-                        }
                     }
                 }
                 if let Some(again) = again {
@@ -566,7 +561,8 @@ impl Watcher {
                     return Ok(false);
                 };
                 // Where it was is no longer anyone's: an answer read before the seek leaves it.
-                player.seeked_at = Some(self.clock);
+                // The seek is news at once, however long the player takes to answer.
+                player.seeks += 1;
                 player.position_at = self.clock;
                 player.position = message
                     .body()
@@ -574,7 +570,7 @@ impl Watcher {
                     .ok()
                     .map(|us| (us, Instant::now()));
                 self.want(sender, Ask::Position);
-                Ok(false)
+                Ok(true)
             }
             _ => Ok(false),
         }
@@ -596,7 +592,6 @@ impl Watcher {
                 rate_at: self.clock,
                 position_at: self.clock,
                 seeks: 0,
-                seeked_at: None,
             },
         );
         self.want(owner, Ask::All);
