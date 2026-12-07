@@ -336,6 +336,7 @@ fn follow(
         clock: 0,
         questions: HashMap::new(),
         due: BTreeMap::new(),
+        following: Following::default(),
     };
     let (forward, fence) = (watcher.inbox.clone(), watcher.fence.clone());
     thread::spawn(move || {
@@ -390,6 +391,24 @@ struct Watcher {
     questions: HashMap<String, Option<Ask>>,
     /// What the signal or answer being taken in wants asked, of whom, once it is all in.
     due: BTreeMap<String, Ask>,
+    /// The connection of the player whose track the Snapshots carry, as the watcher last took
+    /// it in, which a question reads before each of its reads of where a player is.
+    following: Following,
+}
+
+/// The connection of the player the Host follows, shared with the questions in flight: one sent
+/// to a player that is no longer followed by the time it would ask where it is asks no more.
+#[derive(Clone, Default)]
+struct Following(Arc<Mutex<Option<String>>>);
+
+impl Following {
+    fn set(&self, owner: Option<&str>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = owner.map(str::to_string);
+    }
+
+    fn is(&self, owner: &str) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(owner)
+    }
 }
 
 impl Watcher {
@@ -401,6 +420,7 @@ impl Watcher {
         let changed = self.hear(players, heard)?;
         let after = followed(players).map(|(owner, _)| owner.to_string());
         let newly = after != before;
+        self.following.set(after.as_deref());
         self.ask_due(after.as_deref(), newly);
         Ok(changed)
     }
@@ -464,17 +484,22 @@ impl Watcher {
                         changed = true;
                     }
                 }
-                if let Some(rate) = rate
-                    && player.rate_at <= asked_at
-                {
-                    player.rate = rate;
-                    changed = true;
-                }
-                if let Some(position) = position
-                    && player.position_at <= asked_at
-                {
-                    player.position = position;
-                    changed = true;
+                // Where it is counts only from the player followed: one that has stopped being
+                // since it was asked keeps what it had, and is asked again once it is followed.
+                let ours = followed(players).is_some_and(|(followed, _)| followed == owner);
+                if let Some(player) = players.get_mut(&owner).filter(|_| ours) {
+                    if let Some(rate) = rate
+                        && player.rate_at <= asked_at
+                    {
+                        player.rate = rate;
+                        changed = true;
+                    }
+                    if let Some(position) = position
+                        && player.position_at <= asked_at
+                    {
+                        player.position = position;
+                        changed = true;
+                    }
                 }
                 if let Some(again) = again {
                     self.want(owner, again);
@@ -633,6 +658,7 @@ impl Watcher {
         self.questions.insert(owner.clone(), None);
         let asked_at = self.clock;
         let (bus, inbox, fence) = (self.bus.clone(), self.inbox.clone(), self.fence.clone());
+        let following = self.following.clone();
         let asked = owner.clone();
         let question = thread::Builder::new().spawn(move || {
             // Where the last reply came in the bus connection's stream.
@@ -658,11 +684,12 @@ impl Watcher {
                     .unwrap_or_default();
                 (status, metadata)
             });
-            let rate = ask
-                .rate
+            // Where it is, only while it is the player followed, which it may have stopped being
+            // since it was asked, or since its last reply: then it is asked no more.
+            let rate = (ask.rate && following.is(&owner))
                 .then(|| get("Rate").and_then(|v| f64::try_from(v).ok()));
             // Asked last, and timed as it answers, so it runs on from the moment it was true.
-            let position = ask.position.then(|| {
+            let position = (ask.position && following.is(&owner)).then(|| {
                 get("Position")
                     .and_then(|v| i64::try_from(v).ok())
                     .map(|us| (us, Instant::now()))
