@@ -910,6 +910,27 @@ fn opens_no_link_when_the_tablet_leaves_during_a_dial() {
 }
 
 #[test]
+fn keeps_its_dial_pace_when_the_tablet_returns_at_once() {
+    let rig = Rig::new();
+    let mut host = rig.start();
+    std::fs::write(rig.adb_dir().join("dial-delay"), "1.5").unwrap();
+    rig.tablet_present();
+    rig.wait_dials(1);
+
+    rig.tablet_absent();
+    host.wait_log("tablet gone");
+    rig.tablet_present();
+    rig.wait_dials(2);
+
+    let times = rig.dial_times();
+    assert!(
+        times[1] - times[0] >= Duration::from_millis(900),
+        "the Host dialled the app again {:?} after its last dial",
+        times[1] - times[0]
+    );
+}
+
+#[test]
 fn dials_again_once_its_pace_allows_after_a_late_hangup() {
     let rig = Rig::new();
     let host = rig.start();

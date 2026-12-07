@@ -150,6 +150,7 @@ fn run() -> Result<(), String> {
         root: config.root,
         app: None,
         live: None,
+        next_dial: Instant::now(),
         idle: None,
         locked: None,
         started: Instant::now(),
@@ -179,8 +180,6 @@ struct Live {
     /// The dial to the app under way, which the Host calls off when the tablet leaves or the PC
     /// is about to sleep.
     dial: Option<Arc<adb::Call>>,
-    /// When the next dial may start: a second after the last one started.
-    next_dial: Instant,
     /// When the cadence next asks for a Snapshot while the PC is in use. A tick before it, for
     /// a dial, the feed or a hangup, measures and sends nothing unless there is news.
     beat: Instant,
@@ -191,14 +190,11 @@ struct Live {
     swept: bool,
 }
 
-impl Live {
-    /// Keeps the next dial a pace after `call`'s, counted from the dial itself, however long
-    /// the look for a reverse before it took, and whether it ended or was called off.
-    fn paced(&mut self, call: &adb::Call) {
-        if let Some(started) = call.started() {
-            self.next_dial = self.next_dial.max(started + DIAL_PACE);
-        }
-    }
+/// When the next dial may start, once a dial that started at `started` (if it got that far)
+/// ended or was called off: a pace after the dial itself, however long the look for a reverse
+/// before it took.
+fn paced(next_dial: Instant, started: Option<Instant>) -> Instant {
+    started.map_or(next_dial, |started| next_dial.max(started + DIAL_PACE))
 }
 
 /// The bar feed as the Host relays it.
@@ -226,6 +222,9 @@ struct Host {
     app: Option<App>,
     /// Some while the tablet is present.
     live: Option<Live>,
+    /// When the next dial may start: a second after the last one started. Kept across the
+    /// tablet's comings and goings, so one that returns at once is not dialled at once.
+    next_dial: Instant,
     /// Whether Wayland says the seat has gone without input for the idle time; None until it
     /// has said, or failed to.
     idle: Option<bool>,
@@ -393,7 +392,6 @@ impl Host {
                     meter: None,
                     next: now,
                     dial: None,
-                    next_dial: now,
                     beat: now,
                     failing: false,
                     swept: false,
@@ -485,8 +483,7 @@ impl Host {
         if let Some(live) = self.live.as_mut()
             && let Some(call) = live.dial.take()
         {
-            call.call_off();
-            live.paced(&call);
+            self.next_dial = paced(self.next_dial, call.call_off());
         }
     }
 
@@ -502,7 +499,7 @@ impl Host {
         };
         live.dial = None;
         live.swept |= swept;
-        live.paced(call);
+        self.next_dial = paced(self.next_dial, call.started());
         let stream = match result {
             Ok(stream) => stream,
             Err(e) => {
@@ -605,8 +602,8 @@ impl Host {
             return;
         }
         let now = Instant::now();
-        if self.app.is_none() && live.dial.is_none() && now >= live.next_dial {
-            live.next_dial = now + DIAL_PACE;
+        if self.app.is_none() && live.dial.is_none() && now >= self.next_dial {
+            self.next_dial = now + DIAL_PACE;
             let call = Arc::new(adb::Call::default());
             let (events, serial, ours) = (self.events.clone(), self.serial.clone(), call.clone());
             let sweep = !live.swept;
@@ -712,7 +709,7 @@ impl Host {
         }
         // Without a link or a dial, the next dial is due once its pace allows: tick by then.
         if self.app.is_none() && live.dial.is_none() {
-            live.next = live.next.min(live.next_dial.max(now));
+            live.next = live.next.min(self.next_dial.max(now));
         }
     }
 }
