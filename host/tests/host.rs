@@ -861,6 +861,27 @@ fn opens_no_link_when_the_tablet_leaves_during_a_dial() {
 }
 
 #[test]
+fn dials_again_once_its_pace_allows_after_a_late_hangup() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+    // Most of the second since the dial has passed: the next may start in about 300 ms.
+    std::thread::sleep(Duration::from_millis(700));
+
+    app.hang_up();
+    let dropped = std::time::Instant::now();
+    rig.wait_dials(2);
+
+    assert!(
+        dropped.elapsed() < Duration::from_millis(700),
+        "the Host dialled again {:?} after the link dropped",
+        dropped.elapsed()
+    );
+}
+
+#[test]
 fn dials_a_link_that_keeps_dropping_at_most_once_a_second() {
     let rig = Rig::new();
     let host = rig.start();

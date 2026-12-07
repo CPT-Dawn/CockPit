@@ -640,6 +640,10 @@ impl Host {
             };
             feed.min(now + STANDBY_WATCH)
         };
+        // Without a link or a dial, the next dial is due once its pace allows: tick by then.
+        if self.app.is_none() && live.dial.is_none() {
+            live.next = live.next.min(live.next_dial.max(now));
+        }
     }
 }
 
