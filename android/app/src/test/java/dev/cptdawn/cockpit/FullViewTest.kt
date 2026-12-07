@@ -270,6 +270,13 @@ class FullViewTest {
             // Inside the free circle within the temperature arc: clear of the arc, the load arc and the core dots.
             assertEquals("at $load %", emptyList<String>(), audit.problems())
             assertEquals("at $load %", setOf("$load%", "LOAD", "72 °C"), audit.ringed().toSet())
+            // As large as the GPU's readout beside it ("23%", "LOAD", "52 °C"): the ring makes room, the text never shrinks.
+            for ((cpu, gpu) in listOf("$load%" to "23%", "LOAD" to "LOAD", "72 °C" to "52 °C")) {
+                val mine = audit.bounds(cpu, ringed = true)!!
+                val theirs = audit.bounds(gpu, ringed = false)!!
+                assertTrue("'$cpu' at $load % stands ${mine.height} high, the GPU's '$gpu' ${theirs.height}", mine.height >= theirs.height - 0.5f)
+                assertTrue("'$cpu' at $load % is ${mine.width} wide, the GPU's '$gpu' ${theirs.width}", mine.width >= theirs.width - 0.5f)
+            }
         }
     }
 }
