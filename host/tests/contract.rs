@@ -1,5 +1,7 @@
-//! The Snapshot contract's own checks: every v1 example is valid, every example from a
-//! later version is not, so a v1 reader must show "update the app" for it.
+//! The contract's own checks: every v1 Snapshot example is valid, every example from a later
+//! version is not, so a v1 reader must show "update the app" for it; and every example of the
+//! cockpit feed's v2 passes its schema, which leaves no place to name a holder, slot owner or
+//! waiter.
 
 mod support;
 
@@ -10,8 +12,9 @@ use serde_json::Value;
 use support::{assert_valid, check_snapshot, contract_dir, schema};
 
 fn examples(kind: &str) -> Vec<(PathBuf, Value)> {
-    let mut found: Vec<(PathBuf, Value)> = fs::read_dir(contract_dir().join("examples").join(kind))
-        .unwrap()
+    let dir = contract_dir().join("examples").join(kind);
+    let mut found: Vec<(PathBuf, Value)> = fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|e| e == "json"))
         .map(|path| {
@@ -230,4 +233,270 @@ fn the_snapshot_check_never_lets_a_malformed_number_through() {
     for number in ["1e400", "-1e400", "0.5e400", "1E+400", "0", "-0.25"] {
         check_snapshot(&line_with(number));
     }
+}
+
+// The cockpit feed, version 2: the factory's document for the owner's glance (ADR 0005 in the
+// Factory repo). The Host relays it inside a Snapshot's `bar_feed.feed`.
+
+fn feed_schema() -> jsonschema::Validator {
+    let path = contract_dir().join("cockpit-feed.v2.schema.json");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let schema: Value = serde_json::from_str(&text).unwrap();
+    jsonschema::options()
+        .should_validate_formats(true)
+        .build(&schema)
+        .unwrap()
+}
+
+fn feed_errors(doc: &Value) -> Vec<String> {
+    feed_schema()
+        .iter_errors(doc)
+        .map(|e| format!("{e} at {}", e.instance_path()))
+        .collect()
+}
+
+#[test]
+fn every_feed_v2_example_is_a_valid_feed() {
+    let found = examples("cockpit-feed-v2");
+    assert!(!found.is_empty(), "expected cockpit feed v2 examples");
+    for (path, doc) in &found {
+        let errors = feed_errors(doc);
+        assert!(errors.is_empty(), "{}: {errors:?}", path.display());
+    }
+}
+
+/// The full v2 example, changed by `change`.
+fn full_feed_with(change: impl FnOnce(&mut Value)) -> Value {
+    let path = contract_dir().join("examples/cockpit-feed-v2/full.json");
+    let mut doc: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    change(&mut doc);
+    doc
+}
+
+/// The index of the section `id` in the full v2 example.
+fn section(doc: &Value, id: &str) -> usize {
+    doc["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|s| s["id"] == id)
+        .unwrap_or_else(|| panic!("no section {id}"))
+}
+
+#[test]
+fn the_feed_schema_has_no_member_that_could_name_a_holder_slot_owner_or_waiter() {
+    let places = [
+        "",
+        "/glance/0",
+        "/sections/0",
+        "/sections/1/rows/0",
+        "/sections/3/rows/0",
+    ];
+    for place in places {
+        for member in [
+            "holder", "owner", "waiter", "lead", "slot", "url", "tooltip", "note",
+        ] {
+            let doc = full_feed_with(|doc| {
+                doc.pointer_mut(place)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .insert(member.to_string(), Value::String("lead-a".to_string()));
+            });
+            assert!(
+                !feed_errors(&doc).is_empty(),
+                "the schema took {member} at {place:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_leads_or_queue_row_carries_a_count_or_an_age_never_a_name() {
+    let leads = section(&full_feed_with(|_| {}), "leads");
+    let queue = section(&full_feed_with(|_| {}), "queue");
+    let with = |section: usize, label: &str, text: &str| {
+        full_feed_with(|doc| {
+            doc["sections"][section]["rows"][0] =
+                serde_json::json!({ "kind": "text", "label": label, "text": text, "tone": "busy" });
+        })
+    };
+    for (section, label, text) in [
+        (leads, "running", "0"),
+        (leads, "waiting on owner", "12"),
+        (leads, "idle", "3"),
+        (queue, "waiting", "2"),
+        (queue, "oldest", "45s"),
+        (queue, "oldest", "14m"),
+        (queue, "oldest", "2h 5m"),
+        (queue, "oldest", "0s"),
+    ] {
+        let errors = feed_errors(&with(section, label, text));
+        assert!(errors.is_empty(), "{label} {text:?}: {errors:?}");
+    }
+    for (section, label, text) in [
+        (leads, "running", "lead-a"),
+        (leads, "running", "3 (lead-a, lead-b)"),
+        (leads, "waiting on owner", "waiting: ci OWNER/REPO#1198"),
+        (leads, "lead-a", "working"),
+        (leads, "running", "03"),
+        (queue, "waiting", "lead-b"),
+        (queue, "oldest", "lead-b 14m"),
+        (queue, "oldest", "14m lead-b"),
+        (queue, "lead-b", "14m"),
+    ] {
+        assert!(
+            !feed_errors(&with(section, label, text)).is_empty(),
+            "the schema took {label} {text:?}"
+        );
+    }
+}
+
+#[test]
+fn every_row_label_comes_from_its_sections_own_set() {
+    let base = full_feed_with(|_| {});
+    let good = [
+        ("systems", "daemon"),
+        ("systems", "herdr"),
+        ("systems", "docker"),
+        ("systems", "adb"),
+        ("systems", "pc runners"),
+        ("systems", "vps runners"),
+        ("systems", "github"),
+        ("systems", "stacks"),
+        ("harnesses", "claude 5h"),
+        ("harnesses", "codex weekly"),
+        ("harnesses", "agy 5h"),
+        ("host", "memory"),
+        ("host", "room"),
+        ("host", "cpu"),
+        ("lab", "slots"),
+        ("lab", "phones"),
+        ("lab", "stacks memory"),
+        ("ci", "CPT-Dawn/Factory"),
+    ];
+    let bad = [
+        ("systems", "lead-a"),
+        ("systems", "stack slot 2"),
+        ("harnesses", "lead-a 5h"),
+        ("harnesses", "claude"),
+        ("host", "lead-a"),
+        ("lab", "slot 1"),
+        ("lab", "lead-a"),
+        ("ci", "lead-a"),
+        ("ci", "OWNER/REPO#1198"),
+        ("ci", "OWNER/REPO lead-a"),
+    ];
+    let with = |id: &str, label: &str| {
+        let at = section(&base, id);
+        full_feed_with(|doc| {
+            doc["sections"][at]["rows"][0] = serde_json::json!(
+                { "kind": "meter", "label": label, "value": 0.5, "text": "50%", "tone": "ok" }
+            );
+        })
+    };
+    for (id, label) in good {
+        let errors = feed_errors(&with(id, label));
+        assert!(errors.is_empty(), "{id} {label:?}: {errors:?}");
+    }
+    for (id, label) in bad {
+        assert!(
+            !feed_errors(&with(id, label)).is_empty(),
+            "the schema took {label:?} in {id}"
+        );
+    }
+}
+
+#[test]
+fn the_feed_carries_each_of_the_seven_sections_once_and_at_most_one_chip_each() {
+    let without_ci = full_feed_with(|doc| {
+        doc["sections"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|s| s["id"] != "ci");
+    });
+    assert!(
+        !feed_errors(&without_ci).is_empty(),
+        "the schema took a feed without CI"
+    );
+    let twice = full_feed_with(|doc| {
+        let leads = doc["sections"][1].clone();
+        doc["sections"].as_array_mut().unwrap()[6] = leads;
+    });
+    assert!(
+        !feed_errors(&twice).is_empty(),
+        "the schema took Leads twice"
+    );
+    let unknown = full_feed_with(|doc| {
+        doc["sections"][6]["id"] = Value::String("lead-a".to_string());
+    });
+    assert!(
+        !feed_errors(&unknown).is_empty(),
+        "the schema took a section lead-a"
+    );
+    let retitled = full_feed_with(|doc| {
+        doc["sections"][1]["title"] = Value::String("lead-a".to_string());
+    });
+    assert!(
+        !feed_errors(&retitled).is_empty(),
+        "the schema took a section titled lead-a"
+    );
+    let two_chips = full_feed_with(|doc| {
+        let chip = doc["glance"][0].clone();
+        doc["glance"].as_array_mut().unwrap().push(chip);
+    });
+    assert!(
+        !feed_errors(&two_chips).is_empty(),
+        "the schema took two Systems chips"
+    );
+    let named_chip = full_feed_with(|doc| {
+        doc["glance"][0]["id"] = Value::String("lead-a".to_string());
+    });
+    assert!(
+        !feed_errors(&named_chip).is_empty(),
+        "the schema took a chip lead-a"
+    );
+    let worded_chip = full_feed_with(|doc| {
+        doc["glance"][0]["label"] = Value::String("lead-a".to_string());
+    });
+    assert!(
+        !feed_errors(&worded_chip).is_empty(),
+        "the schema took a chip labelled lead-a"
+    );
+    let fewer_chips = full_feed_with(|doc| {
+        doc["glance"].as_array_mut().unwrap().truncate(1);
+    });
+    let errors = feed_errors(&fewer_chips);
+    assert!(errors.is_empty(), "a feed may leave chips out: {errors:?}");
+}
+
+#[test]
+fn a_version_1_bar_feed_is_no_version_2_feed() {
+    let path = contract_dir().join("examples/v1/full.json");
+    let snapshot: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(snapshot["bar_feed"]["feed"]["version"], 1);
+    assert!(!feed_errors(&snapshot["bar_feed"]["feed"]).is_empty());
+    let relabelled = full_feed_with(|doc| doc["version"] = 1.into());
+    assert!(!feed_errors(&relabelled).is_empty());
+}
+
+#[test]
+fn the_full_feed_example_shows_every_member_and_the_daemon_down_one_says_so() {
+    let full = full_feed_with(|_| {});
+    for (place, member) in [
+        ("/glance/0", "tone"),
+        ("/sections/6", "error"),
+        ("/sections/6", "stale_since"),
+        ("/sections/3/rows/0", "until"),
+    ] {
+        assert!(
+            full.pointer(place).and_then(|v| v.get(member)).is_some(),
+            "full.json has no {member} at {place}"
+        );
+    }
+    let path = contract_dir().join("examples/cockpit-feed-v2/daemon-down.json");
+    let down: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let systems = &down["sections"][section(&down, "systems")];
+    assert_eq!(systems["rows"][0]["label"], "daemon");
+    assert_eq!(systems["rows"][0]["tone"], "critical");
 }
