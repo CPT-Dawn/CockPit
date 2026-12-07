@@ -136,7 +136,24 @@ class FeedTest {
     fun aFullSnapshotCarriesThePlayingTrackAndThePcsZone() {
         val screen = readings("v1/full.json")
 
-        assertEquals(Track("Song A", listOf("Artist One", "Artist Two"), "Album A", playing = true), screen.track)
+        assertEquals(Track("Song A", listOf("Artist One", "Artist Two"), "Album A", playing = true, positionMs = 61_250, lengthMs = 215_000, rate = 1.0), screen.track)
         assertEquals(ZoneOffset.ofHoursMinutes(5, 30), screen.utcOffset)
+    }
+
+    @Test
+    fun aLiveStreamHasAPositionAndNoLength() {
+        val track = readings("v1/track-live.json").track!!
+
+        assertEquals(5_423_000L, track.positionMs)
+        assertNull(track.lengthMs)
+        assertEquals(1.0, track.rate, 0.0)
+    }
+
+    @Test
+    fun aPlayerWithoutAPositionHasNone() {
+        val track = readings("v1/track-no-position.json").track!!
+
+        assertNull(track.positionMs)
+        assertEquals(215_000L, track.lengthMs)
     }
 }

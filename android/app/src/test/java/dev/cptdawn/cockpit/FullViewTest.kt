@@ -34,7 +34,10 @@ class FullViewTest {
         Screen.LinkLost.after(LinkEvent.Line(File(contract, "examples/$path").readText())) as Screen.Readings
 
     /** Lays [readings] out in the full view and returns every text it shows, after checking each fits. */
-    private fun shown(readings: Screen.Readings): List<String> {
+    private fun shown(readings: Screen.Readings): List<String> = laidOut(readings).texts()
+
+    /** Lays [readings] out in the full view and returns its audit, after checking each text fits. */
+    private fun laidOut(readings: Screen.Readings): LayoutAudit {
         val audit = LayoutAudit()
         val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
         // The panel's frame loop never ends, so the test clock moves only when told.
@@ -45,7 +48,7 @@ class FullViewTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         assertEquals(emptyList<String>(), audit.problems())
-        return audit.texts()
+        return audit
     }
 
     /** Lays [readings] out at each of [turns] page turns on the Host's clock, checking each fits, and returns what each shows. */
@@ -166,16 +169,65 @@ class FullViewTest {
             network = Network(940_000_000.0, 2_100_000_000.0),
             disks = List(7) { Disk("archive-$it", 1_000_000_000_000, 920_000_000_000, 80_000_000_000, 999_000_000.0, 2_100_000_000.0) },
             uptimeSeconds = 99 * 86_400 + 23 * 3_600,
-            track = Track("Weightless (Ambient Transmissions Vol. 2)", listOf("Marconi Union", "Just Mustard"), "Weightless (Ambient Transmissions)", playing = false),
+            track = Track("Weightless (Ambient Transmissions Vol. 2)", listOf("Marconi Union", "Just Mustard"), "Weightless (Ambient Transmissions)", playing = false, positionMs = 4_861_000, lengthMs = 28_800_000),
             alerts = listOf(Alert(Tone.WARN, "CPU 96 °C"), Alert(Tone.CRITICAL, "agy weekly 99 %"), Alert(Tone.WARN, "Tablet 46 °C"), Alert(Tone.WARN, "RAM 1.3 GB")),
             feed = feed,
         )
         val turns = shownOverTurns(busy, 2)
         val texts = turns[0]
         assertTrue("the reactor counts every core: ${texts.filter { it.endsWith("CORES") }}", "24 CORES" in texts)
+        assertTrue("the long track's bar: $texts", "1:21:01" in texts && "−6:38:59" in texts)
         // Seven disks at full tilt: their totals fit, and no disk takes a row of its own.
         assertTrue("the disk totals: ${texts.filter { "B/s" in it }}", "6.99 GB/s" in texts && "14.7 GB/s" in texts)
         assertTrue(turns.flatten().none { it.startsWith("archive-") || it.startsWith("+") })
+    }
+
+    @Test
+    fun aRecordingShowsItsElapsedAndRemainingTimesBeneathTheTrack() {
+        val base = readings("v1/full.json")
+        // 1:01 into 3:35: 2:34 to go, with a true minus sign.
+        val texts = shown(base.copy(track = base.track!!.copy(playing = false)))
+        assertEquals(emptyList<String>(), listOf("PAUSED", "Song A", "1:01", "−2:34").filterNot { it in texts })
+        assertTrue("the total is not shown: $texts", "LIVE" !in texts && "3:35" !in texts)
+    }
+
+    @Test
+    fun aRecordingOfTenHoursOrMoreFitsItsTimes() {
+        val base = readings("v1/full.json")
+        val long = Track("The Long Haul", listOf("Night Crew"), null, playing = false, positionMs = 36_061_000, lengthMs = 40_000_000)
+        val texts = shown(base.copy(track = long))
+        assertEquals(emptyList<String>(), listOf("10:01:01", "−1:05:39").filterNot { it in texts })
+    }
+
+    @Test
+    fun aLiveStreamPastTenHoursFitsItsTime() {
+        val base = readings("v1/full.json")
+        val live = Track("Night Radio", listOf("Night Radio"), null, playing = false, positionMs = 36_061_000)
+        val texts = shown(base.copy(track = live))
+        assertEquals(emptyList<String>(), listOf("10:01:01", "LIVE").filterNot { it in texts })
+    }
+
+    @Test
+    fun aLiveStreamShowsLiveWithALongTitleAndNoLength() {
+        val base = readings("v1/full.json")
+        val live = Track("Night Radio: beats to relax and study to", listOf("Night Radio", "Many Hands"), "Live from the night shift", playing = true, positionMs = 5_423_000)
+        val texts = shown(base.copy(track = live))
+        assertTrue(texts.toString(), "LIVE" in texts)
+        assertTrue("the elapsed time shows: $texts", texts.any { it.startsWith("1:30:") })
+        assertTrue("no length is made up: $texts", texts.none { it == "0:00" || it == "3:35" })
+    }
+
+    @Test
+    fun aPlayerWithoutAPositionShowsNoBar() {
+        val base = readings("v1/full.json")
+        val texts = shown(base.copy(track = base.track!!.copy(positionMs = null)))
+        assertTrue(texts.toString(), "Song A" in texts && texts.none { it == "LIVE" || it == "3:35" || it.startsWith("1:0") })
+    }
+
+    @Test
+    fun nothingPlayingShowsNoBar() {
+        val texts = shown(readings("v1/full.json").copy(track = null))
+        assertTrue(texts.toString(), "NOTHING PLAYING" in texts && texts.none { it == "LIVE" || it == "3:35" || it.startsWith("1:0") })
     }
 
     @Test
@@ -260,5 +312,58 @@ class FullViewTest {
         val turns = shownOverTurns(readings("v1/full.json").copy(alerts = alerts), 9)
         assertEquals(emptyList<String>(), alerts.map { it.text }.filterNot { text -> turns.any { text in it } })
         assertTrue(turns.flatten().none { it.startsWith("+") && it.endsWith(" more") })
+    }
+
+    @Test
+    fun aSectionsPercentagesLineUpWhetherOrNotAResetTimeFollows() {
+        val base = readings("v1/full.json")
+        val at = base.time
+        fun meter(label: String, text: String, resets: Long?) = Row.Meter(label, 0.2, text, Tone.OK, resets?.let { at.plusSeconds(it) })
+        val feed = BarFeed(
+            stale = false,
+            chips = emptyList(),
+            sections = listOf(
+                // AGY's 5h window gives no reset time; its weekly one does.
+                Section("agy", listOf(meter("5h", "7%", null), meter("weekly", "41%", 3 * 86_400L + 2 * 3_600))),
+                // Reset times of different forms: hours, then days.
+                Section("Claude", listOf(meter("5h", "4%", 2 * 3_600L + 14 * 60), meter("weekly", "36%", 86_400L + 16 * 3_600))),
+            ),
+        )
+        val audit = laidOut(base.copy(feed = feed))
+        fun right(text: String) = audit.bounds(text)?.right ?: error("'$text' is not shown")
+        assertEquals("AGY's % column", right("41%"), right("7%"), 0.5f)
+        assertEquals("Claude's % column", right("36%"), right("4%"), 0.5f)
+    }
+
+    @Test
+    fun theCpuReadoutSitsInsideItsRingAtAnyLoad() {
+        val base = readings("v1/full.json")
+        val audit = LayoutAudit()
+        val telemetry = Telemetry().apply { heard(base, nanos = 0) }
+        val now = mutableStateOf(base)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(LocalAudit provides audit) { FullView(now.value, telemetry, zone = ZoneOffset.UTC) }
+        }
+        for ((i, load) in listOf(0, 9, 23, 88, 100).withIndex()) {
+            // A Snapshot at each load, heard as the tablet hears it, so the figure and the arcs drawn follow it too.
+            val at = base.generatedAt.plusSeconds(2L * (i + 1))
+            val next = base.copy(time = at, generatedAt = at, cpuLoadPercent = load.toDouble())
+            telemetry.heard(next, nanos = compose.mainClock.currentTime * 1_000_000)
+            now.value = next
+            compose.mainClock.advanceTimeBy(3_000)
+            compose.waitForIdle()
+            assertEquals("the load drawn at $load %", load.toFloat(), telemetry.cpu.glide.value * 100, 0.5f)
+            // Inside the free circle within the temperature arc: clear of the arc, the load arc and the core dots.
+            assertEquals("at $load %", emptyList<String>(), audit.problems())
+            assertEquals("at $load %", setOf("$load%", "LOAD", "72 °C"), audit.ringed().toSet())
+            // As large as the GPU's readout beside it ("23%", "LOAD", "52 °C"): the ring makes room, the text never shrinks.
+            for ((cpu, gpu) in listOf("$load%" to "23%", "LOAD" to "LOAD", "72 °C" to "52 °C")) {
+                val mine = audit.bounds(cpu, ringed = true)!!
+                val theirs = audit.bounds(gpu, ringed = false)!!
+                assertTrue("'$cpu' at $load % stands ${mine.height} high, the GPU's '$gpu' ${theirs.height}", mine.height >= theirs.height - 0.5f)
+                assertTrue("'$cpu' at $load % is ${mine.width} wide, the GPU's '$gpu' ${theirs.width}", mine.width >= theirs.width - 0.5f)
+            }
+        }
     }
 }

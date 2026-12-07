@@ -704,3 +704,65 @@ fn each_chip_text_has_its_sections_own_form() {
         }
     }
 }
+
+/// The v1 examples whose track `holds` returns true for, by file name.
+fn tracks_where(holds: impl Fn(&Value) -> bool) -> Vec<String> {
+    examples("v1")
+        .into_iter()
+        .filter(|(_, doc)| doc.get("track").is_some_and(&holds))
+        .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn the_v1_examples_cover_a_recording_a_live_stream_and_a_player_without_a_position() {
+    let has = |track: &Value, field: &str| track.get(field).is_some();
+    let recording =
+        tracks_where(|t| has(t, "position_ms") && has(t, "length_ms") && has(t, "rate"));
+    let live = tracks_where(|t| has(t, "position_ms") && has(t, "rate") && !has(t, "length_ms"));
+    let no_position = tracks_where(|t| !has(t, "position_ms") && !has(t, "rate"));
+    assert!(
+        recording.contains(&"full.json".to_string()),
+        "{recording:?}"
+    );
+    assert!(live.contains(&"track-live.json".to_string()), "{live:?}");
+    assert!(
+        no_position.contains(&"track-no-position.json".to_string()),
+        "{no_position:?}"
+    );
+}
+
+#[test]
+fn the_schema_takes_a_tracks_position_and_length_only_as_whole_ms_and_a_rate_with_a_position() {
+    let doc = |playback: Value| {
+        let mut track = serde_json::json!({ "title": "Song A", "playing": true });
+        track
+            .as_object_mut()
+            .unwrap()
+            .extend(playback.as_object().unwrap().clone());
+        serde_json::json!({
+            "version": 1,
+            "generated_at": "2026-12-06T18:00:01.250Z",
+            "system": {},
+            "track": track,
+        })
+    };
+    for good in [
+        serde_json::json!({ "position_ms": 0, "length_ms": 215000, "rate": 1.0 }),
+        serde_json::json!({ "position_ms": 61000, "rate": 1.5 }),
+        serde_json::json!({ "length_ms": 215000 }),
+        serde_json::json!({}),
+    ] {
+        assert!(schema().is_valid(&doc(good.clone())), "{good}");
+    }
+    for wrong in [
+        serde_json::json!({ "position_ms": -1, "rate": 1.0 }),
+        serde_json::json!({ "position_ms": 1.5, "rate": 1.0 }),
+        serde_json::json!({ "position_ms": "61000", "rate": 1.0 }),
+        serde_json::json!({ "position_ms": 61000 }),
+        serde_json::json!({ "position_ms": 0, "length_ms": 0, "rate": 1.0 }),
+        serde_json::json!({ "position_ms": 0, "rate": "1" }),
+    ] {
+        assert!(!schema().is_valid(&doc(wrong.clone())), "{wrong}");
+    }
+}

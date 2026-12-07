@@ -42,8 +42,20 @@ sealed interface Row {
     data class Text(override val label: String, override val text: String, override val tone: Tone) : Row
 }
 
-/** What a media player on the PC plays. */
-data class Track(val title: String, val artists: List<String>, val album: String?, val playing: Boolean)
+/**
+ * What a media player on the PC plays, and where it has got to: [positionMs] true at the
+ * Snapshot's time (null when the player gives none), [lengthMs] null for a live stream or a player
+ * that gives none, [rate] 1 at normal speed.
+ */
+data class Track(
+    val title: String,
+    val artists: List<String>,
+    val album: String?,
+    val playing: Boolean,
+    val positionMs: Long? = null,
+    val lengthMs: Long? = null,
+    val rate: Double = 1.0,
+)
 
 /**
  * The Snapshot's `bar_feed`, or null without one or when its feed is of a version not in [FEED_VERSIONS]. Chips,
@@ -66,6 +78,9 @@ internal fun track(track: JsonObject): Track? {
         artists = (track["artists"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty(),
         album = track.text("album"),
         playing = (track["playing"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: return null,
+        positionMs = track.number("position_ms")?.doubleOrNull?.takeIf { it >= 0 && it.isFinite() }?.toLong(),
+        lengthMs = track.number("length_ms")?.doubleOrNull?.takeIf { it > 0 && it.isFinite() }?.toLong(),
+        rate = track.number("rate")?.doubleOrNull?.takeIf { it.isFinite() } ?: 1.0,
     )
 }
 

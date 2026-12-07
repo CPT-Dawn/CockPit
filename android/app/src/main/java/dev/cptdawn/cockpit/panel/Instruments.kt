@@ -1,12 +1,15 @@
 package dev.cptdawn.cockpit.panel
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.CacheDrawScope
 import androidx.compose.ui.draw.DrawResult
@@ -35,6 +38,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.Readout
@@ -207,15 +211,20 @@ internal class LineBatch(groups: Int, capacity: Int) {
 
 private fun Color.argb(): Int = android.graphics.Color.argb((alpha * 255).toInt(), (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt())
 
-/** The reactor's rings, read once: the geometry its three layers share. */
-private class Rings(size: Size, dp: Float) {
+/** The reactor's rings, read once: the geometry its three layers share, around a free circle of radius [room] or more. */
+private class Rings(size: Size, dp: Float, room: Float) {
     val c = Offset(size.width / 2, size.height / 2)
     val outer = min(size.width, size.height) / 2 - 4 * dp
     val tickIn = outer - 6 * dp
     val loadR = outer - 14 * dp
     val r1 = outer - 26 * dp
-    val r0 = outer * 0.42f
+
+    /** Where the spokes start: 42 % of the way out, or further out when the readout needs the room, leaving each spoke at least [MIN_SPOKE] dp to grow. */
+    val r0 = max(outer * 0.42f, min(room + 16 * dp, r1 - MIN_SPOKE * dp))
     val heatR = r0 - 10 * dp
+
+    /** The free circle inside the temperature arc: clear of its glow (three times its 3 dp stroke) by 1.5 dp. */
+    val free = heatR - 6 * dp
 }
 
 /**
@@ -223,18 +232,20 @@ private class Rings(size: Size, dp: Float) {
  * the ring; an outer arc for the total load that breathes; a temperature arc on the inside; a
  * radar sweep turning once a minute that lights the spokes it passes; a flash on a core that jumps.
  * Ticks, rings and spoke tracks are kept as a texture; the sweep is a kept layer that only turns.
+ * [readout] sits in the middle and is told the radius of the free circle it must stay inside: the
+ * spokes and the temperature arc move out until that circle is [room] across the radius, as far as the spokes allow.
  */
 @Composable
-fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glide, heat: () -> Tone, modifier: Modifier = Modifier) {
+fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glide, heat: () -> Tone, modifier: Modifier = Modifier, room: Dp = 0.dp, readout: @Composable (free: Dp) -> Unit = {}) {
     val motion = LocalMotion.current
     val flashes = remember { FlashBook() }
     val pen = remember { ArcPen() }
     val cores16 = remember { LineBatch(SPOKE_SHADES, 64) }
     val glows = remember { LineBatch(SPOKE_SHADES, 64) }
-    Box(modifier) {
+    BoxWithConstraints(modifier) {
         Spacer(
             Modifier.fillMaxSize().still {
-                val g = Rings(size, 1.dp.toPx())
+                val g = Rings(size, 1.dp.toPx(), room.toPx())
                 val hair = Stroke(1.dp.toPx())
                 val n = count.coerceAtLeast(1)
                 val step = 360f / n
@@ -259,14 +270,14 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
         // The radar sweep, a minute a lap: slow enough to read as calm.
         Spacer(
             Modifier.fillMaxSize().turning(motion, SCAN_SECONDS) {
-                val g = Rings(size, 1.dp.toPx())
+                val g = Rings(size, 1.dp.toPx(), room.toPx())
                 val brush = Brush.sweepGradient(0f to Color.Transparent, 0.62f to Color.Transparent, 1f to Palette.mint.copy(alpha = 0.085f), center = g.c)
                 onDrawBehind { rotate(-90f, g.c) { drawCircle(brush, g.r1 + 2.dp.toPx(), g.c) } }
             },
         )
         Spacer(
             Modifier.fillMaxSize().live {
-                val g = Rings(size, 1.dp.toPx())
+                val g = Rings(size, 1.dp.toPx(), room.toPx())
                 onDrawBehind {
                     val now = motion.seconds()
                     val list = cores()
@@ -310,10 +321,19 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
                 }
             },
         )
+        val free = with(LocalDensity.current) { Rings(Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()), density, room.toPx()).free.toDp() }
+        val (ring, audited) = auditArea(round = true)
+        Spacer(Modifier.align(Alignment.Center).size(free * 2).then(audited))
+        CompositionLocalProvider(LocalArea provides (ring ?: LocalArea.current)) {
+            Box(Modifier.align(Alignment.Center)) { readout(free) }
+        }
     }
 }
 
 private const val SCAN_SECONDS = 60.0
+
+/** The shortest a spoke's track may get, in dp, when the rings make room for the readout. */
+private const val MIN_SPOKE = 18f
 
 /** How many colours of the load ramp the spokes are drawn in. */
 private const val SPOKE_SHADES = 12
@@ -522,6 +542,22 @@ fun Graph(
                 var builtFor = -1
                 var builtTop = 1f
                 var anchor = 0L
+                // A series shows once its samples span a short line: before that (one sample, or two a
+                // beat apart, a sliver of a pixel on a ten-minute sparkline) it would read as a stray tick.
+                // A gap spans nothing, so the line is a run of samples with none missing.
+                val minSpanMs = MIN_LINE.toPx() / (w / (windowSeconds * 1000f))
+                fun History.drawn(): Boolean {
+                    var start = -1
+                    for (i in 0 until size) {
+                        if (valueAt(i).isNaN()) {
+                            start = -1
+                        } else {
+                            if (start < 0) start = i
+                            if (millisAt(i) - millisAt(start) >= minSpanMs) return true
+                        }
+                    }
+                    return false
+                }
                 onDrawBehind {
                     motion.frame()
                     val now = motion.hostMillis() ?: return@onDrawBehind
@@ -534,15 +570,15 @@ fun Graph(
                         val histories = currentHaze?.histories().orEmpty()
                         while (hazes.size < histories.size) hazes.add(Trace(w, h, windowSeconds, 1.dp.toPx(), pitch = 6f))
                         while (traces.size < current.size) traces.add(Trace(w, h, windowSeconds, 1.6.dp.toPx()))
-                        for ((i, history) in histories.withIndex()) if (history.size > 0) hazes[i].update(history, generation, bottom, top, currentHaze!!.color, null)
+                        for ((i, history) in histories.withIndex()) if (history.drawn()) hazes[i].update(history, generation, bottom, top, currentHaze!!.color, null)
                         for ((i, s) in current.withIndex()) {
-                            if (s.history.size == 0) continue
+                            if (!s.history.drawn()) continue
                             val shade = if (fill) fills.getOrPut(s.color) { android.graphics.LinearGradient(0f, 0f, 0f, h, s.color.copy(alpha = 0.24f).argb(), 0, android.graphics.Shader.TileMode.CLAMP) } else null
                             // The line draws every sample as it was sampled, a peak the head never reached too;
                             // the head brings the newest sample in.
                             traces[i].update(s.history, generation, bottom, top, s.color, shade)
                         }
-                        anchor = current.indices.filter { current[it].history.size > 0 }.maxOfOrNull { traces[it].anchor } ?: 0L
+                        anchor = current.indices.filter { current[it].history.drawn() }.maxOfOrNull { traces[it].anchor } ?: 0L
                         plate.eraseColor(0)
                         fun paint(trace: Trace) {
                             painter.save()
@@ -550,8 +586,8 @@ fun Graph(
                             trace.drawOn(painter)
                             painter.restore()
                         }
-                        for ((i, history) in histories.withIndex()) if (history.size > 0) paint(hazes[i])
-                        for ((i, s) in current.withIndex()) if (s.history.size > 0) paint(traces[i])
+                        for ((i, history) in histories.withIndex()) if (history.drawn()) paint(hazes[i])
+                        for ((i, s) in current.withIndex()) if (s.history.drawn()) paint(traces[i])
                     }
                     if (anchor == 0L) return@onDrawBehind
                     val pxPerMs = w / (windowSeconds * 1000f)
@@ -566,7 +602,7 @@ fun Graph(
                         canvas.drawBitmap(plate, 0f, 0f, slide)
                         canvas.restore()
                         for ((i, s) in current.withIndex()) {
-                            if (s.history.size == 0 || i >= traces.size) continue
+                            if (!s.history.drawn() || i >= traces.size) continue
                             val trace = traces[i]
                             val headY = h - h * ((s.head.value - bottom) / (top - bottom)).coerceIn(0f, 1.04f)
                             // The head walks from the picture's last sample to the newest over the gap, so
@@ -597,6 +633,9 @@ fun Graph(
         )
     }
 }
+
+/** The shortest line a graph draws a series as. */
+private val MIN_LINE = 4.dp
 
 /**
  * Where on the Host's clock a graph's head stands at [now]: it walks from the last sample the

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -70,6 +72,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 /** Where each panel sits in the 1280x800 design space: Horizon's three bands. */
 object Grid {
@@ -111,7 +115,7 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             // Panels with more than their room hold show it a page at a time, on the Host's clock.
             val turn = pageTurn(readings.time.epochSecond)
             ClockPanel(clockText(readings, zone), dateText(readings, zone), readings.uptimeSeconds)
-            PlayingPanel(readings.track)
+            PlayingPanel(readings.track, telemetry)
             AlertsPanel(readings.called, turn)
             val limits = readings.thresholds
             CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, limits, telemetry)
@@ -179,14 +183,14 @@ private fun ClockPanel(time: String, date: String, uptimeSeconds: Long?) {
 }
 
 @Composable
-private fun PlayingPanel(track: Track?) {
+private fun PlayingPanel(track: Track?, telemetry: Telemetry) {
     val title = when {
         track == null -> "Nothing playing"
         track.playing -> "Now playing"
         else -> "Paused"
     }
     Panel(Grid.playing, title = title, accent = if (track?.playing == true) Palette.mint else Palette.muted) {
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Equaliser(track?.playing == true, Modifier.size(20.dp, 18.dp))
             Spacer(Modifier.width(12.dp))
@@ -197,6 +201,8 @@ private fun PlayingPanel(track: Track?) {
                 Txt(withGlyphs(by.ifEmpty { if (track == null) "The PC's players are quiet" else "Unknown artist" }), Type.body, shrink = true)
             }
         }
+        Spacer(Modifier.weight(1f))
+        PlaybackBar(telemetry.playback, Modifier.fillMaxWidth().height(14.dp))
     }
 }
 
@@ -348,7 +354,8 @@ private fun HeroNumber(glide: Glide, scale: Float, shown: String, modifier: Modi
     val digits = rememberGlyphs(Type.hero)
     val unit = rememberGlyphs(Type.heroUnit)
     val density = LocalDensity.current
-    val width = digits.width("100") + unit.width("%")
+    val gap = with(density) { HERO_UNIT_GAP.toPx() }
+    val width = heroWidth(digits, unit, gap)
     Box(
         with(density) { modifier.size(width.toDp(), digits.inkHeight.toDp()) }
             .then(auditedText(shown))
@@ -358,14 +365,20 @@ private fun HeroNumber(glide: Glide, scale: Float, shown: String, modifier: Modi
                     motion.beat()
                     if (glide.moving) motion.frame()
                     val n = if (shown.startsWith("--")) "--" else Math.round(glide.value * scale).coerceIn(0, 100).toString()
-                    val w = digits.width(n) + unit.width("%")
+                    val w = digits.width(n) + gap + unit.width("%")
                     val x = (size.width - w) / 2
                     digits.drawInk(this, n, x, 0f, Palette.text)
-                    unit.draw(this, "%", x + digits.width(n) + 2.dp.toPx(), digits.inkBaseline - unit.of('%').firstBaseline, Palette.dim)
+                    unit.draw(this, "%", x + digits.width(n) + gap, digits.inkBaseline - unit.of('%').firstBaseline, Palette.dim)
                 }
             },
     )
 }
+
+/** Between a hero number and its "%". */
+private val HERO_UNIT_GAP = 2.dp
+
+/** The room a hero number takes: "100" and its "%", so it never moves as the load does. */
+private fun heroWidth(digits: Glyphs, unit: Glyphs, gap: Float): Float = digits.width("100") + gap + unit.width("%")
 
 private fun percentText(percent: Double?): String = percent?.let { "%.0f%%".format(Locale.ROOT, it) } ?: "--%"
 
@@ -376,18 +389,81 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
     val heatTone = heat.tone(temperatureCelsius)
     val tone by rememberUpdatedState(heatTone)
     Panel(Grid.cpu, title = "CPU", trailing = if (cores > 0) "$cores cores" else "cores --") {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, Modifier.fillMaxSize())
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        val room = rememberReadoutRoom()
+        val density = LocalDensity.current
+        Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, Modifier.fillMaxSize(), room = with(density) { room.radius.toDp() }) { free ->
+            // The GPU's readout at the GPU's size, set where it sits widest in the free circle. No
+            // temperature trace: too short to read in the middle, and the CPU's history graph shows the trend.
+            val shift = remember(room, free, density) { with(density) { room.shift(free.toPx()).toDp() } }
+            Column(Modifier.offset(y = shift), horizontalAlignment = Alignment.CenterHorizontally) {
                 HeroNumber(telemetry.cpu.glide, 100f, percentText(loadPercent))
                 Caption("Load", Palette.muted)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(READOUT_GAP))
                 Temperature(telemetry.cpuTemperature, temperatureCelsius, heatTone)
-                Spacer(Modifier.height(3.dp))
-                TemperatureTrace(telemetry.cpuTemperature)
             }
         }
     }
+}
+
+/** Between a readout's caption and its temperature. */
+private val READOUT_GAP = 4.dp
+
+/** The CPU readout's rows in px, each centred under the last, and the radius of the smallest circle that holds them whole. */
+private class ReadoutRoom(val rows: List<Size>, val radius: Float) {
+    private val height = rows.sumOf { it.height.toDouble() }.toFloat()
+
+    /** How far below the centre of a circle of radius [free] the readout's middle sits, where the circle holds it widest. */
+    fun shift(free: Float): Float = (stackTop(rows, free) ?: -height / 2) + height / 2
+}
+
+/** The room the CPU readout needs at the GPU readout's sizes: the reactor's rings make it, rather than the text shrinking. */
+@Composable
+private fun rememberReadoutRoom(): ReadoutRoom {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(density) {
+        with(density) {
+            val digits = Glyphs(measurer, Type.hero)
+            val value = Glyphs(measurer, Type.value)
+            val caption = measurer.measure("LOAD", Type.label, maxLines = 1, softWrap = false).size
+            val rows = listOf(
+                Size(heroWidth(digits, Glyphs(measurer, Type.heroUnit), HERO_UNIT_GAP.toPx()), digits.inkHeight),
+                Size(caption.width.toFloat(), caption.height.toFloat()),
+                Size(0f, READOUT_GAP.toPx()),
+                Size(value.width("100") + value.width(" °C"), value.height),
+            )
+            // From a radius too small for the widest row to one that holds every row, halved to within a quarter pixel.
+            var lo = rows.maxOf { it.width } / 2
+            var hi = lo + rows.sumOf { it.height.toDouble() }.toFloat()
+            while (hi - lo > 0.25f) {
+                val mid = (lo + hi) / 2
+                if (stackTop(rows, mid) != null) hi = mid else lo = mid
+            }
+            // A dp more, so the rows' boxes, rounded out to whole pixels, keep their corners inside too.
+            ReadoutRoom(rows, hi + 1.dp.toPx())
+        }
+    }
+}
+
+/**
+ * Where the top of [rows], stacked and each centred, can sit (from the centre of a circle of [radius],
+ * downward positive) with every row's corners inside the circle, as near the middle of the room as
+ * it can; null when no place holds them all.
+ */
+internal fun stackTop(rows: List<Size>, radius: Float): Float? {
+    var lowest = Float.NEGATIVE_INFINITY
+    var highest = Float.POSITIVE_INFINITY
+    var y = 0f
+    for (row in rows) {
+        val half = row.width / 2
+        if (half > radius) return null
+        // The row's top and bottom must both lie within this far of the centre, up or down.
+        val reach = sqrt(radius * radius - half * half)
+        lowest = max(lowest, -reach - y)
+        highest = min(highest, reach - (y + row.height))
+        y += row.height
+    }
+    return if (lowest <= highest) (lowest + highest) / 2 else null
 }
 
 /** A temperature counting along with its glide, cyan while it is fine and in its tone once it is hot. */
@@ -623,8 +699,10 @@ private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, teleme
             column?.pages?.get(page)?.forEachIndexed { k, block ->
                 if (k > 0) Spacer(Modifier.height(SECTION_GAP))
                 SectionHeader(block, stale, zone)
+                // Changes only when a reset time changes its form, not each second.
+                val resets by remember(block.section, now) { derivedStateOf { resetRoom(block.section, now.value) } }
                 val labels = meterLabelWidth(block.section)
-                block.rows.forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r), labels) }
+                block.rows.forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r), labels, resets) }
             }
             if (column != null && column.pages.size > 1) {
                 Spacer(Modifier.weight(1f))
@@ -792,7 +870,7 @@ private fun meterLabelWidth(section: Section): Dp {
 private val METER_LABEL: Dp = 52.dp
 
 @Composable
-private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth: Dp) {
+private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth: Dp, resets: String?) {
     Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
         when (row) {
             is FeedRow.Meter -> {
@@ -801,7 +879,9 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
                 // Eases to each Snapshot's value; between them it costs no frame.
                 if (bar != null) MeterBar(bar, { color }, Modifier.weight(1f).height(4.dp), sheen = false) else Spacer(Modifier.weight(1f))
                 Txt(withGlyphs(countingText(row.text)), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 8.dp), shrink = true)
-                row.until?.let { Countdown(it, now) }
+                // Every meter of a section keeps the room of its widest reset time, so their values line up.
+                val until = row.until
+                if (until != null) Countdown(until, now, resets) else if (resets != null) ResetRoom(resets)
             }
             is FeedRow.Text -> {
                 Txt(withGlyphs(row.label), Type.feed, shrink = true)
@@ -845,11 +925,30 @@ internal fun countingText(text: String): String {
     return shown
 }
 
-/** A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each second. */
+/** A reset time's form, every digit a 0: "0h 00m 00s" for any time between one hour and a day. */
+private fun resetForm(until: Instant, now: Instant): String = countdown(until, now).replace(Regex("[0-9]"), "0")
+
+/** The room the widest reset time among [section]'s meters takes, in the form it reads now; null when none has one. */
+private fun resetRoom(section: Section, now: Instant): String? =
+    // The face is monospaced: the longest form is the widest.
+    section.rows.mapNotNull { (it as? FeedRow.Meter)?.until?.let { until -> resetForm(until, now) } }.maxByOrNull { it.length }
+
+/**
+ * A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each
+ * second. It takes the room of [room], its section's widest form, so the row moves only when that changes.
+ */
 @Composable
-private fun Countdown(until: Instant, now: State<Instant>) {
+private fun Countdown(until: Instant, now: State<Instant>, room: String?) {
     val text = countdown(until, now.value)
-    // Room for the widest text of its form ("0h 00m 00s"), so the row moves only when the form changes.
-    LiveText(text, Type.small, template = text.replace(Regex("[0-9]"), "0"), modifier = Modifier.padding(start = 6.dp), end = true)
+    val own = resetForm(until, now.value)
+    LiveText(text, Type.small, template = if (room != null && room.length > own.length) room else own, modifier = Modifier.padding(start = 6.dp), end = true)
+}
+
+/** The room a reset time would take, held by a meter without one. */
+@Composable
+private fun ResetRoom(template: String) {
+    val measurer = rememberTextMeasurer()
+    val width = remember(template) { measurer.measure(template, Type.small, maxLines = 1, softWrap = false).size.width }
+    Spacer(Modifier.padding(start = 6.dp).width(with(LocalDensity.current) { width.toDp() }))
 }
 
