@@ -7,8 +7,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 
-/** The bar feed version this app reads; the factory owns the feed (see contract/README.md). */
-const val BAR_FEED_VERSION = 1.0
+/**
+ * The feed versions this app reads: 1, `factory bar`'s, and 2, `factory cockpit`'s, which keeps 1's
+ * shape (see contract/README.md). The factory owns the feed.
+ */
+val FEED_VERSIONS = setOf(1.0, 2.0)
 
 /** The factory's judgment of a chip or row, in the bar feed's own words. */
 enum class Tone { OK, BUSY, WARN, CRITICAL, MUTED }
@@ -43,13 +46,13 @@ sealed interface Row {
 data class Track(val title: String, val artists: List<String>, val album: String?, val playing: Boolean)
 
 /**
- * The Snapshot's `bar_feed`, or null without one or when its feed is not version 1. Chips,
+ * The Snapshot's `bar_feed`, or null without one or when its feed is of a version not in [FEED_VERSIONS]. Chips,
  * sections and rows the app cannot read are skipped; an unknown or missing tone is muted.
  */
 internal fun barFeed(barFeed: JsonObject): BarFeed? {
     val stale = (barFeed["stale"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: return null
     val feed = barFeed["feed"] as? JsonObject ?: return null
-    if (feed.number("version")?.doubleOrNull != BAR_FEED_VERSION) return null
+    if (feed.number("version")?.doubleOrNull !in FEED_VERSIONS) return null
     return BarFeed(
         stale = stale,
         chips = feed.objects("glance").mapNotNull(::chip),

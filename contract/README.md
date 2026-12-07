@@ -38,8 +38,8 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 
 ## The bar feed
 
-- The Host runs `factory bar --json` while the tablet is present, at most once every 30 s, and ends a run that takes longer than its `feed_timeout_seconds` (30 by default). It never starts a run while one runs.
-- `bar_feed.feed` is the factory's document as it printed it, with only the whitespace between tokens taken out: same keys, same order, same numbers. The factory owns its shape; the app reads chips (`glance`) and `sections` of version 1 and ignores what it does not know: a row of an unknown `kind` is skipped, and an unknown or missing tone reads as muted.
+- The Host runs `factory cockpit --json` while the tablet is present, at most once every 30 s, and ends a run that takes longer than its `feed_timeout_seconds` (30 by default). It never starts a run while one runs.
+- `bar_feed.feed` is the factory's document as it printed it, with only the whitespace between tokens taken out: same keys, same order, same numbers. The factory owns its shape; the app reads chips (`glance`) and `sections` of version 1, which `factory bar` printed, and of version 2 (below), and ignores what it does not know: a row of an unknown `kind` is skipped, and an unknown or missing tone reads as muted.
 - A run that fails, times out or prints no JSON object leaves the last good feed in place with `bar_feed.stale` set; the next good run clears it. Until a run has succeeded there is no `bar_feed`.
 - A meter row's `until` is when its usage window resets; the app counts down to it every second on its own clock.
 
@@ -66,11 +66,11 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 
 ## Examples
 
-- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines, its alerts the bar feed's two critical items. `stale-feed.json` carries a stale bar feed with chips, rows and tones the app does not know. `unknown-fields.json` carries fields v1 does not define. `standby.json` is `full.json` with the PC locked.
+- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines, its alerts the bar feed's two critical items. `stale-feed.json` carries a stale bar feed with chips, rows and tones the app does not know. `unknown-fields.json` carries fields v1 does not define. `standby.json` is `full.json` with the PC locked. `cockpit-feed.json` is `full.json` relaying `cockpit-feed-v2/full.json` as its bar feed, its alerts that feed's two critical rows.
 - `examples/future/`: every file carries another version, fails the v1 schema, and makes the app ask for an update.
 - `examples/cockpit-feed-v2/`: every file passes the cockpit feed's v2 schema. `full.json` carries every section, a system that is down, a stale section and every member the schema defines; `daemon-down.json` is a feed with the daemon down: its Systems row `daemon` is `down` and every other section carries the `error` and no rows.
 
-`host/tests/contract.rs` checks the examples against their schemas, and that the v2 feed's schema refuses every member, label and text that could name a holder, slot owner or waiter; `android/app/src/test/.../ScreenTest.kt` feeds each v1 and future Snapshot example to the app's state function (no v2 feed example reaches the app's tests until the app reads version 2); the Host's tests check every Snapshot it sends against the v1 schema.
+`host/tests/contract.rs` checks the examples against their schemas, and that the v2 feed's schema refuses every member, label and text that could name a holder, slot owner or waiter; `android/app/src/test/.../ScreenTest.kt` feeds each v1 and future Snapshot example to the app's state function and its feed, view and standby tests show `v1/cockpit-feed.json` (the v2 feed as the Host relays it); the Host's tests check every Snapshot it sends against the v1 schema.
 
 ## How the Host finds the tablet
 

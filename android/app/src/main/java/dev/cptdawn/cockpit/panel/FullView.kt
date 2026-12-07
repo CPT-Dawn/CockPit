@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -622,7 +623,8 @@ private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, teleme
             column?.pages?.get(page)?.forEachIndexed { k, block ->
                 if (k > 0) Spacer(Modifier.height(SECTION_GAP))
                 SectionHeader(block, stale, zone)
-                block.rows.forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r)) }
+                val labels = meterLabelWidth(block.section)
+                block.rows.forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r), labels) }
             }
             if (column != null && column.pages.size > 1) {
                 Spacer(Modifier.weight(1f))
@@ -661,8 +663,18 @@ data class FeedColumn(val pages: List<List<FeedBlock>>) {
 private val SECTION_GAP: Dp = GAP_DP.dp
 private val ROW: Dp = ROW_DP.dp
 
+/**
+ * The rows a block's header takes: its title's, and a line of its own for the section's error,
+ * stale time and note, which a title's line has no room for beside it. A continued block says only
+ * "continued", on its title's line.
+ */
+private fun headerRows(section: Section, continued: Boolean): Int =
+    if (!continued && (section.error != null || section.staleSince != null || section.note != null)) 2 else 1
+
+private val FeedBlock.headerRows: Int get() = headerRows(section, continued)
+
 /** How tall [blocks] stand in a column: each header and row, and the gaps between the blocks. */
-private fun heightOf(blocks: List<FeedBlock>): Float = blocks.sumOf { 1 + it.rows.size } * ROW_DP + (blocks.size - 1).coerceAtLeast(0) * GAP_DP
+private fun heightOf(blocks: List<FeedBlock>): Float = blocks.sumOf { it.headerRows + it.rows.size } * ROW_DP + (blocks.size - 1).coerceAtLeast(0) * GAP_DP
 
 /**
  * The feed's sections in [count] columns of [FEED_ROWS] rows each (a header takes one, the gaps
@@ -689,7 +701,7 @@ fun feedColumns(sections: List<Section>, count: Int, stale: Boolean = false): Li
 private fun balance(blocks: List<FeedBlock>, count: Int): List<List<FeedBlock>> {
     val n = blocks.size
     val k = minOf(count, n)
-    val cost = blocks.map { it.rows.size + 1.4 }
+    val cost = blocks.map { it.rows.size + it.headerRows + 0.4 }
     val prefix = DoubleArray(n + 1).also { p -> for (i in 0 until n) p[i + 1] = p[i] + cost[i] }
     // best[j][i]: the least tallest column for the first i blocks in j columns.
     val best = Array(k + 1) { DoubleArray(n + 1) { Double.MAX_VALUE } }
@@ -722,15 +734,16 @@ private fun flow(sections: List<Section>, room: List<Float>): List<List<FeedBloc
         do {
             // A block under another stands a gap below it; a header needs a row under it, unless the section has none.
             var gap = if (columns.last().isEmpty()) 0f else GAP_DP
-            val need = gap + ROW_DP * (if (section.rows.size > first) 2 else 1)
+            val header = headerRows(section, continued = first > 0)
+            val need = gap + ROW_DP * (header + if (section.rows.size > first) 1 else 0)
             if (left < need) {
                 columns += ArrayList<FeedBlock>()
                 left = roomOf(columns.lastIndex)
                 gap = 0f
             }
-            val take = minOf(section.rows.size - first, ((left - gap) / ROW_DP).toInt() - 1)
+            val take = minOf(section.rows.size - first, ((left - gap) / ROW_DP).toInt() - header)
             columns.last().add(FeedBlock(section, s, first, section.rows.subList(first, first + take), continued = first > 0))
-            left -= gap + (1 + take) * ROW_DP
+            left -= gap + (header + take) * ROW_DP
             first += take
         } while (first < section.rows.size)
     }
@@ -754,21 +767,36 @@ private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId) {
         Spacer(Modifier.width(7.dp))
         Txt(section.title.uppercase(Locale.ROOT), Type.label.copy(color = Palette.cyan.copy(alpha = 0.9f)))
         Spacer(Modifier.weight(1f))
-        val note = if (block.continued) {
-            "continued"
-        } else {
-            listOfNotNull(section.error, section.staleSince?.let { "stale since " + hourMinute.format(it.atZone(zone)) }, section.note).joinToString(" · ")
+        if (block.continued) Txt("continued", Type.small.copy(color = Palette.muted, textAlign = TextAlign.End), Modifier.padding(start = 8.dp))
+    }
+    if (block.headerRows > 1) {
+        val note = listOfNotNull(section.error, section.staleSince?.let { "stale since " + hourMinute.format(it.atZone(zone)) }, section.note).joinToString(" · ")
+        Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.width(13.dp))
+            Txt(withGlyphs(note), Type.small.copy(color = if (trouble) Palette.amber else Palette.muted), shrink = true)
         }
-        if (note.isNotEmpty()) Txt(withGlyphs(note), Type.small.copy(color = if (trouble) Palette.amber else Palette.muted, textAlign = TextAlign.End), Modifier.padding(start = 8.dp))
     }
 }
 
+/** The width of [section]'s meter labels: its widest label's and a gap, or 52 dp when that is wider, so its bars start together. */
 @Composable
-private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?) {
+private fun meterLabelWidth(section: Section): Dp {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(section.rows, measurer, density) {
+        val widest = section.rows.filterIsInstance<FeedRow.Meter>().maxOfOrNull { measurer.measure(withGlyphs(it.label), Type.feed, maxLines = 1, softWrap = false).size.width } ?: 0
+        maxOf(METER_LABEL, with(density) { widest.toDp() } + 6.dp)
+    }
+}
+
+private val METER_LABEL: Dp = 52.dp
+
+@Composable
+private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth: Dp) {
     Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
         when (row) {
             is FeedRow.Meter -> {
-                Txt(withGlyphs(row.label), Type.feed, Modifier.width(52.dp))
+                Txt(withGlyphs(row.label), Type.feed, Modifier.width(labelWidth))
                 val color = row.tone.color()
                 // Eases to each Snapshot's value; between them it costs no frame.
                 if (bar != null) MeterBar(bar, { color }, Modifier.weight(1f).height(4.dp), sheen = false) else Spacer(Modifier.weight(1f))

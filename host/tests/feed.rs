@@ -1,4 +1,4 @@
-//! The bar feed: the Host runs `factory bar --json` and relays its document in each Snapshot.
+//! The bar feed: the Host runs `factory cockpit --json` and relays its document in each Snapshot.
 
 mod support;
 
