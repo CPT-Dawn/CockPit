@@ -785,8 +785,9 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?) {
 }
 
 /**
- * [text] counting from the last text it showed: a feed value or glance whose numbers change ("3%"
- * to "32%") counts over the gap between Snapshots, as its bar glides. It recomposes only while it counts,
+ * [text] counting from the last text it showed: a feed value or glance whose quantities change ("3%"
+ * to "32%") counts over the gap between Snapshots, as its bar glides; any other change (an identifier
+ * such as "#1198" to "#1200") shows at once, as [countText] says. It recomposes only while it counts,
  * and not at all in the live pass, which does not draw it.
  */
 @Composable

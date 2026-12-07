@@ -61,19 +61,24 @@ fun countdown(until: Instant, now: Instant): String {
     }
 }
 
-/** A number in a text, with its sign if it has one. */
-private val NUMBER = Regex("""[-+]?\d+(?:\.\d+)?""")
+/**
+ * A quantity in a text, with its sign if it has one: a number that stands on its own (no letter,
+ * digit, `#`, `.`, `_`, `/` or sign right before it) and is measured in percent or bytes. Any other
+ * number may be an identifier (an issue's `#1198`, a ticket's `t12`, a version), so it never counts.
+ */
+private val QUANTITY = Regex("""(?<![\p{L}\p{N}#._/+-])[-+]?\d+(?:\.\d+)?(?= ?(?:%|[kKMGTP]i?B\b|B\b))""")
 
 /**
- * [to] as it reads [progress] of the way (0 to 1) from [from], each of its numbers (sign and all)
- * counting from the old text's, with the new text's decimals. Texts that differ in more than their numbers do
- * not count: they read [to] at once. Any text counts alike, so the feed stays generic.
+ * [to] as it reads [progress] of the way (0 to 1) from [from], each of its quantities (sign and all)
+ * counting from the old text's, with the new text's decimals. Only quantities count: texts that differ in
+ * more than their quantities, an identifier or a bare number among them, read [to] at once. Any text counts
+ * alike, so the feed stays generic.
  */
 fun countText(from: String, to: String, progress: Float): String {
     if (progress >= 1f || from == to) return to
-    val old = NUMBER.findAll(from).toList()
-    val new = NUMBER.findAll(to).toList()
-    if (old.size != new.size || NUMBER.replace(from, "#") != NUMBER.replace(to, "#")) return to
+    val old = QUANTITY.findAll(from).toList()
+    val new = QUANTITY.findAll(to).toList()
+    if (old.size != new.size || QUANTITY.replace(from, "#") != QUANTITY.replace(to, "#")) return to
     val p = progress.coerceAtLeast(0f).toDouble()
     val out = StringBuilder()
     var last = 0

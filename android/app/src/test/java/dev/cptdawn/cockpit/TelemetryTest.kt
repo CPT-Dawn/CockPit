@@ -157,6 +157,41 @@ class TelemetryTest {
     }
 
     @Test
+    fun aLongQuietGapIsNotTheCadenceTheFirstActiveSnapshotAfterItGlidesOverAboutOneBeat() {
+        val active = readings("v1/full.json").copy(cpuLoadPercent = 20.0)
+        fun at(seconds: Long, load: Double, presence: Presence = Presence.ACTIVE) =
+            active.copy(generatedAt = active.generatedAt.plusSeconds(seconds), time = active.time.plusSeconds(seconds), cpuLoadPercent = load, presence = presence)
+
+        // Locked on start, then five quiet minutes before the PC is in use again.
+        val locked = Telemetry()
+        locked.heard(at(0, 20.0, Presence.LOCKED))
+        locked.run(2f)
+        locked.heard(at(300, 80.0))
+        assertEquals("a Standby stretch is no beat", 2f, locked.cadence)
+        locked.run(2f)
+        assertEquals("settled within about one beat", 0.8f, locked.cpu.glide.value, 1e-3f)
+
+        // In use at 1 s, then a sleep of an hour between two Snapshots in use.
+        val slept = Telemetry()
+        for (s in 0L..3L) {
+            slept.heard(at(s, 20.0))
+            slept.run(1f)
+        }
+        slept.heard(at(3_603, 80.0))
+        assertEquals("a sleep is no beat", 1f, slept.cadence)
+        slept.run(1f)
+        assertEquals(0.8f, slept.cpu.glide.value, 1e-3f)
+
+        // Standby's news, minutes apart or seconds, never sets the pace either.
+        val standby = Telemetry()
+        standby.heard(at(0, 20.0))
+        standby.heard(at(5, 20.0, Presence.IDLE))
+        standby.heard(at(10, 20.0, Presence.IDLE))
+        standby.heard(at(15, 20.0, Presence.IDLE))
+        assertEquals(2f, standby.cadence)
+    }
+
+    @Test
     fun theClockTickingBetweenSnapshotsAddsNoSample() {
         val telemetry = Telemetry()
         val first = readings("v1/full.json")

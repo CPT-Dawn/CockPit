@@ -54,12 +54,27 @@ class ReadoutsTest {
         assertEquals("3%", countText("3%", "32%", 0f))
         assertEquals("18%", countText("3%", "32%", 0.5f))
         assertEquals("32%", countText("3%", "32%", 1f))
-        assertEquals("7/10 busy", countText("4/10 busy", "9/10 busy", 0.5f))
         assertEquals("each number keeps the new text's decimals", "1.88 GB", countText("1.5 GB", "2.25 GB", 0.5f))
         assertEquals("texts of another shape do not count", "idle", countText("4/10 busy", "idle", 0.5f))
         assertEquals("5h 42% · weekly 50%", countText("5h 40% · weekly 0%", "5h 44% · weekly 100%", 0.5f))
         assertEquals("a sign belongs to its number", "18%", countText("+3%", "32%", 0.5f))
         assertEquals("+7 MB", countText("-4 MB", "+18 MB", 0.5f))
-        assertEquals("a number past a double's range reads the new text", "1" + "0".repeat(400), countText("9" + "0".repeat(400), "1" + "0".repeat(400), 0.5f))
+        assertEquals("a number past a double's range reads the new text", "1" + "0".repeat(400) + "%", countText("9" + "0".repeat(400) + "%", "1" + "0".repeat(400) + "%", 0.5f))
+    }
+
+    @Test
+    fun onlyQuantitiesCountAnyOtherNumberSwitchesStraightToItsNewValue() {
+        // An identifier never counts through the ones between: a wait on #1198 never shows #1199.
+        assertEquals("waiting: ci OWNER/REPO#1200", countText("waiting: ci OWNER/REPO#1198", "waiting: ci OWNER/REPO#1200", 0.5f))
+        assertEquals("t14-r2 working", countText("t12-r1 working", "t14-r2 working", 0.5f))
+        assertEquals("v1.4", countText("v1.2", "v1.4", 0.5f))
+        // A bare number or a count of slots is no measure the text names: in doubt, it switches.
+        assertEquals("9/10 busy", countText("4/10 busy", "9/10 busy", 0.5f))
+        assertEquals("4 working", countText("2 working", "4 working", 0.5f))
+        // An identifier that changes beside a quantity: the whole text switches, the quantity with it.
+        assertEquals("#1200 80%", countText("#1198 40%", "#1200 80%", 0.5f))
+        // A quantity beside an identifier that stays counts; the identifier holds still.
+        assertEquals("#1198 60%", countText("#1198 40%", "#1198 80%", 0.5f))
+        assertEquals("12 MiB", countText("4 MiB", "20 MiB", 0.5f))
     }
 }
