@@ -158,6 +158,7 @@ fn run() -> Result<(), String> {
         news: true,
         judge: Judge::new(config.alerts),
         called: Vec::new(),
+        backlight: None,
     };
     loop {
         let event = match &host.live {
@@ -242,6 +243,9 @@ struct Host {
     judge: Judge,
     /// The alerts (source and tone) the app last heard of: one that arises or clears is news.
     called: Vec<(String, Tone)>,
+    /// The backlight the app last heard of: a change is news, so the tablet follows the PC's
+    /// brightness in Standby too.
+    backlight: Option<f64>,
 }
 
 /// The link to the app. A thread of its own writes its lines, so an app that reads slowly or
@@ -641,7 +645,9 @@ impl Host {
                 // Measured in Standby too, where an alert that arises or clears is news.
                 let system = meter.read();
                 let alerts = self.judge.judge(&system, self.feed.last.as_deref());
-                if alerts::called(&alerts) != self.called {
+                if alerts::called(&alerts) != self.called
+                    || system.backlight_fraction != self.backlight
+                {
                     self.news = true;
                 }
                 // In Standby only news is sent; a link just dialled gets its first.
@@ -650,6 +656,7 @@ impl Host {
                     if due {
                         self.news = false;
                         self.called = alerts::called(&alerts);
+                        self.backlight = system.backlight_fraction;
                     }
                     let now = jiff::Timestamp::now();
                     let snapshot = Snapshot {
