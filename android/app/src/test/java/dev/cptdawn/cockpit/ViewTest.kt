@@ -108,6 +108,68 @@ class ViewTest {
     }
 
     @Test
+    fun theFullViewFollowsThePcsBacklightFromATwentyPercentFloor() {
+        assertEquals(0.2f, View.FULL.brightness(own = 102, pc = 0.0), 0.0001f)
+        assertEquals(0.2f, View.FULL.brightness(own = 102, pc = 0.01), 0.0001f)
+        assertEquals(0.6f, View.FULL.brightness(own = 102, pc = 0.5), 0.0001f)
+        assertEquals(1f, View.FULL.brightness(own = 102, pc = 1.0), 0.0001f)
+        // The tablet's own setting no longer counts while the PC leads.
+        assertEquals(0.6f, View.FULL.brightness(own = 0, pc = 0.5), 0.0001f)
+    }
+
+    @Test
+    fun theFollowedBrightnessRisesWithThePcsAndStaysWithinTwentyAndAHundredPercent() {
+        var last = 0f
+        for (percent in 0..100) {
+            val followed = View.FULL.brightness(own = 102, pc = percent / 100.0)
+            assertEquals("at $percent %", true, followed >= 0.2f - 0.0001f && followed <= 1f + 0.0001f)
+            assertEquals("at $percent %", true, followed >= last)
+            last = followed
+        }
+    }
+
+    @Test
+    fun standbyFollowingThePcShadesWhatItsBacklightCannotDimBelowTwentyPercent() {
+        // The PC at full: Standby's backlight takes a third, as it does of the tablet's own.
+        assertEquals(1f / 3, View.STANDBY.brightness(own = 102, pc = 1.0), 0.0001f)
+        assertEquals(0f, View.STANDBY.scrim(own = 102, pc = 1.0), 0.0001f)
+        // The PC at 30 %, the tablet at 44 %: the backlight stops at 20 %, the shade takes the rest.
+        assertEquals(0.2f, View.STANDBY.brightness(own = 102, pc = 0.3), 0.0001f)
+        assertEquals(1 - (0.44f / 3) / 0.2f, View.STANDBY.scrim(own = 102, pc = 0.3), 0.0001f)
+        // The PC at its darkest: the backlight stays at 20 %, and the shade halves the light.
+        assertEquals(0.2f, View.STANDBY.brightness(own = 102, pc = 0.0), 0.0001f)
+        assertEquals(0.5f, View.STANDBY.scrim(own = 102, pc = 0.0), 0.0001f)
+    }
+
+    @Test
+    fun aDimmerPcNeverGetsABrighterStandby() {
+        var last = 0f
+        for (percent in 0..100) {
+            val pc = percent / 100.0
+            val full = View.FULL.brightness(own = 102, pc = pc)
+            val backlight = View.STANDBY.brightness(own = 102, pc = pc)
+            val light = backlight * (1 - View.STANDBY.scrim(own = 102, pc = pc))
+            assertEquals("at $percent %", true, backlight >= 0.2f - 0.0001f)
+            assertEquals("at $percent %", true, light <= full / 2 + 0.0001f)
+            assertEquals("at $percent %", true, light >= last - 0.0001f)
+            last = light
+        }
+    }
+
+    @Test
+    fun theTabletFollowsTheBacklightOfEachSnapshotAndKeepsItsOwnWithoutOne() {
+        fun line(system: String) = LinkEvent.Line("""{"version": 1, "generated_at": "2026-12-06T18:00:00Z", "system": $system}""")
+        val following = Screen.LinkLost.after(line("""{"backlight_fraction": 0.5}"""))
+        assertEquals(0.6f, following.brightness(own = 102), 0.0001f)
+        val dimmed = following.after(line("""{"backlight_fraction": 0.25}"""))
+        assertEquals(0.4f, dimmed.brightness(own = 102), 0.0001f)
+        // A Host that sends none: the tablet's own setting again.
+        assertEquals(-1f, dimmed.after(line("{}")).brightness(own = 102))
+        assertEquals(-1f, dimmed.after(line("""{"backlight_fraction": "0.5"}""")).brightness(own = 102))
+        assertEquals(0f, dimmed.after(LinkEvent.Lost).brightness(own = 102))
+    }
+
+    @Test
     fun blackIsAtMinimumBrightness() {
         assertEquals(0f, View.BLACK.brightness(own = 102))
     }

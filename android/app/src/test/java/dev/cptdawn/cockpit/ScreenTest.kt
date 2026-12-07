@@ -36,6 +36,7 @@ class ScreenTest {
         )
         assertEquals(Network(receiveBytesPerSecond = 2_000_000.0, transmitBytesPerSecond = 300_000.0), screen.network)
         assertEquals(31_582L, screen.uptimeSeconds)
+        assertEquals(0.42, screen.pcBacklight)
     }
 
     @Test

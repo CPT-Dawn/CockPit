@@ -1,6 +1,7 @@
 package dev.cptdawn.cockpit
 
 import java.time.Instant
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import java.time.ZoneOffset
 import java.time.format.DateTimeParseException
@@ -52,6 +53,8 @@ sealed interface Screen {
         val tabletAlerts: List<Alert> = emptyList(),
         /** The lines the Host judges its alerts by; its defaults when it sent none. */
         val thresholds: Thresholds = Thresholds(),
+        /** The PC's backlight, 0 to 1, which the tablet's brightness follows; null keeps the tablet's own. */
+        val pcBacklight: Double? = null,
     ) : Screen {
         /** Everything called out, the Host's and the tablet's own: critical first, else in order. */
         val called: List<Alert>
@@ -106,29 +109,61 @@ private const val STANDBY_DEEPEST_SHADE = 0.5f
  */
 private fun standby(own: Int): Int = if (own <= 1) own else maxOf((own * STANDBY_SHARE).roundToInt(), minOf(STANDBY_FLOOR, own - 1))
 
+/** The tablet's darkest backlight while it follows the PC's: where the PC's 0 % puts it. */
+private const val FOLLOWED_FLOOR = 0.2f
+
+/**
+ * The tablet's brightness for the PC's backlight [pc], 0 to 1: 20 % + 80 % of it, rounded down to
+ * a whole percent, so the PC's 0 % and 1 % both give 20 %, its 50 % gives 60 % and its 100 % 100 %.
+ */
+private fun followed(pc: Double): Float {
+    val percent = floor(100 * (FOLLOWED_FLOOR + (1 - FOLLOWED_FLOOR) * pc.coerceIn(0.0, 1.0)) + 1e-6)
+    return (percent / 100).toFloat()
+}
+
+/** Standby's backlight while the tablet follows the PC at [level]: a third of it, but never below 20 %. */
+private fun standbyFollowed(level: Float): Float = maxOf(level * STANDBY_SHARE, FOLLOWED_FLOOR)
+
 /**
  * The window's brightness for this view, from 0 to 1, or -1 to leave the backlight to the
  * tablet's own setting (Android's BRIGHTNESS_OVERRIDE_NONE). [own] is that setting, 0 to 255:
- * Standby takes a third of it, so it always dims, however the owner set the tablet.
+ * Standby takes a third of it, so it always dims, however the owner set the tablet. With the
+ * PC's backlight [pc] (0 to 1) the tablet follows the PC instead (see [followed]), never below
+ * 20 %: Standby's backlight takes a third of that level down to 20 %, and its shade the rest (see [scrim]).
  */
-fun View.brightness(own: Int): Float =
-    when (this) {
-        View.FULL, View.UPDATE_APP -> -1f
-        View.STANDBY -> standby(own.coerceIn(0, 255)) / 255f
+fun View.brightness(own: Int, pc: Double? = null): Float {
+    val level = pc?.let(::followed)
+    return when (this) {
+        View.FULL -> level ?: -1f
+        View.UPDATE_APP -> -1f
+        View.STANDBY -> level?.let(::standbyFollowed) ?: (standby(own.coerceIn(0, 255)) / 255f)
         View.BLACK -> 0f
     }
+}
 
 /**
  * How opaque a black shade over this view is, from 0 to 1: Standby's makes up the dimming its
- * backlight cannot give on the tablet's lowest settings, down to a third of the full view's
- * light but taking off at most half. [own] is the tablet's setting, 0 to 255.
+ * backlight cannot give on the tablet's lowest settings, or below the 20 % it keeps while it
+ * follows the PC's backlight [pc], down to a third of the full view's light but taking off at
+ * most half. [own] is the tablet's setting, 0 to 255.
  */
-fun View.scrim(own: Int): Float {
+fun View.scrim(own: Int, pc: Double? = null): Float {
     if (this != View.STANDBY) return 0f
-    val setting = own.coerceIn(0, 255)
-    val backlit = if (setting == 0) 1f else standby(setting).toFloat() / setting
+    val backlit = if (pc != null) {
+        val level = followed(pc)
+        standbyFollowed(level) / level
+    } else {
+        val setting = own.coerceIn(0, 255)
+        if (setting == 0) 1f else standby(setting).toFloat() / setting
+    }
     return (1 - STANDBY_SHARE / backlit).coerceIn(0f, STANDBY_DEEPEST_SHADE)
 }
+
+/** The window's brightness for this screen's view, following the PC's backlight when its Snapshot carries one. */
+fun Screen.brightness(own: Int): Float = view.brightness(own, (this as? Screen.Readings)?.pcBacklight)
+
+/** The shade over this screen's view, following the PC's backlight when its Snapshot carries one. */
+fun Screen.scrim(own: Int): Float = view.scrim(own, (this as? Screen.Readings)?.pcBacklight)
 
 /** The view for this screen: Standby while the PC is idle or locked, black without a link. */
 val Screen.view: View
@@ -245,6 +280,7 @@ private fun read(line: String): Screen? {
             else -> Presence.ACTIVE
         },
         thresholds = (snapshot["thresholds"] as? JsonObject)?.let(::thresholds) ?: Thresholds(),
+        pcBacklight = system.number("backlight_fraction")?.doubleOrNull?.takeIf { it.isFinite() },
     )
 }
 
