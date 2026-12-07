@@ -767,7 +767,6 @@ fn the_schema_takes_a_tracks_position_and_length_only_as_whole_ms_and_a_rate_wit
     }
 }
 
-
 // Commands, version 1: what the app sends up the Link the Host dialed (ADR 0002). The Host
 // refuses every line this schema refuses.
 
@@ -828,7 +827,11 @@ fn every_refused_command_example_fails_the_command_schema() {
     }
     let validator = command_schema();
     for (path, doc) in &found {
-        assert!(!validator.is_valid(doc), "{} must be refused", path.display());
+        assert!(
+            !validator.is_valid(doc),
+            "{} must be refused",
+            path.display()
+        );
     }
 }
 
@@ -864,7 +867,10 @@ fn the_command_schema_takes_each_value_only_in_its_range() {
         command("camera", serde_json::json!({})),
         // A member another command takes, or none takes, is refused.
         command("play_pause", serde_json::json!({ "level": 0.5 })),
-        command("fan_mode", serde_json::json!({ "mode": "max", "run": "rm -rf ~" })),
+        command(
+            "fan_mode",
+            serde_json::json!({ "mode": "max", "run": "rm -rf ~" }),
+        ),
         serde_json::json!({ "version": 1, "command": "next" }),
         serde_json::json!({ "version": 1, "id": "", "command": "next" }),
         serde_json::json!({ "version": 1, "id": "c1" }),
@@ -886,12 +892,21 @@ fn the_snapshot_schema_takes_fans_and_an_answer_only_in_their_forms() {
         })
     };
     for good in [
-        doc("fans", serde_json::json!({ "mode": "max", "cpu_rpm": 5200, "gpu_rpm": 0 })),
+        doc(
+            "fans",
+            serde_json::json!({ "mode": "max", "cpu_rpm": 5200, "gpu_rpm": 0 }),
+        ),
         doc("fans", serde_json::json!({ "mode": "auto" })),
         doc("fans", serde_json::json!({ "cpu_rpm": 2100 })),
         doc("answer", serde_json::json!({ "id": "c1", "ok": true })),
-        doc("answer", serde_json::json!({ "id": "c1", "ok": false, "error": "refused" })),
-        doc("answer", serde_json::json!({ "ok": false, "error": "not a Command" })),
+        doc(
+            "answer",
+            serde_json::json!({ "id": "c1", "ok": false, "error": "refused" }),
+        ),
+        doc(
+            "answer",
+            serde_json::json!({ "ok": false, "error": "not a Command" }),
+        ),
     ] {
         assert!(schema().is_valid(&good), "{good}");
     }
@@ -901,7 +916,10 @@ fn the_snapshot_schema_takes_fans_and_an_answer_only_in_their_forms() {
         doc("fans", serde_json::json!({ "gpu_rpm": 5200.5 })),
         doc("answer", serde_json::json!({ "id": "c1" })),
         doc("answer", serde_json::json!({ "id": "c1", "ok": false })),
-        doc("answer", serde_json::json!({ "id": "c1", "ok": true, "error": "refused" })),
+        doc(
+            "answer",
+            serde_json::json!({ "id": "c1", "ok": true, "error": "refused" }),
+        ),
     ] {
         assert!(!schema().is_valid(&wrong), "{wrong}");
     }

@@ -1,0 +1,182 @@
+//! Commands up the Link (ADR 0002): the test plays the app, sending Command lines on the link
+//! the Host dialed and reading the files the Host writes and the Snapshot it sends at once.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use support::*;
+
+/// A cadence long enough that a Snapshot within a second of a Command was sent for it.
+const SLOW: &str = "cadence_ms = 60000\n";
+
+fn rig_with_fans() -> Rig {
+    let rig = Rig::new();
+    rig.write_config(&(rig.base_config() + SLOW));
+    rig.write_fan_speed("0,0");
+    rig.write_acer_fans(2650, 2900);
+    rig
+}
+
+/// The Snapshot the Host sends within a second of now, well before its beat.
+fn sent_at_once(app: &mut App) -> Value {
+    let line = app
+        .next_line(Duration::from_secs(1))
+        .expect("no Snapshot within a second of the Command");
+    check_snapshot(&line)
+}
+
+#[test]
+fn a_fan_mode_command_writes_fan_speed_and_the_snapshot_sent_at_once_shows_it() {
+    let rig = rig_with_fans();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    let first = app.next_snapshot();
+    assert_eq!(
+        first["fans"],
+        serde_json::json!({ "mode": "auto", "cpu_rpm": 2650, "gpu_rpm": 2900 })
+    );
+    assert!(first.get("answer").is_none(), "{first}");
+    app.catch_up();
+
+    let sent = Instant::now();
+    app.send(r#"{"version":1,"id":"c1","command":"fan_mode","mode":"max"}"#);
+    let answered = sent_at_once(&mut app);
+
+    assert_eq!(rig.fan_speed(), "100,100");
+    assert_eq!(answered["fans"]["mode"], "max");
+    assert_eq!(answered["fans"]["cpu_rpm"], 2650);
+    assert_eq!(
+        answered["answer"],
+        serde_json::json!({ "id": "c1", "ok": true })
+    );
+    assert!(sent.elapsed() < Duration::from_secs(1));
+
+    app.send(r#"{"version":1,"id":"c2","command":"fan_mode","mode":"auto"}"#);
+    let back = sent_at_once(&mut app);
+    assert_eq!(rig.fan_speed(), "0,0");
+    assert_eq!(back["fans"]["mode"], "auto");
+    assert_eq!(
+        back["answer"],
+        serde_json::json!({ "id": "c2", "ok": true })
+    );
+}
+
+#[test]
+fn a_refused_command_gets_an_answer_that_is_not_ok_and_writes_nothing() {
+    let rig = rig_with_fans();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+    app.catch_up();
+
+    let dir = contract_dir().join("examples/command-refused");
+    let mut refused: Vec<(String, Option<String>)> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .map(|path| {
+            let doc: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let id = doc["id"].as_str().map(str::to_string);
+            (serde_json::to_string(&doc).unwrap(), id)
+        })
+        .collect();
+    refused.sort();
+    assert!(refused.len() >= 4, "{refused:?}");
+    // No JSON, a JSON value that is no object, and a line longer than a Command may be.
+    refused.push(("max please".into(), None));
+    refused.push((r#"["fan_mode","max"]"#.into(), None));
+    let long = format!(
+        r#"{{"version":1,"id":"c9","command":"fan_mode","mode":"max","pad":"{}"}}"#,
+        "x".repeat(2000)
+    );
+    refused.push((long, None));
+
+    for (line, id) in refused {
+        app.send(&line);
+        let answered = sent_at_once(&mut app);
+        let answer = &answered["answer"];
+        assert_eq!(answer["ok"], false, "{line} got {answer}");
+        assert!(answer["error"].is_string(), "{line} got {answer}");
+        assert_eq!(
+            answer["id"].as_str().map(str::to_string),
+            id,
+            "{line} got {answer}"
+        );
+        assert_eq!(rig.fan_speed(), "0,0", "{line} changed the fans");
+        assert_eq!(answered["fans"]["mode"], "auto");
+    }
+
+    // The link still takes a good Command after them.
+    app.send(r#"{"version":1,"id":"c10","command":"fan_mode","mode":"max"}"#);
+    assert_eq!(sent_at_once(&mut app)["answer"]["ok"], true);
+    assert_eq!(rig.fan_speed(), "100,100");
+}
+
+#[test]
+fn a_pc_without_fan_control_sends_no_fans_and_refuses_a_fan_mode() {
+    let rig = Rig::new();
+    rig.write_config(&(rig.base_config() + SLOW));
+    rig.write_acer_fans(2650, 2900);
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    let first = app.next_snapshot();
+    assert!(first.get("fans").is_none(), "{first}");
+    app.catch_up();
+
+    app.send(r#"{"version":1,"id":"c1","command":"fan_mode","mode":"max"}"#);
+    let answered = sent_at_once(&mut app);
+
+    assert_eq!(
+        answered["answer"],
+        serde_json::json!({ "id": "c1", "ok": false, "error": "no fan control" })
+    );
+    assert!(answered.get("fans").is_none(), "{answered}");
+    assert!(!rig.fan_speed_file().exists());
+}
+
+#[test]
+fn the_fan_mode_follows_a_change_made_elsewhere() {
+    let rig = Rig::new();
+    rig.write_fan_speed("0,0");
+    rig.write_acer_fans(2650, 2900);
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    assert_eq!(app.next_snapshot()["fans"]["mode"], "auto");
+
+    // Arch-Sense, say, pins the fans.
+    rig.write_fan_speed("100,100");
+    let max = app.snapshot_where(Duration::from_secs(5), |s| s["fans"]["mode"] == "max");
+    assert!(max.get("answer").is_none(), "{max}");
+
+    // A custom speed is neither mode.
+    rig.write_fan_speed("60,70");
+    let custom = app.snapshot_where(Duration::from_secs(5), |s| s["fans"].get("mode").is_none());
+    assert_eq!(custom["fans"]["cpu_rpm"], 2650);
+}
+
+#[test]
+fn in_standby_a_fan_mode_set_elsewhere_is_news() {
+    let rig = Rig::new();
+    rig.write_fan_speed("0,0");
+    let logind = Logind::start_locked(&rig, true);
+    let host = rig.start_on_logind(&logind);
+    let mut app = host.app();
+    rig.tablet_present();
+    let first = app.snapshot_where(Duration::from_secs(10), |s| s["presence"] == "locked");
+    assert_eq!(first["fans"]["mode"], "auto");
+    app.catch_up();
+
+    rig.write_fan_speed("100,100");
+    let line = app
+        .next_line(Duration::from_secs(8))
+        .expect("no Snapshot for the fans' change in Standby");
+    assert_eq!(check_snapshot(&line)["fans"]["mode"], "max");
+}
