@@ -23,6 +23,7 @@ import dev.cptdawn.cockpit.panel.Pass
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.time.ZoneId
 
 /**
  * Shows the CockPit. The link runs while the activity is visible and keeps no state of its own.
@@ -94,7 +95,8 @@ class MainActivity : ComponentActivity() {
         override fun run() {
             val now = clock.now(SystemClock.elapsedRealtime())
             now?.let { screen = screen.at(it) }
-            ticker.postDelayed(this, now?.let(::untilNextTick) ?: 1_000L)
+            val readings = screen as? Screen.Readings
+            ticker.postDelayed(this, if (now != null && readings != null) readings.untilNextTick(now, ZoneId.systemDefault()) else 1_000L)
         }
     }
 

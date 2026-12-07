@@ -1,7 +1,10 @@
 package dev.cptdawn.cockpit
 
+import dev.cptdawn.cockpit.panel.ORBIT_SECONDS
 import dev.cptdawn.cockpit.panel.PAGE_SECONDS
 import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 /**
  * The Host's time on the tablet. The tablet's own clock cannot be trusted (it may never have been
@@ -24,11 +27,29 @@ class HostClock {
 }
 
 /**
- * The milliseconds from [now] on the Host's clock until the screen next changes between Snapshots:
- * the next minute (the clock and the countdowns) or the next page turn, whichever comes first.
- * Nothing on the screen changes on a plain second.
+ * The milliseconds from [now] on the Host's clock until something shown next changes between
+ * Snapshots: the clock's minute where [offset] puts it, the next page turn or orbit step, or a countdown to one of
+ * [resets] rolling over its own minute or reaching its reset. Nothing on the screen changes on a plain second.
  */
-fun untilNextTick(now: Instant): Long {
+fun untilNextTick(now: Instant, offset: ZoneOffset, resets: List<Instant>): Long {
     val ms = now.toEpochMilli()
-    return minOf(60_000L - Math.floorMod(ms, 60_000L), PAGE_SECONDS * 1_000L - Math.floorMod(ms, PAGE_SECONDS * 1_000L))
+    var next = minOf(
+        MINUTE_MS - Math.floorMod(ms + offset.totalSeconds * 1_000L, MINUTE_MS),
+        PAGE_SECONDS * 1_000L - Math.floorMod(ms, PAGE_SECONDS * 1_000L),
+        ORBIT_SECONDS * 1_000L - Math.floorMod(ms, ORBIT_SECONDS * 1_000L),
+    )
+    for (reset in resets) {
+        val left = reset.toEpochMilli() - ms
+        // A countdown rounds up, so it changes as the time left reaches each whole minute, and zero.
+        if (left > 0) next = minOf(next, Math.floorMod(left, MINUTE_MS).takeIf { it > 0 } ?: MINUTE_MS)
+    }
+    return next
 }
+
+/** As above for these readings: the PC's offset, or [fallback]'s at [now] when the Host sent none, and the feed's reset times. */
+fun Screen.Readings.untilNextTick(now: Instant, fallback: ZoneId): Long {
+    val resets = feed?.sections.orEmpty().flatMap { section -> section.rows.mapNotNull { (it as? Row.Meter)?.until } }
+    return untilNextTick(now, utcOffset ?: fallback.rules.getOffset(now), resets)
+}
+
+private const val MINUTE_MS = 60_000L
