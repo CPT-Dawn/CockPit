@@ -13,6 +13,70 @@ class TelemetryTest {
     private fun readings(path: String) =
         Screen.LinkLost.after(LinkEvent.Line(File(contract, "examples/$path").readText())) as Screen.Readings
 
+    /** Steps the telemetry by [seconds] of frames at 60 Hz, as the panel's frame clock does. */
+    private fun Telemetry.run(seconds: Float) {
+        var left = seconds
+        while (left > 1e-6f) {
+            val frame = minOf(1f / 60, left)
+            step(frame)
+            left -= frame
+        }
+    }
+    @Test
+    fun aChangedReadingEasesOverTheGapBetweenSnapshotsMeasuredFromThem() {
+        val telemetry = Telemetry()
+        val first = readings("v1/full.json").copy(cpuLoadPercent = 20.0)
+        // Snapshots two seconds apart on the Host's clock: the gap the instruments glide over.
+        fun at(seconds: Long, load: Double) = first.copy(generatedAt = first.generatedAt.plusSeconds(seconds), time = first.time.plusSeconds(seconds), cpuLoadPercent = load)
+        telemetry.heard(first)
+        telemetry.run(2f)
+        telemetry.heard(at(2, 20.0))
+        telemetry.run(2f)
+        assertEquals("settled before the change", 0.2f, telemetry.cpu.glide.value, 1e-4f)
+
+        telemetry.heard(at(4, 80.0))
+        telemetry.run(1f)
+        val half = telemetry.cpu.glide.value
+        assertTrue("part-way at half the gap: $half", half in 0.3f..0.7f)
+        telemetry.run(1f)
+        assertEquals("settled by the gap's end", 0.8f, telemetry.cpu.glide.value, 1e-4f)
+        assertEquals(0f, telemetry.cpu.glide.velocity, 1e-4f)
+
+        // At one Snapshot a second the same change takes a second.
+        val fast = Telemetry()
+        fast.heard(first)
+        fast.run(1f)
+        fast.heard(at(1, 20.0))
+        fast.run(1f)
+        fast.heard(at(2, 80.0))
+        fast.run(0.5f)
+        assertTrue("part-way at half the gap: ${fast.cpu.glide.value}", fast.cpu.glide.value in 0.3f..0.7f)
+        fast.run(0.5f)
+        assertEquals(0.8f, fast.cpu.glide.value, 1e-4f)
+    }
+
+    @Test
+    fun everyInstrumentSettlesWithinTheGapEvenWhenOneSnapshotIsLate() {
+        val telemetry = Telemetry()
+        val first = readings("v1/full.json")
+        fun at(seconds: Long, scale: Double) = first.copy(
+            generatedAt = first.generatedAt.plusSeconds(seconds), time = first.time.plusSeconds(seconds),
+            cpuLoadPercent = 50 * scale, coreLoadPercent = first.coreLoadPercent?.map { it * scale }, cpuTemperatureCelsius = 60 * scale,
+            network = Network(1e6 * scale, 2e6 * scale), disks = first.disks?.map { it.copy(readBytesPerSecond = 3e6 * scale) },
+        )
+        var t = 0L
+        for (gap in listOf(2L, 2L, 7L, 2L)) {
+            t += gap
+            telemetry.heard(at(t, 1.0 + t % 3))
+            telemetry.run(gap.toFloat())
+        }
+        // The late one (7 s) does not stretch the next glide: it still settles within 2 s.
+        telemetry.heard(at(t + 2, 0.5))
+        telemetry.run(2f)
+        val glides = listOf(telemetry.cpu.glide, telemetry.cpuTemperature.glide, telemetry.receive.glide, telemetry.transmit.glide, telemetry.read.glide) + telemetry.cores
+        assertEquals(emptyList<Float>(), glides.filter { it.value != it.target }.map { it.value })
+    }
+
     @Test
     fun aHistoryKeepsAboutTheLastTenMinutesAndDropsOlderSamples() {
         val history = History()
@@ -41,9 +105,6 @@ class TelemetryTest {
         assertEquals(300_000f, telemetry.transmit.glide.target)
         assertEquals(1_024_000f, telemetry.read.glide.target)
         assertEquals(2_048_000f, telemetry.write.glide.target)
-        val mounts = first.disks.orEmpty().map { it.mountPoint }
-        assertEquals(mounts, telemetry.disks.keys.toList())
-        assertEquals(2_048_000f, telemetry.disks.getValue(mounts[0]).write.glide.target)
         assertEquals("nothing moved before a frame stepped it", 0f, telemetry.cpu.glide.value)
 
         telemetry.step(1f)
@@ -117,7 +178,7 @@ class TelemetryTest {
         telemetry.heard(huge)
         telemetry.step(0.25f)
         val glides = listOf(telemetry.cpu.glide, telemetry.receive.glide, telemetry.transmit.glide, telemetry.read.glide, telemetry.write.glide, telemetry.networkScale, telemetry.diskScale) +
-            telemetry.cores + telemetry.disks.values.flatMap { listOf(it.read.glide, it.write.glide, it.scale) }
+            telemetry.cores
         for (glide in glides) assertTrue("${glide.target} ${glide.value}", glide.target.isFinite() && glide.value.isFinite())
     }
 
@@ -154,9 +215,7 @@ class TelemetryTest {
         assertEquals("every core keeps its history, with a gap", listOf(2, 2, 2, 2), telemetry.coreHistories.map { it.size })
         assertTrue(telemetry.coreHistories.all { it.valueAt(1).isNaN() })
         assertEquals(listOf(0f, 0f, 0f, 0f), telemetry.cores.map { it.target })
-        val mounts = first.disks.orEmpty().map { it.mountPoint }
-        assertEquals("every disk keeps its history, with a gap", mounts, telemetry.disks.keys.toList())
-        assertTrue(telemetry.disks.values.all { it.read.history.size == 2 && it.read.history.valueAt(1).isNaN() })
+        assertTrue("the disk totals keep their history, with a gap", listOf(telemetry.read, telemetry.write).all { it.history.size == 2 && it.history.valueAt(1).isNaN() })
         assertTrue("a feed bar is kept while the feed is away", bar === telemetry.feedMeter(0, 0))
         telemetry.heard(first.copy(generatedAt = first.generatedAt.plusSeconds(2)))
         assertEquals(listOf(3, 3, 3, 3), telemetry.coreHistories.map { it.size })

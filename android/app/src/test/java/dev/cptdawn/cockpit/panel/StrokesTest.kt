@@ -26,9 +26,26 @@ class StrokesTest {
         val start = Instant.parse("2026-12-06T18:00:00Z")
         val history = History()
         for (second in 0L..600L) history.add(start.plusSeconds(second), (second % 7).toDouble())
-        // Full width at one sample a second: 601 one-second buckets, 600 segments between them.
+        // Full width at one sample a second: 600 one-second buckets before the newest, which the
+        // head draws, and 599 segments between them.
         val trace = Trace(w = 1_280f, h = 100f, windowSeconds = 600f, stroke = 1f)
         trace.update(history, generation = 1, floor = 0f, top = 10f, color = Color.White, fill = null)
-        assertEquals(600, trace.segments)
+        assertEquals(599, trace.segments)
+    }
+
+    @Test
+    fun theNewestSampleIsLeftToTheLiveHeadSoTheLineNeverRunsAheadOfIt() {
+        val start = Instant.parse("2026-12-06T18:00:00Z")
+        val history = History()
+        history.add(start, 2.0)
+        history.add(start.plusSeconds(1), 4.0)
+        history.add(start.plusSeconds(2), 10.0)
+        val trace = Trace(w = 1_280f, h = 100f, windowSeconds = 600f, stroke = 1f)
+        trace.update(history, generation = 1, floor = 0f, top = 10f, color = Color.White, fill = null)
+        // The kept picture ends at the sample before the newest, 4 on a 0 to 10 scale; the head
+        // glides on from there to the newest, so the line grows with it instead of jumping ahead.
+        assertEquals(start.plusSeconds(1).toEpochMilli(), trace.anchor)
+        assertEquals(60f, trace.lastY, 1e-3f)
+        assertEquals(1, trace.segments)
     }
 }

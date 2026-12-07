@@ -526,9 +526,6 @@ private fun ScaleLabel(top: () -> Float) {
 @Composable
 private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry, turn: Long) {
     val disks = list.orEmpty()
-    // Paged, a page gives a row to its marker.
-    val pages = if (disks.size <= MAX_DISK_ROWS) listOf(disks) else pagesOf(disks, MAX_DISK_ROWS - 1)
-    val page = pageAt(turn, pages.size)
     Panel(Grid.disks, title = "Disks") {
         Spacer(Modifier.height(6.dp))
         val total = remember(list) { diskTotals(disks) }
@@ -548,35 +545,9 @@ private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry, turn: Long) {
             Spacer(Modifier.weight(1f))
             ScaleLabel { telemetry.diskScale.target }
         }
-        Spacer(Modifier.height(6.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (disk in pages[page]) {
-                val t = telemetry.disks[disk.mountPoint]
-                Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Txt(disk.mountPoint, Type.feed.copy(color = Palette.dim), Modifier.width(84.dp), shrink = true)
-                    if (t != null) {
-                        val mini = remember(t) { listOf(Series(t.read.history, t.read.glide, Palette.cyan), Series(t.write.history, t.write.glide, Palette.violet)) }
-                        Graph(mini, { t.scale.value }, Modifier.width(44.dp).height(14.dp), fill = false, grid = false, dot = false)
-                    } else {
-                        Spacer(Modifier.width(44.dp))
-                    }
-                    Spacer(Modifier.weight(1f))
-                    RateCell(rate(disk.readBytesPerSecond), Palette.cyan)
-                    RateCell(rate(disk.writeBytesPerSecond), Palette.violet)
-                }
-            }
-        }
-        if (pages.size > 1) {
-            Spacer(Modifier.weight(1f))
-            Row(Modifier.fillMaxWidth()) {
-                Spacer(Modifier.weight(1f))
-                PageMarker(page, pages.size, Type.small, Palette.dim)
-            }
-        }
     }
 }
 
-private const val MAX_DISK_ROWS = 5
 
 /** The disk totals the header shows: each device once, as the Telemetry counts them. */
 @Composable

@@ -465,7 +465,7 @@ class Haze(val histories: () -> List<History>, val color: Color)
 
 /**
  * A history graph: each series scrolls left at constant speed as the Host's time runs, its newest
- * point gliding in at the right edge where a live dot pulses. [scale] is the value at the top and
+ * sample drawn by the head, which glides in at the right edge where a live dot pulses. [scale] is the value at the top and
  * [floor] the value at the bottom; a [haze] draws faint lines behind the series. The lines are
  * drawn once a Snapshot into a kept picture that each frame only slides, so their cost does not
  * grow with the history.
@@ -563,7 +563,8 @@ fun Graph(
                             if (s.history.size == 0 || i >= traces.size) continue
                             val trace = traces[i]
                             val headY = h - h * ((s.head.value - bottom) / (top - bottom)).coerceIn(0f, 1.04f)
-                            if (!trace.lastY.isNaN()) {
+                            // The line runs on from the picture's last point to the head, unless either is a gap.
+                            if (!trace.lastY.isNaN() && !s.history.valueAt(s.history.size - 1).isNaN()) {
                                 val lastY = h - (h - trace.lastY) * stretch
                                 drawLine(s.color, Offset(shift + ((trace.anchor - anchor) * pxPerMs).toFloat() + trace.lastX, lastY), Offset(w, headY), 1.6.dp.toPx(), StrokeCap.Round)
                             }
@@ -587,8 +588,10 @@ fun Graph(
 }
 
 /**
- * One series' strokes in its newest sample's frame: x is 0 there and negative into the past. A
- * point stands for each [pitch] pixels of time; the buffers grow to hold every one.
+ * One series' strokes up to the sample before its newest, in that sample's frame: x is 0 there and
+ * negative into the past. The newest is the live head's to draw: the line grows from here to the
+ * head as its glide eases there, rather than jumping to the new value when it lands. A point
+ * stands for each [pitch] pixels of time; the buffers grow to hold every one.
  */
 internal class Trace(private val w: Float, private val h: Float, private val windowSeconds: Float, private val stroke: Float, private val pitch: Float = 1.5f) {
     private var line = FloatArray(4 * 256)
@@ -627,7 +630,9 @@ internal class Trace(private val w: Float, private val h: Float, private val win
         builtFloor = floor
         linePaint.color = color.argb()
         areaPaint.shader = fill
-        anchor = history.millisAt(history.size - 1)
+        // Every sample but the newest, which the head brings in.
+        val kept = history.size - 1
+        anchor = history.millisAt(maxOf(kept - 1, 0))
         // One point per bucket of time, the bucket's highest sample, so a spike survives and the line holds still as it scrolls.
         val bucketMs = max(1_000L, (windowSeconds * 1000 / (w / pitch)).toLong())
         column = bucketMs * pxPerMs
@@ -664,7 +669,7 @@ internal class Trace(private val w: Float, private val h: Float, private val win
             px = x
             py = y
         }
-        for (i in 0 until history.size) {
+        for (i in 0 until kept) {
             val t = history.millisAt(i)
             if (t < oldest) continue
             val b = t / bucketMs
@@ -679,7 +684,7 @@ internal class Trace(private val w: Float, private val h: Float, private val win
         }
         flush()
         lastX = x
-        lastY = if (history.valueAt(history.size - 1).isNaN()) Float.NaN else py
+        lastY = if (kept == 0 || history.valueAt(kept - 1).isNaN()) Float.NaN else py
     }
 
     fun drawOn(canvas: android.graphics.Canvas) {
