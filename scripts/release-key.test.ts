@@ -1,12 +1,15 @@
 // Runs the README's "Making the release key" steps as written, with a fake 1Password CLI
 // and a fake clipboard on PATH and a made-up password on stdin, from inside a throwaway
 // checkout. Nothing here touches 1Password.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const PASSWORD = "made-up-release-password-0001";
+// Each test starts keytool's JVM once or twice to make and check an RSA key, which takes about
+// 5 s on a CI runner: past bun's default timeout.
+setDefaultTimeout(30_000);
 const readme = readFileSync(resolve(import.meta.dir, "../README.md"), "utf8");
 let dir: string;
 let checkout: string;

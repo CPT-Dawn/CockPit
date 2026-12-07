@@ -3,8 +3,10 @@ package dev.cptdawn.cockpit
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.cptdawn.cockpit.panel.FullView
+import dev.cptdawn.cockpit.panel.StandbyView
 import java.io.File
 import java.time.ZoneOffset
 import kotlin.math.sin
@@ -17,9 +19,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The full view as a picture, for the owner to look at: run with COCKPIT_SHOTS set to a folder
- * outside the repo, and it saves the view there after ten minutes of made-up Snapshots. Skipped
- * otherwise, so the gate never writes a file.
+ * The views as pictures, for the owner to look at: run with COCKPIT_SHOTS set to a folder outside
+ * the repo, and each saves its view there. Skipped otherwise, so the gate never writes a file.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -30,11 +31,27 @@ class FullViewShotTest {
 
     private val contract = File(System.getProperty("cockpit.contract") ?: "../../contract")
 
+    private val folder: String? = System.getenv("COCKPIT_SHOTS")
+
+    private fun readings(path: String) = Screen.LinkLost.after(LinkEvent.Line(File(contract, "examples/$path").readText())) as Screen.Readings
+
+    /** Lays [content] out, lets it run a moment and saves the window as [name].png in the shots folder. */
+    private fun save(name: String, content: @Composable () -> Unit) {
+        compose.mainClock.autoAdvance = false
+        compose.setContent(content)
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+        // Drawn straight from the window: the frame loop never idles, so the test rule's own capture would wait forever.
+        val view = compose.activity.window.decorView
+        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(picture))
+        File(folder, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
     @Test
     fun theFullViewAsAPicture() {
-        val folder = System.getenv("COCKPIT_SHOTS")
         assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
-        val base = Screen.LinkLost.after(LinkEvent.Line(File(contract, "examples/v1/full.json").readText())) as Screen.Readings
+        val base = readings("v1/full.json")
         val telemetry = Telemetry()
         // Ten minutes of Snapshots two seconds apart, each reading wandering on its own slow wave.
         val count = 300
@@ -56,15 +73,45 @@ class FullViewShotTest {
             )
             telemetry.heard(last, nanos = -2_000_000_000L * (count - 1 - i))
         }
-        compose.mainClock.autoAdvance = false
-        compose.setContent { FullView(last, telemetry, zone = ZoneOffset.UTC) }
-        compose.mainClock.advanceTimeBy(1_500)
-        compose.waitForIdle()
-        val name = System.getenv("COCKPIT_SHOT_NAME") ?: "full-view"
-        // Drawn straight from the window: the frame loop never idles, so the test rule's own capture would wait forever.
-        val view = compose.activity.window.decorView
-        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(picture))
-        File(folder, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        save(System.getenv("COCKPIT_SHOT_NAME") ?: "full-view") { FullView(last, telemetry, zone = ZoneOffset.UTC) }
+    }
+
+    /** Right after a restart: one Snapshot heard, at the CPU load COCKPIT_SHOT_CPU names (23 % by default), with a feed row that has no reset time. */
+    @Test
+    fun theFullViewAfterARestart() {
+        assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
+        val base = readings("v1/full.json")
+        val load = System.getenv("COCKPIT_SHOT_CPU")?.toDoubleOrNull() ?: 23.0
+        val until = base.time.plusSeconds(2 * 3_600 + 35 * 60)
+        val agy = Section(
+            "agy",
+            listOf(
+                Row.Text("Claude and GPT models", "5h 0% · weekly 32%", Tone.MUTED),
+                Row.Meter("5h", 0.0, "0%", Tone.OK, null),
+                Row.Meter("weekly", 0.32, "32%", Tone.OK, until.plusSeconds(3 * 86_400)),
+            ),
+        )
+        val readings = base.copy(cpuLoadPercent = load, feed = base.feed?.let { it.copy(sections = it.sections + agy) })
+        // COCKPIT_SHOT_SAMPLES Snapshots heard since the restart, two seconds apart (one by default).
+        val samples = System.getenv("COCKPIT_SHOT_SAMPLES")?.toIntOrNull() ?: 1
+        val telemetry = Telemetry()
+        var last = readings
+        for (i in 0 until samples) {
+            val at = readings.generatedAt.minusSeconds(2L * (samples - 1 - i))
+            last = readings.copy(generatedAt = at, time = at, cpuTemperatureCelsius = 60.0 + 3 * (i % 2), gpu = readings.gpu?.copy(temperatureCelsius = 50.0 + 3 * (i % 2)))
+            telemetry.heard(last, nanos = -2_000_000_000L * (samples - 1 - i))
+        }
+        val name = if (samples == 1) "restart-cpu-${load.toInt()}" else "restart-cpu-${load.toInt()}-samples-$samples"
+        save(name) { FullView(last, telemetry, zone = ZoneOffset.UTC) }
+    }
+
+    /** Standby with the Lab's glance as the factory sends it. */
+    @Test
+    fun standbyAsAPicture() {
+        assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
+        val base = readings("v1/standby.json")
+        val readings = base.copy(feed = base.feed?.let { feed -> feed.copy(chips = feed.chips.map { if (it.id == "lab") it.copy(text = "1/1 \uDB82\uDD89 0 \uDB80\uDDBC 3") else it }) })
+        val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
+        save("standby") { StandbyView(readings, telemetry, zone = ZoneOffset.UTC) }
     }
 }

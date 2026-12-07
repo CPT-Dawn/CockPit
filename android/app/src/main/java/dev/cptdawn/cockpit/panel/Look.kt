@@ -80,6 +80,36 @@ private fun isGlyph(codePoint: Int): Boolean = codePoint in 0xE000..0xF8FF || co
 private val GLYPH = SpanStyle(fontFamily = Faces.mono, fontWeight = FontWeight.Normal)
 
 /**
+ * [text] cut at its Nerd Font glyphs: each glyph a piece of its own, and the text between them a
+ * piece with its spaces trimmed, so "1/1 \uDB82\uDD89 0" is "1/1", the monitor and "0". Blank pieces are dropped.
+ */
+fun glyphPieces(text: String): List<String> {
+    val pieces = ArrayList<String>()
+    var run = StringBuilder()
+    fun endRun() {
+        if (run.isNotBlank()) pieces.add(run.toString().trim())
+        run = StringBuilder()
+    }
+    var i = 0
+    while (i < text.length) {
+        val codePoint = text.codePointAt(i)
+        val length = Character.charCount(codePoint)
+        if (isGlyph(codePoint)) {
+            endRun()
+            pieces.add(text.substring(i, i + length))
+        } else {
+            run.append(text, i, i + length)
+        }
+        i += length
+    }
+    endRun()
+    return pieces
+}
+
+/** Whether [piece] is one Nerd Font glyph. */
+fun isGlyph(piece: String): Boolean = piece.isNotEmpty() && piece.length == Character.charCount(piece.codePointAt(0)) && isGlyph(piece.codePointAt(0))
+
+/**
  * [text] with each Nerd Font glyph set in [Faces.mono], the one face that carries them, so a
  * factory label like "3/3 \uDB82\uDD89 0" draws its icons in whatever face the rest uses.
  */

@@ -2,6 +2,7 @@ package dev.cptdawn.cockpit.panel
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -207,7 +211,48 @@ private fun GlanceTile(chip: Chip, area: Area) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(chip.label, glanceGlyph.copy(color = tone.copy(alpha = 0.9f)))
                 Spacer(Modifier.width(10.dp))
-                Txt(withGlyphs(countingText(chip.text)), glanceText.copy(color = if (chip.tone == Tone.MUTED) Palette.dim else Palette.text), shrink = true)
+                GlanceText(chip.text, glanceText.copy(color = if (chip.tone == Tone.MUTED) Palette.dim else Palette.text))
+            }
+        }
+    }
+}
+
+/** Between one icon-number pair of a glance's text and the next, and between an icon and its number. */
+private val PAIR_GAP = 12.dp
+private val ICON_GAP = 4.dp
+
+/**
+ * A glance's text. One that carries icons ("1/1 \uDB82\uDD89 0 \uDB80\uDDBC 3", the Lab's) sets each icon
+ * by its ink, at the size of the glance's own icon, a little way before its number, and its
+ * icon-number pairs evenly apart; a row too wide for its tile steps down to 80 % of its size.
+ */
+@Composable
+private fun GlanceText(text: String, style: TextStyle) {
+    val pieces = glyphPieces(text)
+    if (pieces.none(::isGlyph)) {
+        Txt(withGlyphs(countingText(text)), style, shrink = true)
+        return
+    }
+    BoxWithConstraints {
+        val measurer = rememberTextMeasurer()
+        val fonts = LocalFontFamilyResolver.current
+        val density = LocalDensity.current
+        val room = constraints.maxWidth
+        fun styles(k: Float) = style.copy(fontSize = style.fontSize * k) to style.copy(fontSize = glanceGlyph.fontSize * k)
+        fun widthAt(k: Float): Float {
+            val (words, icons) = styles(k)
+            val gaps = pieces.indices.drop(1).sumOf { i -> (if (isGlyph(pieces[i])) PAIR_GAP else ICON_GAP).value.toDouble() }.toFloat()
+            return pieces.sumOf { piece ->
+                if (isGlyph(piece)) glyphInk(piece, with(density) { icons.fontSize.toPx() }, fonts).width().toDouble()
+                else measurer.measure(piece, words).size.width.toDouble()
+            }.toFloat() + with(density) { gaps.dp.toPx() } * k
+        }
+        val k = remember(pieces, style, room) { listOf(1f, 0.95f, 0.9f, 0.85f, 0.8f).firstOrNull { widthAt(it) <= room } ?: 0.8f }
+        val (words, icons) = styles(k)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            pieces.forEachIndexed { i, piece ->
+                if (i > 0) Spacer(Modifier.width((if (isGlyph(piece)) PAIR_GAP else ICON_GAP) * k))
+                if (isGlyph(piece)) Glyph(piece, icons) else Txt(countingText(piece), words)
             }
         }
     }
