@@ -63,29 +63,33 @@ private val LOAD_RAMP: Array<Color> = Array(65) { i ->
 fun loadColor(fraction: Float): Color = LOAD_RAMP[(fraction.coerceIn(0f, 1f) * 64).toInt()]
 
 /**
- * A temperature's tone against warning and critical thresholds, with 2 degrees of hysteresis so
- * a reading on the edge does not flicker: it leaves a tone only 2 degrees back below it.
+ * A temperature's tone against warning and critical thresholds, as the Host's alerts judge it
+ * (host/src/alerts.rs heat), at the Host's precision: critical from the critical line, easing only
+ * once 2 °C below it; a warning from the warning line, or while within 2 °C of it after any tone.
+ * So the gauge turns with its alert, and a reading on the edge does not flicker.
  */
-class Heat(private val warn: Float, private val critical: Float) {
+class Heat(private val warn: Double, private val critical: Double) {
     private var tone = Tone.OK
 
-    fun tone(celsius: Float?): Tone {
+    fun tone(celsius: Double?): Tone {
         if (celsius == null) return Tone.MUTED.also { tone = Tone.OK }
         tone = when {
-            celsius >= critical -> Tone.CRITICAL
-            celsius >= warn -> if (tone == Tone.CRITICAL && celsius > critical - 2) Tone.CRITICAL else Tone.WARN
-            tone == Tone.WARN || tone == Tone.CRITICAL -> if (celsius > warn - 2) Tone.WARN else Tone.OK
+            celsius >= critical || (tone == Tone.CRITICAL && celsius > critical - HEAT_BAND) -> Tone.CRITICAL
+            celsius >= warn || (tone != Tone.OK && celsius > warn - HEAT_BAND) -> Tone.WARN
             else -> Tone.OK
         }
         return tone
     }
 }
 
+/** How far a temperature must fall below a threshold before its tone eases, as on the Host. */
+private const val HEAT_BAND = 2.0
+
 /** The CPU gauge's heat, turning where the Host's CPU alert does. */
-fun Thresholds.cpuHeat(): Heat = Heat(warn = cpuWarnCelsius.toFloat(), critical = cpuCriticalCelsius.toFloat())
+fun Thresholds.cpuHeat(): Heat = Heat(warn = cpuWarnCelsius, critical = cpuCriticalCelsius)
 
 /** The GPU gauge's heat, turning where the Host's GPU alert does. */
-fun Thresholds.gpuHeat(): Heat = Heat(warn = gpuWarnCelsius.toFloat(), critical = gpuCriticalCelsius.toFloat())
+fun Thresholds.gpuHeat(): Heat = Heat(warn = gpuWarnCelsius, critical = gpuCriticalCelsius)
 
 /** Whether RAM is short, as the Host's RAM alert judges it: less available than its threshold of 2^30 bytes. */
 fun Thresholds.ramTight(ram: Ram?): Boolean = ram != null && ram.availableBytes < ramAvailableBelowGib * 1_073_741_824.0

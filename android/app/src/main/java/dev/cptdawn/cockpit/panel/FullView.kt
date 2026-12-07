@@ -383,7 +383,7 @@ private fun percentText(percent: Double?): String = percent?.let { "%.0f%%".form
 private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Double?, limits: Thresholds, telemetry: Telemetry) {
     // The Host's own alert thresholds, so the gauge turns as the CPU's alert does.
     val heat = remember(limits.cpuWarnCelsius, limits.cpuCriticalCelsius) { limits.cpuHeat() }
-    val heatTone = heat.tone(temperatureCelsius?.toFloat())
+    val heatTone = heat.tone(temperatureCelsius)
     val tone by rememberUpdatedState(heatTone)
     Panel(Grid.cpu, title = "CPU", trailing = if (cores > 0) "$cores cores" else "cores --") {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -421,7 +421,7 @@ private fun Float.orZero() = if (isNaN()) 0f else this
 @Composable
 private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
     val heat = remember(limits.gpuWarnCelsius, limits.gpuCriticalCelsius) { limits.gpuHeat() }
-    val heatTone = heat.tone(gpu?.temperatureCelsius?.toFloat())
+    val heatTone = heat.tone(gpu?.temperatureCelsius)
     Panel(Grid.gpu, title = "GPU", accent = Palette.violet, trailing = if (gpu == null) "none" else null) {
         Box(Modifier.fillMaxWidth().height(186.dp), contentAlignment = Alignment.Center) {
             ArcGauge(telemetry.gpu.glide, Palette.violet, Modifier.fillMaxSize())
