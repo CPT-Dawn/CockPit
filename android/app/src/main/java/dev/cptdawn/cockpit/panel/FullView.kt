@@ -37,7 +37,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -348,14 +347,14 @@ private val GLOW = listOf(8f to 0.06f, 4f to 0.12f)
 
 // The instruments band.
 
-/** A hero number drawn from its glide, so the figure and the instrument can never disagree; [factor] scales it from [Type.hero]. */
+/** A hero number drawn from its glide, so the figure and the instrument can never disagree. */
 @Composable
-private fun HeroNumber(glide: Glide, scale: Float, shown: String, modifier: Modifier = Modifier, factor: Float = 1f) {
+private fun HeroNumber(glide: Glide, scale: Float, shown: String, modifier: Modifier = Modifier) {
     val motion = LocalMotion.current
-    val digits = rememberGlyphs(Type.hero * factor)
-    val unit = rememberGlyphs(Type.heroUnit * factor)
+    val digits = rememberGlyphs(Type.hero)
+    val unit = rememberGlyphs(Type.heroUnit)
     val density = LocalDensity.current
-    val gap = with(density) { HERO_UNIT_GAP.toPx() } * factor
+    val gap = with(density) { HERO_UNIT_GAP.toPx() }
     val width = heroWidth(digits, unit, gap)
     Box(
         with(density) { modifier.size(width.toDp(), digits.inkHeight.toDp()) }
@@ -381,8 +380,6 @@ private val HERO_UNIT_GAP = 2.dp
 /** The room a hero number takes: "100" and its "%", so it never moves as the load does. */
 private fun heroWidth(digits: Glyphs, unit: Glyphs, gap: Float): Float = digits.width("100") + gap + unit.width("%")
 
-private operator fun TextStyle.times(k: Float): TextStyle = if (k == 1f) this else copy(fontSize = fontSize * k)
-
 private fun percentText(percent: Double?): String = percent?.let { "%.0f%%".format(Locale.ROOT, it) } ?: "--%"
 
 @Composable
@@ -392,76 +389,59 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
     val heatTone = heat.tone(temperatureCelsius)
     val tone by rememberUpdatedState(heatTone)
     Panel(Grid.cpu, title = "CPU", trailing = if (cores > 0) "$cores cores" else "cores --") {
-        Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, Modifier.fillMaxSize()) { free ->
-            val fit = rememberReadoutFit(free)
-            // The GPU's readout, scaled to the free circle and set where it sits widest in it.
-            Column(Modifier.offset(y = fit.shift), horizontalAlignment = Alignment.CenterHorizontally) {
-                HeroNumber(telemetry.cpu.glide, 100f, percentText(loadPercent), factor = fit.size)
-                Txt("LOAD", (Type.label * fit.size).copy(color = Palette.muted))
-                Spacer(Modifier.height(READOUT_GAP * fit.size))
-                Temperature(telemetry.cpuTemperature, temperatureCelsius, heatTone, fit.size)
-                Spacer(Modifier.height(TRACE_GAP * fit.size))
-                TemperatureTrace(telemetry.cpuTemperature, fit.size)
+        val room = rememberReadoutRoom()
+        val density = LocalDensity.current
+        Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, Modifier.fillMaxSize(), room = with(density) { room.radius.toDp() }) { free ->
+            // The GPU's readout at the GPU's size, set where it sits widest in the free circle. No
+            // temperature trace: too short to read in the middle, and the CPU's history graph shows the trend.
+            val shift = remember(room, free, density) { with(density) { room.shift(free.toPx()).toDp() } }
+            Column(Modifier.offset(y = shift), horizontalAlignment = Alignment.CenterHorizontally) {
+                HeroNumber(telemetry.cpu.glide, 100f, percentText(loadPercent))
+                Caption("Load", Palette.muted)
+                Spacer(Modifier.height(READOUT_GAP))
+                Temperature(telemetry.cpuTemperature, temperatureCelsius, heatTone)
             }
         }
     }
 }
 
-/** Between a readout's caption and its temperature, and between the temperature and its trace. */
+/** Between a readout's caption and its temperature. */
 private val READOUT_GAP = 4.dp
-private val TRACE_GAP = 3.dp
 
-/** A temperature trace's size at full scale. */
-private val TRACE_WIDTH = 52.dp
-private val TRACE_HEIGHT = 12.dp
+/** The CPU readout's rows in px, each centred under the last, and the radius of the smallest circle that holds them whole. */
+private class ReadoutRoom(val rows: List<Size>, val radius: Float) {
+    private val height = rows.sumOf { it.height.toDouble() }.toFloat()
 
-/** How big the CPU readout stands in its ring ([size] of the GPU's), and how far below the circle's centre its middle sits. */
-private class ReadoutFit(val size: Float, val shift: Dp)
+    /** How far below the centre of a circle of radius [free] the readout's middle sits, where the circle holds it widest. */
+    fun shift(free: Float): Float = (stackTop(rows, free) ?: -height / 2) + height / 2
+}
 
-/**
- * The CPU readout as large as the GPU's, or as much smaller as the circle of radius [free] needs to
- * hold every row of it whole, each row centred and the stack moved down to where the circle holds it.
- */
+/** The room the CPU readout needs at the GPU readout's sizes: the reactor's rings make it, rather than the text shrinking. */
 @Composable
-private fun rememberReadoutFit(free: Dp): ReadoutFit {
+private fun rememberReadoutRoom(): ReadoutRoom {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    return remember(free, density) {
-        val radius = with(density) { free.toPx() }
-        fun rows(k: Float): List<Size> = with(density) {
-            val digits = Glyphs(measurer, Type.hero * k)
-            val value = Glyphs(measurer, Type.value * k)
-            val caption = measurer.measure("LOAD", Type.label * k, maxLines = 1, softWrap = false).size
-            listOf(
-                Size(heroWidth(digits, Glyphs(measurer, Type.heroUnit * k), HERO_UNIT_GAP.toPx() * k), digits.inkHeight),
+    return remember(density) {
+        with(density) {
+            val digits = Glyphs(measurer, Type.hero)
+            val value = Glyphs(measurer, Type.value)
+            val caption = measurer.measure("LOAD", Type.label, maxLines = 1, softWrap = false).size
+            val rows = listOf(
+                Size(heroWidth(digits, Glyphs(measurer, Type.heroUnit), HERO_UNIT_GAP.toPx()), digits.inkHeight),
                 Size(caption.width.toFloat(), caption.height.toFloat()),
-                Size(0f, READOUT_GAP.toPx() * k),
+                Size(0f, READOUT_GAP.toPx()),
                 Size(value.width("100") + value.width(" °C"), value.height),
-                Size(0f, TRACE_GAP.toPx() * k),
-                Size(TRACE_WIDTH.toPx() * k, TRACE_HEIGHT.toPx() * k),
             )
-        }
-        var size = 1f
-        var top = stackTop(rows(1f), radius)
-        if (top == null) {
-            // The largest size that fits, to within half a percent.
-            var lo = 0.2f
-            var hi = 1f
-            top = stackTop(rows(lo), radius) ?: 0f
-            while (hi - lo > 0.005f) {
+            // From a radius too small for the widest row to one that holds every row, halved to within a quarter pixel.
+            var lo = rows.maxOf { it.width } / 2
+            var hi = lo + rows.sumOf { it.height.toDouble() }.toFloat()
+            while (hi - lo > 0.25f) {
                 val mid = (lo + hi) / 2
-                val at = stackTop(rows(mid), radius)
-                if (at != null) {
-                    lo = mid
-                    top = at
-                } else {
-                    hi = mid
-                }
+                if (stackTop(rows, mid) != null) hi = mid else lo = mid
             }
-            size = lo
+            // A dp more, so the rows' boxes, rounded out to whole pixels, keep their corners inside too.
+            ReadoutRoom(rows, hi + 1.dp.toPx())
         }
-        val height = rows(size).sumOf { it.height.toDouble() }.toFloat()
-        ReadoutFit(size, with(density) { (top!! + height / 2).toDp() })
     }
 }
 
@@ -488,20 +468,20 @@ internal fun stackTop(rows: List<Size>, radius: Float): Float? {
 
 /** A temperature counting along with its glide, cyan while it is fine and in its tone once it is hot. */
 @Composable
-private fun Temperature(reading: dev.cptdawn.cockpit.Reading, celsiusNow: Double?, tone: Tone, factor: Float = 1f) {
+private fun Temperature(reading: dev.cptdawn.cockpit.Reading, celsiusNow: Double?, tone: Tone) {
     val color = if (tone == Tone.OK) Palette.cyan else tone.color()
-    Counter(reading.glide, Readout(celsius(celsiusNow), "°C"), { Readout(celsius(it.toDouble()), "°C") }, Readout("100", "°C"), Type.value * factor, Type.value * factor, color = color, unitColor = color, align = TextAlign.Center)
+    Counter(reading.glide, Readout(celsius(celsiusNow), "°C"), { Readout(celsius(it.toDouble()), "°C") }, Readout("100", "°C"), Type.value, Type.value, color = color, unitColor = color, align = TextAlign.Center)
 }
 
 /** A temperature's last ten minutes as a slim line under its readout, scaled to the range it moved in. */
 @Composable
-private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading, factor: Float = 1f) {
+private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading) {
     val series = remember(reading) { listOf(Series(reading.history, reading.glide, Palette.cyan.copy(alpha = 0.7f))) }
     val history = reading.history
     Graph(
         series,
         scale = { max(history.max().orZero() + 2f, history.min().orZero() + 6f) },
-        modifier = Modifier.width(TRACE_WIDTH * factor).height(TRACE_HEIGHT * factor),
+        modifier = Modifier.width(52.dp).height(12.dp),
         floor = { history.min().orZero() - 2f },
         fill = false,
         grid = false,

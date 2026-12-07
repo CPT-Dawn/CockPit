@@ -211,14 +211,16 @@ internal class LineBatch(groups: Int, capacity: Int) {
 
 private fun Color.argb(): Int = android.graphics.Color.argb((alpha * 255).toInt(), (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt())
 
-/** The reactor's rings, read once: the geometry its three layers share. */
-private class Rings(size: Size, dp: Float) {
+/** The reactor's rings, read once: the geometry its three layers share, around a free circle of radius [room] or more. */
+private class Rings(size: Size, dp: Float, room: Float) {
     val c = Offset(size.width / 2, size.height / 2)
     val outer = min(size.width, size.height) / 2 - 4 * dp
     val tickIn = outer - 6 * dp
     val loadR = outer - 14 * dp
     val r1 = outer - 26 * dp
-    val r0 = outer * 0.42f
+
+    /** Where the spokes start: 42 % of the way out, or further out when the readout needs the room, leaving each spoke at least [MIN_SPOKE] dp to grow. */
+    val r0 = max(outer * 0.42f, min(room + 16 * dp, r1 - MIN_SPOKE * dp))
     val heatR = r0 - 10 * dp
 
     /** The free circle inside the temperature arc: clear of its glow (three times its 3 dp stroke) by 1.5 dp. */
@@ -230,10 +232,11 @@ private class Rings(size: Size, dp: Float) {
  * the ring; an outer arc for the total load that breathes; a temperature arc on the inside; a
  * radar sweep turning once a minute that lights the spokes it passes; a flash on a core that jumps.
  * Ticks, rings and spoke tracks are kept as a texture; the sweep is a kept layer that only turns.
- * [readout] sits in the middle and is told the radius of the free circle it must stay inside.
+ * [readout] sits in the middle and is told the radius of the free circle it must stay inside: the
+ * spokes and the temperature arc move out until that circle is [room] across the radius, as far as the spokes allow.
  */
 @Composable
-fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glide, heat: () -> Tone, modifier: Modifier = Modifier, readout: @Composable (free: Dp) -> Unit = {}) {
+fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glide, heat: () -> Tone, modifier: Modifier = Modifier, room: Dp = 0.dp, readout: @Composable (free: Dp) -> Unit = {}) {
     val motion = LocalMotion.current
     val flashes = remember { FlashBook() }
     val pen = remember { ArcPen() }
@@ -242,7 +245,7 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
     BoxWithConstraints(modifier) {
         Spacer(
             Modifier.fillMaxSize().still {
-                val g = Rings(size, 1.dp.toPx())
+                val g = Rings(size, 1.dp.toPx(), room.toPx())
                 val hair = Stroke(1.dp.toPx())
                 val n = count.coerceAtLeast(1)
                 val step = 360f / n
@@ -267,14 +270,14 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
         // The radar sweep, a minute a lap: slow enough to read as calm.
         Spacer(
             Modifier.fillMaxSize().turning(motion, SCAN_SECONDS) {
-                val g = Rings(size, 1.dp.toPx())
+                val g = Rings(size, 1.dp.toPx(), room.toPx())
                 val brush = Brush.sweepGradient(0f to Color.Transparent, 0.62f to Color.Transparent, 1f to Palette.mint.copy(alpha = 0.085f), center = g.c)
                 onDrawBehind { rotate(-90f, g.c) { drawCircle(brush, g.r1 + 2.dp.toPx(), g.c) } }
             },
         )
         Spacer(
             Modifier.fillMaxSize().live {
-                val g = Rings(size, 1.dp.toPx())
+                val g = Rings(size, 1.dp.toPx(), room.toPx())
                 onDrawBehind {
                     val now = motion.seconds()
                     val list = cores()
@@ -318,7 +321,7 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
                 }
             },
         )
-        val free = with(LocalDensity.current) { Rings(Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()), density).free.toDp() }
+        val free = with(LocalDensity.current) { Rings(Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()), density, room.toPx()).free.toDp() }
         val (ring, audited) = auditArea(round = true)
         Spacer(Modifier.align(Alignment.Center).size(free * 2).then(audited))
         CompositionLocalProvider(LocalArea provides (ring ?: LocalArea.current)) {
@@ -328,6 +331,9 @@ fun Reactor(cores: () -> List<Glide>, count: Int, load: Glide, temperature: Glid
 }
 
 private const val SCAN_SECONDS = 60.0
+
+/** The shortest a spoke's track may get, in dp, when the rings make room for the readout. */
+private const val MIN_SPOKE = 18f
 
 /** How many colours of the load ramp the spokes are drawn in. */
 private const val SPOKE_SHADES = 12

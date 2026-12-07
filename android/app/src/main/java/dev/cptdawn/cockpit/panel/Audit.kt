@@ -59,6 +59,9 @@ class LayoutAudit {
     /** Where [text] sits on screen, once laid out: the first shown with that text. */
     fun bounds(text: String): Rect? = shown.firstOrNull { it.text == text }?.bounds
 
+    /** Where [text] sits on screen, once laid out: the first shown with that text inside a ring, or with [ringed] false outside one. */
+    fun bounds(text: String, ringed: Boolean): Rect? = shown.firstOrNull { it.text == text && (it.area?.round == true) == ringed }?.bounds
+
     fun problems(): List<String> =
         shown.mapNotNull { p ->
             val bounds = p.bounds ?: return@mapNotNull "'${p.text}' was never laid out"
