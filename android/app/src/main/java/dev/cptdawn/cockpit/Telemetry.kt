@@ -57,6 +57,9 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
 
     private val meterGlides = LinkedHashMap<Long, Glide>()
 
+    /** Where the playing track has got to, for the media panel's playback bar. */
+    val playback = Playback()
+
     /** The glide the usage bar of the bar feed's [row]th row in its [section]th section follows; null where that row is not a meter. */
     fun feedMeter(section: Int, row: Int): Glide? = meterGlides[meterKey(section, row)]
 
@@ -126,6 +129,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         heardCores(at, readings.coreLoadPercent, over)
         heardDisks(at, readings.disks, over)
         heardFeed(readings.feed, over)
+        playback.heard(readings.track, nanos)
         networkScale.aim(niceCeiling(maxOf(receive.history.max(), transmit.history.max())))
         diskScale.aim(niceCeiling(maxOf(read.history.max(), write.history.max())))
     }
@@ -137,6 +141,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         for (meter in meterGlides.values) meter.step(seconds)
         networkScale.step(seconds)
         diskScale.step(seconds)
+        playback.step(seconds)
     }
 
     private val fixed = listOf(cpu, cpuTemperature, ram, ramUsed, ramAvailable, gpu, gpuTemperature, vram, vramUsed, receive, transmit, read, write)

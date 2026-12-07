@@ -116,7 +116,7 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             // Panels with more than their room hold show it a page at a time, on the Host's clock.
             val turn = pageTurn(readings.time.epochSecond)
             ClockPanel(clockText(readings, zone), dateText(readings, zone), readings.uptimeSeconds)
-            PlayingPanel(readings.track)
+            PlayingPanel(readings.track, telemetry)
             AlertsPanel(readings.called, turn)
             val limits = readings.thresholds
             CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, limits, telemetry)
@@ -184,14 +184,14 @@ private fun ClockPanel(time: String, date: String, uptimeSeconds: Long?) {
 }
 
 @Composable
-private fun PlayingPanel(track: Track?) {
+private fun PlayingPanel(track: Track?, telemetry: Telemetry) {
     val title = when {
         track == null -> "Nothing playing"
         track.playing -> "Now playing"
         else -> "Paused"
     }
     Panel(Grid.playing, title = title, accent = if (track?.playing == true) Palette.mint else Palette.muted) {
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Equaliser(track?.playing == true, Modifier.size(20.dp, 18.dp))
             Spacer(Modifier.width(12.dp))
@@ -202,6 +202,8 @@ private fun PlayingPanel(track: Track?) {
                 Txt(withGlyphs(by.ifEmpty { if (track == null) "The PC's players are quiet" else "Unknown artist" }), Type.body, shrink = true)
             }
         }
+        Spacer(Modifier.weight(1f))
+        PlaybackBar(telemetry.playback, Modifier.fillMaxWidth().height(14.dp))
     }
 }
 
