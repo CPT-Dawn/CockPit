@@ -14,14 +14,14 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct AdbServer {
     pub port: u16,
     /// The links the server opened to the app, oldest first.
     pub links: Arc<Mutex<Receiver<TcpStream>>>,
-    /// Every request the server was sent, in order.
-    pub requests: Arc<Mutex<Vec<String>>>,
+    /// Every request the server was sent, in order, with when it heard it.
+    pub requests: Arc<Mutex<Vec<(Instant, String)>>>,
 }
 
 impl AdbServer {
@@ -46,7 +46,12 @@ impl AdbServer {
     }
 }
 
-fn serve(mut stream: TcpStream, dir: &Path, heard: &Mutex<Vec<String>>, links: &Sender<TcpStream>) {
+fn serve(
+    mut stream: TcpStream,
+    dir: &Path,
+    heard: &Mutex<Vec<(Instant, String)>>,
+    links: &Sender<TcpStream>,
+) {
     let Some(request) = read_request(&mut stream, heard) else {
         return;
     };
@@ -95,7 +100,7 @@ fn ready(dir: &Path, serial: &str) -> bool {
 }
 
 /// One request: 4 hex digits of length, then the request itself.
-fn read_request(stream: &mut TcpStream, heard: &Mutex<Vec<String>>) -> Option<String> {
+fn read_request(stream: &mut TcpStream, heard: &Mutex<Vec<(Instant, String)>>) -> Option<String> {
     let mut header = [0u8; 4];
     // A Host that hangs up mid-request asks for nothing.
     stream.read_exact(&mut header).ok()?;
@@ -104,7 +109,10 @@ fn read_request(stream: &mut TcpStream, heard: &Mutex<Vec<String>>) -> Option<St
     let mut body = vec![0u8; len];
     stream.read_exact(&mut body).ok()?;
     let request = String::from_utf8(body).unwrap();
-    heard.lock().unwrap().push(request.clone());
+    heard
+        .lock()
+        .unwrap()
+        .push((Instant::now(), request.clone()));
     Some(request)
 }
 

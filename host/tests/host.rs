@@ -866,18 +866,27 @@ fn dials_again_once_its_pace_allows_after_a_late_hangup() {
     let host = rig.start();
     let mut app = host.app();
     rig.tablet_present();
-    app.next_snapshot();
+    rig.wait_dials(1);
+    let first = rig.dial_times()[0];
     // Most of the second since the dial has passed: the next may start in about 300 ms.
-    std::thread::sleep(Duration::from_millis(700));
+    std::thread::sleep(
+        (first + Duration::from_millis(700)).saturating_duration_since(std::time::Instant::now()),
+    );
 
     app.hang_up();
     let dropped = std::time::Instant::now();
     rig.wait_dials(2);
+    let second = rig.dial_times()[1];
 
     assert!(
-        dropped.elapsed() < Duration::from_millis(700),
+        second - first >= Duration::from_millis(900),
+        "the Host dialled again {:?} after its last dial",
+        second - first
+    );
+    assert!(
+        second.saturating_duration_since(dropped) < Duration::from_millis(700),
         "the Host dialled again {:?} after the link dropped",
-        dropped.elapsed()
+        second.saturating_duration_since(dropped)
     );
 }
 

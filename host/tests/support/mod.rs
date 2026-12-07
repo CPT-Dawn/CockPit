@@ -273,7 +273,25 @@ impl Rig {
 
     /// Every request the fake adb server was sent, in order.
     pub fn adb_requests(&self) -> Vec<String> {
-        self.adb_server.requests.lock().unwrap().clone()
+        self.adb_server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, request)| request.clone())
+            .collect()
+    }
+
+    /// When the fake adb server heard each dial of the app, oldest first.
+    pub fn dial_times(&self) -> Vec<Instant> {
+        self.adb_server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, request)| !request.starts_with("host:"))
+            .map(|(at, _)| *at)
+            .collect()
     }
 
     /// The services the Host asked the fake adb server to open on the tablet, such as
