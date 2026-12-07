@@ -226,9 +226,17 @@ fn heat(was: Option<Tone>, celsius: f64, warn: f64, critical: f64) -> Option<Ton
 /// never the rest of the feed.
 fn feed_alerts(feed: &RawValue) -> Vec<Alert> {
     let feed = Item::read(feed);
-    let sections: Vec<_> = feed.list("sections").iter().map(|raw| Item::read(raw)).collect();
+    let sections: Vec<_> = feed
+        .list("sections")
+        .iter()
+        .map(|raw| Item::read(raw))
+        .collect();
     fn rows<'a>(section: &Item<'a>) -> Vec<Item<'a>> {
-        section.list("rows").iter().map(|raw| Item::read(raw)).collect()
+        section
+            .list("rows")
+            .iter()
+            .map(|raw| Item::read(raw))
+            .collect()
     }
     let shouting: Vec<String> = sections
         .iter()

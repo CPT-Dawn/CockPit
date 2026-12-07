@@ -365,7 +365,11 @@ fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
     assert_eq!(
         feed,
         vec![
-            ("feed:agy:weekly".into(), "critical".into(), "agy weekly 99%".into()),
+            (
+                "feed:agy:weekly".into(),
+                "critical".into(),
+                "agy weekly 99%".into()
+            ),
             (
                 "feed:ci:runners".into(),
                 "critical".into(),
