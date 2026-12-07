@@ -1332,3 +1332,86 @@ fn a_look_alike_of_another_length_never_carries_the_last_recordings_position() {
         );
     }
 }
+
+/// A player that answers each `Get` as `answer` says, by the property and how many times it has
+/// been asked for it (from 1); for None it holds the call back and hands it over to be replied to
+/// by hand. It takes the player name once it listens, so the Host sees it appear.
+fn scripted_player(
+    bus: &Bus,
+    answer: impl Fn(&str, u32) -> Option<Variant<'static>> + Send + 'static,
+) -> (Connection, Receiver<Message>) {
+    let music = Connection::session_at(bus);
+    let calls = zbus::blocking::MessageIterator::from(&music);
+    let (held_tx, held) = mpsc::channel();
+    let answering = music.clone();
+    std::thread::spawn(move || {
+        let mut asked: HashMap<String, u32> = HashMap::new();
+        for call in calls.flatten() {
+            let header = call.header();
+            if header.member().map(|m| m.as_str()) != Some("Get") {
+                continue;
+            }
+            let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
+                continue;
+            };
+            let n = asked.entry(property.clone()).or_default();
+            *n += 1;
+            match answer(&property, *n) {
+                Some(value) => {
+                    let _ = answering.reply(&header, &value);
+                }
+                None => {
+                    let _ = held_tx.send(call.clone());
+                }
+            }
+        }
+    });
+    music.request_name(NAME).unwrap();
+    (music, held)
+}
+
+#[test]
+fn a_position_read_before_a_seek_never_goes_out_after_it() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // Song A plays from 30 s; the beat's read of its position is held back, and so is the read
+    // the seek brings.
+    let (music, held) = scripted_player(&bus, |property, n| match property {
+        "PlaybackStatus" => Some(Variant::from("Playing")),
+        "Metadata" => Some(metadata_titled("Song A")),
+        "Rate" => Some(Variant::from(1.0)),
+        "Position" if n == 1 => Some(Variant::from(30_000_000i64)),
+        _ => None,
+    });
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    let beat = held.recv_timeout(SOON).expect("no beat asked where the track is");
+
+    // The player seeks to 100 s, then gives the beat the 25 s it read before the seek.
+    music
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.mpris.MediaPlayer2.Player",
+            "Seeked",
+            &(100_000_000i64,),
+        )
+        .unwrap();
+    music
+        .reply(&beat.header(), &Variant::from(25_000_000i64))
+        .unwrap();
+    let after_seek = held.recv_timeout(SOON).expect("the seek asked nothing");
+
+    // Until the player says where the seek went, the track runs on from 30 s.
+    let deadline = Instant::now() + Duration::from_millis(1_200);
+    while let Some(line) = app.next_line(deadline.saturating_duration_since(Instant::now())) {
+        let at = position_ms(&check_snapshot(&line)).unwrap();
+        assert!(at >= 30_000, "a position read before the seek went out: {at} ms");
+    }
+    music
+        .reply(&after_seek.header(), &Variant::from(100_000_000i64))
+        .unwrap();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some_and(|at| at >= 100_000));
+}

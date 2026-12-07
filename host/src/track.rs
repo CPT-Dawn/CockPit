@@ -499,7 +499,9 @@ impl Watcher {
                 let Some(player) = players.get_mut(&sender) else {
                     return Ok(false);
                 };
+                // Where it was is no longer anyone's: an answer read before the seek leaves it.
                 player.seeked_at = Some(self.clock);
+                player.position_at = self.clock;
                 self.ask(sender, Ask::Position);
                 Ok(false)
             }
