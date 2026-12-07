@@ -341,6 +341,15 @@ impl Rig {
                     self.dir.path().join("no-system-bus").display()
                 ),
             )
+            // Nor its session bus, whose players would leak into the Snapshots; a test that
+            // wants a track gives the Host a private bus (`start_on`).
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!(
+                    "unix:path={}",
+                    self.dir.path().join("no-session-bus").display()
+                ),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
