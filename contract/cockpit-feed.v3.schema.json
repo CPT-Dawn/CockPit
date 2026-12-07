@@ -678,7 +678,7 @@
       }
     },
     "ci": {
-      "description": "Main's CI for the watched repos: a row for each repo whose main is red, and for each whose read fails (unknown), labelled owner/name; the green ones only as a count, never as rows. A section read whole carries its green count; one that could not be read carries an error, and its last known rows and count with stale_since, or none.",
+      "description": "Main's CI for the watched repos: a row for each repo whose main is red, and for each whose read fails (unknown), labelled owner/name; the green ones only as a count, never as rows. A section read whole carries its green count. One that could not be read carries an error, and either its last known rows and green count together with stale_since, or neither.",
       "type": "object",
       "required": [
         "id",
@@ -764,6 +764,20 @@
                 "minItems": 1
               }
             }
+          },
+          "then": {
+            "required": [
+              "green",
+              "stale_since"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "error",
+              "green"
+            ]
           },
           "then": {
             "required": [

@@ -393,6 +393,15 @@ class FullViewTest {
     }
 
     @Test
+    fun aCiThatCountsNoGreenRepoSaysSoToo() {
+        val base = readings("v1/cockpit-feed-v3.json")
+        fun ci(vararg rows: Row) = base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("CI", rows.toList(), id = "ci", green = 0))))
+        val (red, none) = each(ci(Row.Text("OWNER/REPO", "red", Tone.CRITICAL)), ci()) { it.texts() }
+        assertTrue("one red, none green: $red", "none green" in red)
+        assertTrue("nothing watched: $none", "no repos watched" in none)
+    }
+
+    @Test
     fun aCiWithNoRedOrUnknownRepoSaysAllAreGreen() {
         val green = shown(withFeedV3("ci-all-green.json"))
         assertTrue("all green: $green", "all 32 green" in green)

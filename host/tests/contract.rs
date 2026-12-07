@@ -1030,6 +1030,39 @@ fn a_v3_ci_section_has_rows_only_for_red_and_unknown_repos_and_counts_the_green_
         section.insert("rows".to_string(), serde_json::json!([]));
     });
     assert_v3_valid(&unread, "a CI section that could not be read");
+    // Last known rows and green count come together, and say since when.
+    let ci_with = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        full_v3_with(|doc| change(doc["sections"][ci].as_object_mut().unwrap()))
+    };
+    let stale_rows_no_count = ci_with(&|s| {
+        s.remove("green");
+    });
+    assert_v3_refused(
+        &stale_rows_no_count,
+        "last known CI rows without their green count",
+    );
+    let stale_count_unstamped = ci_with(&|s| {
+        s.remove("stale_since");
+        s.insert("rows".to_string(), serde_json::json!([]));
+    });
+    assert_v3_refused(
+        &stale_count_unstamped,
+        "a last known green count with no stale_since",
+    );
+    let stale_rows_unstamped = ci_with(&|s| {
+        s.remove("stale_since");
+    });
+    assert_v3_refused(
+        &stale_rows_unstamped,
+        "last known CI rows with no stale_since",
+    );
+    let stale_count_alone = ci_with(&|s| {
+        s.insert("rows".to_string(), serde_json::json!([]));
+    });
+    assert_v3_valid(
+        &stale_count_alone,
+        "a last known green count, stamped, with no row",
+    );
     for label in [
         "lead-a",
         "OWNER/REPO#1198",

@@ -854,12 +854,17 @@ private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<I
 
 /**
  * [section] with its count of green repos (the feed v3's CI) as a quiet line under its rows: "31
- * others green" under the red and unknown ones, "all 31 green" alone. Added after the feed's own
- * rows, so their places (which Alerts light) stay as they are.
+ * others green" ("none green") under the red and unknown ones, "all 31 green" ("no repos watched")
+ * alone. Added after the feed's own rows, so their places (which Alerts light) stay as they are.
  */
 private fun withGreenCount(section: Section): Section {
-    val green = section.green?.takeIf { it > 0 } ?: return section
-    return section.copy(rows = section.rows + FeedRow.Quiet(if (section.rows.isEmpty()) "all $green green" else "$green others green"))
+    val green = section.green ?: return section
+    val line = when {
+        section.rows.isNotEmpty() -> if (green == 0) "none green" else "$green others green"
+        green == 0 -> "no repos watched"
+        else -> "all $green green"
+    }
+    return section.copy(rows = section.rows + FeedRow.Quiet(line))
 }
 
 /** A feed row's and a gap's height, in design dp. */
