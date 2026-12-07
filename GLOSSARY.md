@@ -5,7 +5,7 @@ A desk display: a spare Android tablet, always plugged into the PC, that shows t
 ## Language
 
 **CockPit**:
-The display-only dashboard the tablet shows, and the tablet while it serves as one. It shows; it is never touched or clicked.
+The dashboard the tablet shows, and the tablet while it serves as one. It shows the PC's and the factory's state, and on the full view it takes touch for a few Controls.
 _Avoid_: bar, cockpit popover (Zenith's), dashboard app
 
 **Tablet**:
@@ -13,7 +13,7 @@ The one Android device dedicated to the CockPit, never lent to the lab.
 _Avoid_: phone, device (those are the lab's)
 
 **Host**:
-The one service on the PC that measures the system, relays the factory's bar feed, and pushes both to the tablet.
+The one service on the PC that measures the system, relays the factory's bar feed, pushes both to the tablet, and carries out the Commands the tablet sends.
 _Avoid_: server, agent, daemon, backend
 
 **Snapshot**:
@@ -21,13 +21,29 @@ One message from the Host: the state the CockPit shows, complete in itself, so a
 _Avoid_: update, event, payload, frame
 
 **Link**:
-The one connection between the Host and the app, which carries the Snapshots. The Host dials it through adb to the app, which listens on the tablet's loopback; the PC listens on no port for it.
+The one connection between the Host and the app, which carries Snapshots down and Commands up. The Host dials it through adb to the app, which listens on the tablet's loopback; the PC listens on no port for it.
 _Avoid_: tunnel, socket
 
 **Alert**:
-A reading the CockPit calls out in its tone colour, on the full view and on Standby: a critical bar-feed item, a Host threshold crossed, or the tablet's own battery running hot or unhealthy.
+A reading the CockPit calls out in its tone colour: on the full view as a glow on the thing it is about, on Standby in words. It is a critical bar-feed item, a Host threshold crossed, or the tablet's own battery running hot or unhealthy.
 _Avoid_: warning, notification, alarm
 
 **Standby**:
-The dim view the CockPit shows while the PC is idle or locked: clock, glances and alerts only.
+The dim view the CockPit shows while the PC is idle or locked: clock, glances and alerts only. It takes no touch.
 _Avoid_: screensaver, sleep mode, idle screen
+
+**Command**:
+One message from the app to the Host asking it to change one setting on the PC. The Snapshots that follow show whether it took.
+_Avoid_: request, action, event, input
+
+**Control**:
+An instrument on the full view that takes touch and sends a Command: the fan rotors, the volume slider, the mic and camera switches, and Now Playing.
+_Avoid_: button, widget, toggle
+
+**Fan mode**:
+How the PC drives its two fans: Auto, the firmware's own curve, or Max, both fans at full speed. The PC has no other.
+_Avoid_: fan profile, thermal profile (the platform's power profile is a different setting)
+
+**Docket**:
+The open issues and pull requests across the owner's repos, counted in three parts: Yours (to triage, to build, to review), Agents' (waiting, in progress) and Parked (waiting on someone else's answer).
+_Avoid_: queue (the factory's waiting leads), backlog, inbox, board
