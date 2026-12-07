@@ -121,8 +121,10 @@ fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_fails() {
     assert_eq!(snapshot["bar_feed"]["feed"], fixture());
     let runs = rig.factory_runs();
     assert_eq!(runs.len(), 2, "{runs:?}");
+    // The fake factory stamps each run when its process starts, after the Host has taken its
+    // own start time, so spawn latency can shave a few milliseconds off the gap it records.
     assert!(
-        runs[1].0 - runs[0].0 >= 30.0,
+        runs[1].0 - runs[0].0 >= 29.9,
         "factory ran twice within 30 s: {runs:?}"
     );
 }

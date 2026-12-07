@@ -2,6 +2,10 @@
 
 Every flaky failure seen in CI or locally, newest first: the date, what failed, why, and what was done.
 
+- 2026-12-07 · CI "host and contract" on PR #33 (#29) · `feed` test `keeps_the_last_good_feed_and_marks_it_stale_when_factory_fails` saw the fake factory's two runs 29.992 s apart. The Host spaces runs 30 s apart from its own start time, but the fake stamps each run when its process starts, so spawn latency shifts both stamps by different amounts. The assertion now allows 100 ms for that.
+
+- 2026-12-07 · CI "app JVM tests" on PR #33 (#29) · Maven Central's HTTP 429 again, on the same robolectric nativeruntime-dist-compat 1.0.18 jar. Second time: the Gradle cache in CI is read-only on PRs, so each run downloads afresh. Re-run the job; a lasting fix is caching that jar where PR runs can read it.
+
 - 2026-12-07 · local `gate:host`, `presence` test `blacks_out_before_sleep_even_without_a_display_session`, on the #26 branch · `assert_closed` read a Snapshot the Host had sent before the sleep news. Since #26 the Host dials the app as soon as the tablet is present, so Snapshots can wait on the link before a test reads; the first read takes only the oldest. The sleep tests now call `app.catch_up()` first, which reads what is waiting. A tick that sends between `catch_up()` and the Host's handling of the sleep news can still fail it the same way (a window of milliseconds in each second); if it recurs, let `assert_closed` read through whole lines the Host sent before it closed.
 
 - 2026-12-07 · CI "app JVM tests" on PR #27 · Gradle got HTTP 429 (Too Many Requests) from Maven Central while downloading robolectric nativeruntime-dist-compat 1.0.18. Not our code. Re-running the failed job passed. If it recurs, cache Gradle dependencies in CI (setup-gradle's cache, read-only on PRs) or add a retry.
