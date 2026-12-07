@@ -23,6 +23,11 @@ class TelemetryTest {
         }
     }
     @Test
+    fun beforeTwoSnapshotsHaveShownAGapItAssumesTheHostsTwoSecondCadence() {
+        assertEquals(2f, Telemetry().cadence)
+    }
+
+    @Test
     fun aChangedReadingEasesOverTheGapBetweenSnapshotsMeasuredFromThem() {
         val telemetry = Telemetry()
         val first = readings("v1/full.json").copy(cpuLoadPercent = 20.0)
@@ -137,7 +142,8 @@ class TelemetryTest {
         assertEquals(2_048_000f, telemetry.write.glide.target)
         assertEquals("nothing moved before a frame stepped it", 0f, telemetry.cpu.glide.value)
 
-        telemetry.step(1f)
+        // Before a second Snapshot, a glide takes the Host's default 2 s cadence.
+        telemetry.step(2f)
         val settled = telemetry.cpu.glide.value
         assertEquals(0.375f, settled, 0.01f)
         assertEquals("every glide moves with the frames", 71.5f, telemetry.cpuTemperature.glide.value, 2f)

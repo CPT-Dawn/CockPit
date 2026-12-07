@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const RETRY: Duration = Duration::from_secs(1);
 /// The adb server's port when ANDROID_ADB_SERVER_PORT names none, as adb itself has it.
@@ -120,12 +120,64 @@ fn lists_ready(list: &str, serial: &str) -> bool {
 /// opens on the PC for it: the adb server's own port, there for any use of adb, is the only one.
 /// The server is the one adb itself uses: on localhost, at ANDROID_ADB_SERVER_PORT or 5037.
 pub fn dial(serial: &str, port: u16, call: &Call) -> Result<TcpStream, String> {
+    call.start()?;
+    let mut stream = transport(serial, call)?;
+    request(&mut stream, &format!("tcp:{port}")).map_err(|e| mask(serial, e))?;
+    // From here the stream is the app's: no read gives up, and the Host sets its own writes.
+    stream
+        .set_read_timeout(None)
+        .map_err(|e| format!("cannot set up the app's link: {e}"))?;
+    Ok(stream)
+}
+
+/// Removes a leftover `adb reverse` of `port` from the tablet: true when there was one. Hosts
+/// before the dial set one up, and adbd's listener for it holds the app's port on the tablet,
+/// so every dial would reach adbd, which hangs up at once, instead of the app.
+/// Like a dial, it is called off with `call`, after which it asks the tablet nothing more.
+pub fn clear_reverse(serial: &str, port: u16, call: &Call) -> Result<bool, String> {
+    let mask = |e: String| mask(serial, e);
+    let mut stream = transport(serial, call)?;
+    // adbd answers twice: once it has opened the service, then for the removal itself.
+    let service = format!("reverse:killforward:tcp:{port}");
+    request(&mut stream, &service).map_err(mask)?;
+    let mut status = [0u8; 4];
+    stream
+        .read_exact(&mut status)
+        .map_err(|e| format!("the adb server did not answer reverse: {e}"))?;
+    match &status {
+        b"OKAY" => Ok(true),
+        b"FAIL" => {
+            let reason = read_message(&mut stream)
+                .map_err(|e| format!("the adb server did not answer reverse: {e}"))?
+                .unwrap_or_default();
+            if reason.contains("not found") {
+                Ok(false)
+            } else {
+                Err(mask(format!(
+                    "the adb server refused reverse: {}",
+                    reason.trim()
+                )))
+            }
+        }
+        _ => Err(format!(
+            "the adb server answered reverse with {:?}",
+            String::from_utf8_lossy(&status)
+        )),
+    }
+}
+
+/// adb names the device in its errors; the serial stays out of the journal.
+fn mask(serial: &str, error: String) -> String {
+    error.replace(serial, "<tablet>")
+}
+
+/// A link to the adb server that `call` holds, its reads and writes giving up after
+/// DIAL_TIMEOUT, on which the server has picked the tablet: what follows goes to it.
+fn transport(serial: &str, call: &Call) -> Result<TcpStream, String> {
     let server = std::env::var("ANDROID_ADB_SERVER_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(DEFAULT_SERVER_PORT);
-    // adb names the device in its errors; the serial stays out of the journal.
-    let mask = |e: String| e.replace(serial, "<tablet>");
     let mut stream = connect(server).map_err(|e| format!("cannot reach the adb server: {e}"))?;
     call.hold(&stream)?;
     let setup = (|| {
@@ -134,12 +186,7 @@ pub fn dial(serial: &str, port: u16, call: &Call) -> Result<TcpStream, String> {
         io::Result::Ok(())
     })();
     setup.map_err(|e| format!("cannot set up the adb server's link: {e}"))?;
-    request(&mut stream, &format!("host:transport:{serial}")).map_err(mask)?;
-    request(&mut stream, &format!("tcp:{port}")).map_err(mask)?;
-    // From here the stream is the app's: no read gives up, and the Host sets its own writes.
-    stream
-        .set_read_timeout(None)
-        .map_err(|e| format!("cannot set up the app's link: {e}"))?;
+    request(&mut stream, &format!("host:transport:{serial}")).map_err(|e| mask(serial, e))?;
     Ok(stream)
 }
 
@@ -155,17 +202,37 @@ pub struct Call {
 #[derive(Default)]
 struct CallState {
     off: bool,
+    /// When the dial itself started, once any look for a reverse was over.
+    started: Option<Instant>,
     /// A handle on the dial's stream: shutting it shuts the stream for every handle.
     stream: Option<TcpStream>,
 }
 
 impl Call {
-    pub fn call_off(&self) {
+    /// Calls the dial off; returns when the dial itself started, if it had.
+    pub fn call_off(&self) -> Option<Instant> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.off = true;
         if let Some(stream) = state.stream.take() {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
+        state.started
+    }
+
+    /// When the dial itself started, if it has.
+    pub fn started(&self) -> Option<Instant> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).started
+    }
+
+    /// Notes that the dial itself starts now; an error once called off, so a dial the Host no
+    /// longer counts on never starts.
+    fn start(&self) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.off {
+            return Err("the dial was called off".into());
+        }
+        state.started = Some(Instant::now());
+        Ok(())
     }
 
     /// Keeps a handle on `stream`, the dial's link to the adb server; an error once called off.

@@ -576,3 +576,21 @@ fn prefers_a_playing_player_to_a_paused_one_and_ignores_a_stopped_one() {
     let snapshot = app.next_snapshot();
     assert_eq!(title(&snapshot), Some("Playing Song"));
 }
+
+#[test]
+fn every_host_a_test_starts_has_a_private_session_bus_or_none() {
+    let rig = Rig::new();
+    let private = format!("unix:path={}", rig.dir.path().display());
+    for command in [rig.command(), rig.bare_command()] {
+        // Without an address of its own, the Host would find the PC's bus and its players.
+        let address = command
+            .get_envs()
+            .find(|(name, _)| *name == "DBUS_SESSION_BUS_ADDRESS")
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned());
+        assert!(
+            address.as_ref().is_some_and(|a| a.starts_with(&private)),
+            "the Host's session bus is {address:?}"
+        );
+    }
+}

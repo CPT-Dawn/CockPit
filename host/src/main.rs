@@ -1,5 +1,5 @@
-//! The CockPit Host: while the tablet is plugged in, it measures the PC about once a second
-//! and sends each Snapshot as one line of JSON to the app, over a link it dials through adb.
+//! The CockPit Host: while the tablet is plugged in, it measures the PC at its cadence (every
+//! 2 s by default) and sends each Snapshot as one line of JSON to the app, over a link it dials through adb.
 
 mod adb;
 mod alerts;
@@ -29,7 +29,9 @@ use measure::{Meter, System};
 use presence::Login;
 use track::Track;
 
-const TICK: Duration = Duration::from_secs(1);
+/// The least time between two dials of the app, so an app that keeps dropping its link is not
+/// hammered.
+const DIAL_PACE: Duration = Duration::from_secs(1);
 /// How long the Host waits for Wayland's first word before it sends without it. logind's it
 /// always waits for: each of its answers comes within its own timeout, or fails.
 const PRESENCE_GRACE: Duration = Duration::from_secs(15);
@@ -90,6 +92,8 @@ enum Event {
     /// The dial `call` has ended, with the app's link or why not.
     Dialled {
         call: Arc<adb::Call>,
+        /// The dial looked for a leftover `adb reverse` first, and got an answer.
+        swept: bool,
         result: Result<TcpStream, String>,
     },
     /// A link to the app has ended, from either side.
@@ -140,11 +144,13 @@ fn run() -> Result<(), String> {
         track: None,
         feed: Feed::default(),
         feed_timeout: Duration::from_secs(config.feed_timeout_seconds),
+        cadence: config.cadence(),
         gpu: config.gpu(),
         serial: config.serial,
         root: config.root,
         app: None,
         live: None,
+        next_dial: Instant::now(),
         idle: None,
         locked: None,
         started: Instant::now(),
@@ -174,10 +180,21 @@ struct Live {
     /// The dial to the app under way, which the Host calls off when the tablet leaves or the PC
     /// is about to sleep.
     dial: Option<Arc<adb::Call>>,
-    /// When the next dial may start: a second after the last one started.
-    next_dial: Instant,
+    /// When the cadence next asks for a Snapshot while the PC is in use. A tick before it, for
+    /// a dial, the feed or a hangup, measures and sends nothing unless there is news.
+    beat: Instant,
     /// The dials since the last link have failed, which is logged once.
     failing: bool,
+    /// A leftover `adb reverse` of the app's port has been looked for, and cleared, since the
+    /// tablet arrived. Each dial looks first until one look gets an answer.
+    swept: bool,
+}
+
+/// When the next dial may start, once a dial that started at `started` (if it got that far)
+/// ended or was called off: a pace after the dial itself, however long the look for a reverse
+/// before it took.
+fn paced(next_dial: Instant, started: Option<Instant>) -> Instant {
+    started.map_or(next_dial, |started| next_dial.max(started + DIAL_PACE))
 }
 
 /// The bar feed as the Host relays it.
@@ -195,6 +212,8 @@ struct Host {
     events: Sender<Event>,
     feed: Feed,
     feed_timeout: Duration,
+    /// How often the Host measures and sends while the PC is in use.
+    cadence: Duration,
     track: Option<Track>,
     serial: String,
     root: PathBuf,
@@ -203,6 +222,9 @@ struct Host {
     app: Option<App>,
     /// Some while the tablet is present.
     live: Option<Live>,
+    /// When the next dial may start: a second after the last one started. Kept across the
+    /// tablet's comings and goings, so one that returns at once is not dialled at once.
+    next_dial: Instant,
     /// Whether Wayland says the seat has gone without input for the idle time; None until it
     /// has said, or failed to.
     idle: Option<bool>,
@@ -351,7 +373,11 @@ impl Host {
     /// Takes in one event. Nothing here blocks, so presence is always current.
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Dialled { call, result } => self.dialled(&call, result),
+            Event::Dialled {
+                call,
+                swept,
+                result,
+            } => self.dialled(&call, swept, result),
             Event::Hangup => {
                 if self.app.as_ref().is_some_and(App::closed) {
                     eprintln!("cockpit-host: the app's link ended; dialling again");
@@ -366,41 +392,13 @@ impl Host {
                     meter: None,
                     next: now,
                     dial: None,
-                    next_dial: now,
+                    beat: now,
                     failing: false,
+                    swept: false,
                 });
                 self.news = true;
             }
-            Event::Feed { started, result } => {
-                self.feed.running = false;
-                // Counted from when the run really started, however late its thread got to it.
-                let next = started + feed::INTERVAL;
-                self.feed.next = Some(next);
-                // In Standby the Host sleeps until the next run is due.
-                if let Some(live) = self.live.as_mut() {
-                    live.next = live.next.min(next);
-                }
-                let (last, stale) = (
-                    self.feed.last.as_deref().map(RawValue::get),
-                    self.feed.stale,
-                );
-                let changed = match result {
-                    Ok(feed) => {
-                        let changed = stale || last != Some(feed.get());
-                        self.feed.last = Some(feed);
-                        self.feed.stale = false;
-                        changed
-                    }
-                    Err(e) => {
-                        eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
-                        self.feed.stale = last.is_some();
-                        self.feed.stale != stale
-                    }
-                };
-                if changed {
-                    self.tell();
-                }
-            }
+            Event::Feed { started, result } => self.feed_ended(started, result),
             Event::Track(track) => {
                 if track != self.track {
                     self.track = track;
@@ -448,16 +446,50 @@ impl Host {
         }
     }
 
+    /// Takes in the end of a bar feed run that started at `started`, or could not start then.
+    fn feed_ended(&mut self, started: Instant, result: Result<Box<RawValue>, String>) {
+        self.feed.running = false;
+        // Counted from when the run really started, however late its thread got to it.
+        let next = started + feed::INTERVAL;
+        self.feed.next = Some(next);
+        // In Standby the Host sleeps until the next run is due.
+        if let Some(live) = self.live.as_mut() {
+            live.next = live.next.min(next);
+        }
+        let (last, stale) = (
+            self.feed.last.as_deref().map(RawValue::get),
+            self.feed.stale,
+        );
+        let changed = match result {
+            Ok(feed) => {
+                let changed = stale || last != Some(feed.get());
+                self.feed.last = Some(feed);
+                self.feed.stale = false;
+                changed
+            }
+            Err(e) => {
+                eprintln!("cockpit-host: {e}; keeping the last bar feed, marked stale");
+                self.feed.stale = last.is_some();
+                self.feed.stale != stale
+            }
+        };
+        if changed {
+            self.tell();
+        }
+    }
+
     /// Calls off the dial under way, if any.
     fn call_off_dial(&mut self) {
-        if let Some(call) = self.live.as_mut().and_then(|live| live.dial.take()) {
-            call.call_off();
+        if let Some(live) = self.live.as_mut()
+            && let Some(call) = live.dial.take()
+        {
+            self.next_dial = paced(self.next_dial, call.call_off());
         }
     }
 
     /// Takes in the end of a dial: keeps the link it brought, unless the dial was called off
     /// meanwhile, which has shut that link.
-    fn dialled(&mut self, call: &Arc<adb::Call>, result: Result<TcpStream, String>) {
+    fn dialled(&mut self, call: &Arc<adb::Call>, swept: bool, result: Result<TcpStream, String>) {
         let Some(live) = self.live.as_mut().filter(|live| {
             live.dial
                 .as_ref()
@@ -466,6 +498,8 @@ impl Host {
             return;
         };
         live.dial = None;
+        live.swept |= swept;
+        self.next_dial = paced(self.next_dial, call.started());
         let stream = match result {
             Ok(stream) => stream,
             Err(e) => {
@@ -533,8 +567,27 @@ impl Host {
         }
     }
 
-    /// The tick's work: dials the app while there is no link, then measures and sends: each
-    /// second while the PC is in use, only on news in Standby. Nothing here waits on adb or the
+    /// Starts a bar feed run on a thread of its own, unless one runs or the last started less
+    /// than the feed's cadence ago.
+    fn start_feed(&mut self, now: Instant) {
+        if self.feed.running || self.feed.next.is_some_and(|next| now < next) {
+            return;
+        }
+        self.feed.running = true;
+        let (events, timeout) = (self.events.clone(), self.feed_timeout);
+        let run = thread::Builder::new().spawn(move || {
+            let (started, result) = feed::run(timeout);
+            let _ = events.send(Event::Feed { started, result });
+        });
+        if let Err(e) = run {
+            // A failed run, so the last feed turns stale and the next try comes no sooner
+            // than the feed's cadence.
+            self.feed_ended(now, Err(format!("cannot start factory bar: {e}")));
+        }
+    }
+
+    /// The tick's work: dials the app while there is no link, then measures and sends: at the
+    /// cadence while the PC is in use, only on news in Standby. Nothing here waits on adb or the
     /// app: a dial runs on a thread of its own and ends in `Event::Dialled`.
     fn tick(&mut self) {
         let presence = self.presence();
@@ -549,13 +602,19 @@ impl Host {
             return;
         }
         let now = Instant::now();
-        if self.app.is_none() && live.dial.is_none() && now >= live.next_dial {
-            live.next_dial = now + TICK;
+        if self.app.is_none() && live.dial.is_none() && now >= self.next_dial {
+            self.next_dial = now + DIAL_PACE;
             let call = Arc::new(adb::Call::default());
             let (events, serial, ours) = (self.events.clone(), self.serial.clone(), call.clone());
+            let sweep = !live.swept;
             let dial = thread::Builder::new().spawn(move || {
+                let swept = sweep && sweep_reverse(&serial, &ours);
                 let result = adb::dial(&serial, TABLET_PORT, &ours);
-                let _ = events.send(Event::Dialled { call: ours, result });
+                let _ = events.send(Event::Dialled {
+                    call: ours,
+                    swept,
+                    result,
+                });
             });
             match dial {
                 Ok(_) => live.dial = Some(call),
@@ -564,24 +623,20 @@ impl Host {
                 }
             }
         }
-        if !self.feed.running && self.feed.next.is_none_or(|next| now >= next) {
-            self.feed.running = true;
-            let (events, timeout) = (self.events.clone(), self.feed_timeout);
-            let run = thread::Builder::new().spawn(move || {
-                let (started, result) = feed::run(timeout);
-                let _ = events.send(Event::Feed { started, result });
-            });
-            if let Err(e) = run {
-                // Counted as a run, so the next try comes no sooner than the feed's cadence.
-                eprintln!("cockpit-host: cannot start factory bar: {e}");
-                self.feed.running = false;
-                self.feed.next = Some(now + feed::INTERVAL);
-            }
-        }
+        self.start_feed(now);
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
         let fresh = self.app.as_ref().is_some_and(|app| app.fresh);
+        let beat = !standby && now >= live.beat;
         match live.meter.as_mut() {
-            None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
+            None => {
+                live.meter = Some(Meter::start(&self.root, &self.gpu));
+                live.beat = now + self.cadence;
+            }
             Some(_) if !ready => {}
+            // In use, a tick off the beat with no news and no new link has nothing to send.
+            Some(_) if !standby && !beat && !self.news && !fresh => {}
             Some(meter) => {
                 // Measured in Standby too, where an alert that arises or clears is news.
                 let system = meter.read();
@@ -590,7 +645,7 @@ impl Host {
                     self.news = true;
                 }
                 // In Standby only news is sent; a link just dialled gets its first.
-                let due = !standby || self.news;
+                let due = beat || self.news;
                 if due || fresh {
                     if due {
                         self.news = false;
@@ -612,14 +667,20 @@ impl Host {
                         thresholds: self.judge.thresholds(),
                     };
                     send(&mut self.app, &snapshot);
+                    if !standby {
+                        // The next beat: a full cadence after this Snapshot went out, beat or
+                        // news, however long measuring it took, so no two Snapshots in use come
+                        // closer than the cadence without news between.
+                        live.beat = Instant::now() + self.cadence;
+                    }
                 }
             }
         }
         let now = Instant::now();
         live.next = if !ready {
-            // Each second, and at the latest when the Host stops waiting for Wayland; logind's
+            // At the cadence, and at the latest when the Host stops waiting for Wayland; logind's
             // word wakes it.
-            let next = live.next + TICK;
+            let next = live.next + self.cadence;
             let deadline = self.started + PRESENCE_GRACE;
             if deadline > now {
                 next.min(deadline)
@@ -627,10 +688,13 @@ impl Host {
                 next
             }
             .max(now)
-        } else if !standby || self.app.is_none() || self.news {
-            // Each second while in use; in Standby, each second to dial the app until it
-            // answers or, with the first sample just taken, once more to send the first Snapshot.
-            (live.next + TICK).max(now)
+        } else if !standby {
+            // The next beat while in use.
+            live.beat.max(now)
+        } else if self.app.is_none() || self.news {
+            // In Standby, to dial the app until it answers (at the dial's pace, below) or, with
+            // the first sample just taken, once more to send the first Snapshot.
+            (live.next + self.cadence).max(now)
         } else {
             // The feed's next run, or its end, which wakes the Host; and a look for alerts.
             let feed = if self.feed.running {
@@ -640,10 +704,30 @@ impl Host {
             };
             feed.min(now + STANDBY_WATCH)
         };
+        // The feed's next run, whatever the cadence: tick by then.
+        if let Some(feed) = self.feed.next.filter(|_| !self.feed.running) {
+            live.next = live.next.min(feed.max(now));
+        }
         // Without a link or a dial, the next dial is due once its pace allows: tick by then.
         if self.app.is_none() && live.dial.is_none() {
-            live.next = live.next.min(live.next_dial.max(now));
+            live.next = live.next.min(self.next_dial.max(now));
         }
+    }
+}
+
+/// Clears a leftover `adb reverse` of the app's port, saying so when there was one; true once
+/// the tablet has answered.
+fn sweep_reverse(serial: &str, call: &adb::Call) -> bool {
+    match adb::clear_reverse(serial, TABLET_PORT, call) {
+        Ok(cleared) => {
+            if cleared {
+                eprintln!(
+                    "cockpit-host: cleared a leftover adb reverse of tcp:{TABLET_PORT}, which held the app's port"
+                );
+            }
+            true
+        }
+        Err(_) => false,
     }
 }
 

@@ -215,7 +215,10 @@ fn heat(was: Option<Tone>, celsius: f64, warn: f64, critical: f64) -> Option<Ton
     }
 }
 
-/// Every glance and row of the bar feed with the critical tone, in the feed's order.
+/// Every glance and row of the bar feed with the critical tone, in the feed's order: one alert
+/// per item. Every critical row alerts on its own; a critical glance alerts only while no row
+/// of its section (the one with its id) is critical, since such a row already calls the item
+/// out, and a glance cannot say which of its rows it shows.
 ///
 /// The feed is the factory's to shape, and JSON holds values no Rust type does (a number such
 /// as 1e400 no f64 holds), so it is walked as raw JSON, one level at a time, and only the
@@ -223,20 +226,37 @@ fn heat(was: Option<Tone>, celsius: f64, warn: f64, critical: f64) -> Option<Ton
 /// never the rest of the feed.
 fn feed_alerts(feed: &RawValue) -> Vec<Alert> {
     let feed = Item::read(feed);
+    let sections: Vec<_> = feed
+        .list("sections")
+        .iter()
+        .map(|raw| Item::read(raw))
+        .collect();
+    fn rows<'a>(section: &Item<'a>) -> Vec<Item<'a>> {
+        section
+            .list("rows")
+            .iter()
+            .map(|raw| Item::read(raw))
+            .collect()
+    }
+    let shouting: Vec<String> = sections
+        .iter()
+        .filter(|section| rows(section).iter().any(|row| row.critical()))
+        .map(|section| section.text("id"))
+        .collect();
     let mut names = Names::default();
     let mut alerts = Vec::new();
     for glance in feed.list("glance").iter().map(|raw| Item::read(raw)) {
         let id = glance.text("id");
         // Every glance takes its name, critical or not, so the names stay put as tones change.
         let source = names.name("glance", &[&id]);
-        if glance.critical() {
+        if glance.critical() && !shouting.contains(&id) {
             let shown = join(&[&id, &glance.text("text")]);
             alerts.push(alert(&source, Tone::Critical, shown));
         }
     }
-    for section in feed.list("sections").iter().map(|raw| Item::read(raw)) {
+    for section in &sections {
         let (id, title) = (section.text("id"), section.text("title"));
-        for row in section.list("rows").iter().map(|raw| Item::read(raw)) {
+        for row in rows(section) {
             let label = row.text("label");
             let source = names.name("feed", &[&id, &label]);
             if row.critical() {

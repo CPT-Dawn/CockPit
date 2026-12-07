@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use support::*;
 
@@ -217,6 +217,93 @@ fn opens_no_link_when_the_pc_sleeps_during_a_dial() {
     logind.wait_released(0);
 
     app.assert_unlinked(Duration::from_secs(3));
+}
+
+#[test]
+fn asks_the_tablet_nothing_more_once_the_pc_sleeps_during_the_look_for_a_reverse() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    std::fs::write(rig.adb_dir().join("transport-delay"), "1.5").unwrap();
+    let logind = Logind::start(&rig);
+    let _host = start_on_logind(&rig, &logind);
+    rig.wait_adb_requests(1);
+
+    logind.prepare_for_sleep(true);
+    logind.wait_released(0);
+    std::thread::sleep(Duration::from_secs(2));
+
+    let asked: Vec<_> = rig
+        .adb_requests()
+        .into_iter()
+        .filter(|r| !r.starts_with("host:"))
+        .collect();
+    assert_eq!(asked, Vec::<String>::new());
+}
+
+#[test]
+fn keeps_its_dial_pace_across_a_dial_the_pcs_sleep_called_off() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    std::fs::write(rig.adb_dir().join("reverse-delay"), "0.8").unwrap();
+    std::fs::write(rig.adb_dir().join("dial-delay"), "1.5").unwrap();
+    let logind = Logind::start(&rig);
+    let _host = start_on_logind(&rig, &logind);
+    rig.wait_dials(1);
+    // The next look for a reverse is quick: the dial after waking may follow at once.
+    std::fs::remove_file(rig.adb_dir().join("reverse-delay")).unwrap();
+
+    logind.prepare_for_sleep(true);
+    logind.wait_released(0);
+    logind.prepare_for_sleep(false);
+    rig.wait_dials(2);
+
+    let times = rig.dial_times();
+    assert!(
+        times[1] - times[0] >= Duration::from_millis(900),
+        "the Host dialled the app again {:?} after its last dial",
+        times[1] - times[0]
+    );
+}
+
+#[test]
+fn back_from_standby_sends_the_news_then_keeps_the_cadence() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.app();
+    app.next_snapshot();
+    logind.set_locked_hint(true);
+    app.snapshot_where(SOON, |s| presence(s) == "locked");
+    // Long enough for the in-use cadence to fall more than a beat behind.
+    std::thread::sleep(Duration::from_secs(5));
+
+    logind.set_locked_hint(false);
+    app.snapshot_where(SOON, |s| presence(s) == "active");
+
+    app.assert_silent(Duration::from_millis(1500));
+}
+
+#[test]
+fn back_from_a_short_standby_waits_a_full_cadence_before_its_next_beat() {
+    let rig = Rig::new();
+    rig.tablet_present();
+    let logind = Logind::start(&rig);
+    let host = start_on_logind(&rig, &logind);
+    let mut app = host.app();
+    // The link's first Snapshot, then a beat: the next is due 2 s after it.
+    app.next_snapshot();
+    app.next_snapshot();
+    let beat = Instant::now();
+    logind.set_locked_hint(true);
+    app.snapshot_where(SOON, |s| presence(s) == "locked");
+    // The beat falls due in Standby; the PC is in use again less than a cadence after it.
+    std::thread::sleep((beat + Duration::from_secs(3)).saturating_duration_since(Instant::now()));
+
+    logind.set_locked_hint(false);
+    app.snapshot_where(SOON, |s| presence(s) == "active");
+
+    app.assert_silent(Duration::from_millis(1500));
 }
 
 #[test]

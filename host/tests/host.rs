@@ -80,9 +80,58 @@ fn dials_the_apps_port_on_the_tablet_through_the_adb_server() {
     assert_eq!(
         rig.adb_requests(),
         vec![
+            // First a look for a leftover adb reverse that would hold the app's port.
+            format!("host:transport:{SERIAL}"),
+            format!("reverse:killforward:tcp:{TABLET_PORT}"),
             format!("host:transport:{SERIAL}"),
             format!("tcp:{TABLET_PORT}")
         ]
+    );
+}
+
+#[test]
+fn clears_a_leftover_adb_reverse_of_the_apps_port_and_says_so_once() {
+    let rig = Rig::new();
+    rig.set_reverses(&[&format!("tcp:{TABLET_PORT}"), "tcp:5000"]);
+    let mut host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    app.next_snapshot();
+    app.next_snapshot();
+
+    assert_eq!(rig.reverses(), vec!["tcp:5000".to_string()]);
+    let said: Vec<_> = host
+        .logged()
+        .iter()
+        .filter(|l| l.contains("adb reverse"))
+        .cloned()
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        !host.logged().iter().any(|l| l.contains("link ended")),
+        "the link flapped: {:?}",
+        host.logged()
+    );
+}
+
+#[test]
+fn keeps_its_dial_pace_however_long_the_look_for_a_reverse_takes() {
+    let rig = Rig::new();
+    std::fs::write(rig.adb_dir().join("reverse-delay"), "0.8").unwrap();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    rig.wait_dials(1);
+
+    app.hang_up();
+    rig.wait_dials(2);
+
+    let times = rig.dial_times();
+    assert!(
+        times[1] - times[0] >= Duration::from_millis(900),
+        "the Host dialled the app again {:?} after its last dial",
+        times[1] - times[0]
     );
 }
 
@@ -861,23 +910,53 @@ fn opens_no_link_when_the_tablet_leaves_during_a_dial() {
 }
 
 #[test]
+fn keeps_its_dial_pace_when_the_tablet_returns_at_once() {
+    let rig = Rig::new();
+    let mut host = rig.start();
+    std::fs::write(rig.adb_dir().join("dial-delay"), "1.5").unwrap();
+    rig.tablet_present();
+    rig.wait_dials(1);
+
+    rig.tablet_absent();
+    host.wait_log("tablet gone");
+    rig.tablet_present();
+    rig.wait_dials(2);
+
+    let times = rig.dial_times();
+    assert!(
+        times[1] - times[0] >= Duration::from_millis(900),
+        "the Host dialled the app again {:?} after its last dial",
+        times[1] - times[0]
+    );
+}
+
+#[test]
 fn dials_again_once_its_pace_allows_after_a_late_hangup() {
     let rig = Rig::new();
     let host = rig.start();
     let mut app = host.app();
     rig.tablet_present();
-    app.next_snapshot();
+    rig.wait_dials(1);
+    let first = rig.dial_times()[0];
     // Most of the second since the dial has passed: the next may start in about 300 ms.
-    std::thread::sleep(Duration::from_millis(700));
+    std::thread::sleep(
+        (first + Duration::from_millis(700)).saturating_duration_since(std::time::Instant::now()),
+    );
 
     app.hang_up();
     let dropped = std::time::Instant::now();
     rig.wait_dials(2);
+    let second = rig.dial_times()[1];
 
     assert!(
-        dropped.elapsed() < Duration::from_millis(700),
+        second - first >= Duration::from_millis(900),
+        "the Host dialled again {:?} after its last dial",
+        second - first
+    );
+    assert!(
+        second.saturating_duration_since(dropped) < Duration::from_millis(700),
         "the Host dialled again {:?} after the link dropped",
-        dropped.elapsed()
+        second.saturating_duration_since(dropped)
     );
 }
 
@@ -895,4 +974,105 @@ fn dials_a_link_that_keeps_dropping_at_most_once_a_second() {
 
     let dials = rig.dials().len();
     assert!(dials <= 5, "{dials} dials in about 3 s");
+}
+
+/// The gaps between the next `count` Snapshots, as the app hears them.
+fn gaps(app: &mut App, count: usize) -> Vec<Duration> {
+    app.next_snapshot();
+    let mut last = std::time::Instant::now();
+    (0..count)
+        .map(|_| {
+            app.next_snapshot();
+            let gap = last.elapsed();
+            last = std::time::Instant::now();
+            gap
+        })
+        .collect()
+}
+
+#[test]
+fn sends_a_snapshot_every_two_seconds_by_default() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+
+    let gaps = gaps(&mut app, 3);
+
+    let mean = gaps.iter().sum::<Duration>() / 3;
+    assert!(
+        mean >= Duration::from_millis(1800) && mean <= Duration::from_millis(2600),
+        "Snapshots came {gaps:?} apart"
+    );
+}
+
+#[test]
+fn sends_at_the_cadence_its_config_names() {
+    let rig = Rig::new();
+    rig.write_config(&format!("{}cadence_ms = 500\n", rig.base_config()));
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+
+    let gaps = gaps(&mut app, 4);
+
+    let mean = gaps.iter().sum::<Duration>() / 4;
+    assert!(
+        mean >= Duration::from_millis(400) && mean <= Duration::from_millis(900),
+        "Snapshots came {gaps:?} apart"
+    );
+}
+
+#[test]
+fn sends_nothing_between_beats_of_a_slow_cadence_without_news() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    rig.write_config(&format!("{}cadence_ms = 45000\n", rig.base_config()));
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+    app.catch_up();
+
+    // The feed's second run, 30 s after its first, brings the same feed: no news.
+    app.assert_silent(Duration::from_secs(35));
+
+    assert_eq!(rig.factory_runs().len(), 2, "{:?}", rig.factory_runs());
+}
+
+#[test]
+fn a_slow_measurement_brings_the_next_beat_no_closer() {
+    let rig = Rig::new();
+    rig.write_config(&format!(
+        "{}fake_gpu = \"{}\"\ncadence_ms = 1000\n",
+        rig.base_config(),
+        rig.gpu_file().display()
+    ));
+    let slow = rig.serve_gpu_slowly();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+    app.next_snapshot();
+
+    // The next beat takes 700 ms to measure; the ones after it are quick again.
+    slow.store(700, std::sync::atomic::Ordering::SeqCst);
+    let gaps = gaps(&mut app, 3);
+
+    assert!(
+        gaps.iter().all(|gap| *gap >= Duration::from_millis(900)),
+        "Snapshots came {gaps:?} apart at a 1 s cadence"
+    );
+}
+
+#[test]
+fn refuses_a_cadence_under_a_tenth_of_a_second() {
+    let rig = Rig::new();
+    rig.write_config(&format!("{}cadence_ms = 50\n", rig.base_config()));
+    let out = rig.command().output().unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("cadence_ms must be"), "{stderr}");
 }

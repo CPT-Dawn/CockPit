@@ -121,8 +121,10 @@ fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_fails() {
     assert_eq!(snapshot["bar_feed"]["feed"], fixture());
     let runs = rig.factory_runs();
     assert_eq!(runs.len(), 2, "{runs:?}");
+    // The fake factory stamps each run when its process starts, after the Host has taken its
+    // own start time, so spawn latency can shave a few milliseconds off the gap it records.
     assert!(
-        runs[1].0 - runs[0].0 >= 30.0,
+        runs[1].0 - runs[0].0 >= 29.9,
         "factory ran twice within 30 s: {runs:?}"
     );
 }
@@ -148,6 +150,36 @@ fn times_out_a_run_that_leaves_its_output_open_after_it_exits() {
 
     assert_eq!(snapshot["bar_feed"]["feed"], fixture());
     assert_no_run_left(&rig);
+}
+
+#[test]
+fn marks_the_last_good_feed_stale_when_its_run_cannot_start() {
+    // SAFETY: geteuid only reads the process's user id.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root starts threads past any RLIMIT_NPROC");
+        return;
+    }
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    let mut host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+
+    // From here the Host may start no thread, so the feed's second run cannot start.
+    let pid = libc::pid_t::try_from(host.child.id()).unwrap();
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: prlimit reads `none` and writes nothing back, the old limit being null.
+    let set = unsafe { libc::prlimit(pid, libc::RLIMIT_NPROC, &none, std::ptr::null_mut()) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    let snapshot = app.snapshot_where(SECOND_RUN, stale);
+
+    assert_eq!(snapshot["bar_feed"]["feed"], fixture());
+    assert_eq!(rig.factory_runs().len(), 1, "{:?}", rig.factory_runs());
+    host.wait_log("cannot start factory bar");
 }
 
 /// No `sleep 1000` the fake factory started outlives a timeout.

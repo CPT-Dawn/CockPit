@@ -31,6 +31,9 @@ pub struct Config {
     /// How long one `factory bar --json` may take before the Host ends it and marks the feed stale.
     #[serde(default = "default_feed_timeout")]
     pub feed_timeout_seconds: u64,
+    /// How often the Host measures and sends a Snapshot while the PC is in use, in milliseconds.
+    #[serde(default = "default_cadence_ms")]
+    pub cadence_ms: u64,
     /// How many minutes without input make the PC idle, which puts the CockPit in Standby.
     #[serde(default = "default_idle_minutes")]
     pub idle_minutes: u64,
@@ -38,6 +41,13 @@ pub struct Config {
     #[serde(default)]
     pub alerts: Thresholds,
 }
+
+fn default_cadence_ms() -> u64 {
+    2000
+}
+
+/// The cadence's bounds: no faster than ten Snapshots a second, no slower than one a minute.
+const CADENCE_MS: std::ops::RangeInclusive<u64> = 100..=60_000;
 
 fn default_idle_minutes() -> u64 {
     5
@@ -81,6 +91,14 @@ impl Config {
                 path.display()
             ));
         }
+        if !CADENCE_MS.contains(&config.cadence_ms) {
+            return Err(format!(
+                "{}: cadence_ms must be from {} to {}",
+                path.display(),
+                CADENCE_MS.start(),
+                CADENCE_MS.end()
+            ));
+        }
         config
             .alerts
             .check()
@@ -90,6 +108,10 @@ impl Config {
 
     pub fn idle_after(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.idle_minutes * 60)
+    }
+
+    pub fn cadence(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.cadence_ms)
     }
 
     pub fn gpu(&self) -> GpuSource {

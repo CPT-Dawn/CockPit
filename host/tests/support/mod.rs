@@ -213,6 +213,32 @@ impl Rig {
         fs::rename(tmp, self.gpu_file()).unwrap();
     }
 
+    /// Makes `gpu_file` a named pipe that the rig answers, each time the Host reads it, with a
+    /// GPU reading, after holding the read for the milliseconds the returned value holds then;
+    /// each slow read resets it to 0. The Host's measuring then takes that long.
+    pub fn serve_gpu_slowly(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let pipe = self.gpu_file();
+        let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success(), "mkfifo failed");
+        let hold = Arc::new(AtomicU64::new(0));
+        let held = hold.clone();
+        // Lives as long as the test process, blocked on the pipe once the Host is gone.
+        thread::spawn(move || {
+            loop {
+                let Ok(mut reader) = fs::OpenOptions::new().write(true).open(&pipe) else {
+                    return;
+                };
+                thread::sleep(Duration::from_millis(held.swap(0, Ordering::SeqCst)));
+                let _ = std::io::Write::write_all(&mut reader, br#"{"load_percent": 5}"#);
+                drop(reader);
+                // Lets the Host see the end of this reading before the next opens the pipe.
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        hold
+    }
+
     pub fn write_config(&self, text: &str) {
         fs::write(self.config(), text).unwrap();
     }
@@ -273,7 +299,25 @@ impl Rig {
 
     /// Every request the fake adb server was sent, in order.
     pub fn adb_requests(&self) -> Vec<String> {
-        self.adb_server.requests.lock().unwrap().clone()
+        self.adb_server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, request)| request.clone())
+            .collect()
+    }
+
+    /// When the fake adb server heard each dial of the app, oldest first.
+    pub fn dial_times(&self) -> Vec<Instant> {
+        self.adb_server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, request)| request.starts_with("tcp:"))
+            .map(|(at, _)| *at)
+            .collect()
     }
 
     /// The services the Host asked the fake adb server to open on the tablet, such as
@@ -281,8 +325,24 @@ impl Rig {
     pub fn dials(&self) -> Vec<String> {
         self.adb_requests()
             .into_iter()
-            .filter(|r| !r.starts_with("host:"))
+            .filter(|r| r.starts_with("tcp:"))
             .collect()
+    }
+
+    /// Waits until the fake adb server has heard `count` requests of any kind.
+    pub fn wait_adb_requests(&self, count: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let requests = self.adb_requests();
+            if requests.len() >= count {
+                return requests;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected {count} adb requests, the adb server heard {requests:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Waits until the Host has dialled the app `count` times, whether or not the app answered.
@@ -300,6 +360,22 @@ impl Rig {
             );
             thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Gives the tablet these `adb reverse` listeners, such as "tcp:47800", as a Host before
+    /// the dial left behind.
+    pub fn set_reverses(&self, listeners: &[&str]) {
+        let text: String = listeners.iter().map(|l| format!("{l}\n")).collect();
+        fs::write(self.adb_dir().join("reverses"), text).unwrap();
+    }
+
+    /// The tablet's `adb reverse` listeners.
+    pub fn reverses(&self) -> Vec<String> {
+        fs::read_to_string(self.adb_dir().join("reverses"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
     }
 
     /// Sets whether the app listens: while it does not, the adb server fails each dial.
@@ -339,6 +415,15 @@ impl Rig {
                 format!(
                     "unix:path={}",
                     self.dir.path().join("no-system-bus").display()
+                ),
+            )
+            // Nor its session bus, whose players would leak into the Snapshots; a test that
+            // wants a track gives the Host a private bus (`start_on`).
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!(
+                    "unix:path={}",
+                    self.dir.path().join("no-session-bus").display()
                 ),
             )
             .stdin(Stdio::null())
