@@ -33,6 +33,7 @@ import dev.cptdawn.cockpit.Screen
 import dev.cptdawn.cockpit.Telemetry
 import dev.cptdawn.cockpit.Tone
 import dev.cptdawn.cockpit.clockText
+import dev.cptdawn.cockpit.criticalFirst
 import dev.cptdawn.cockpit.dateText
 import java.time.ZoneId
 import java.util.Locale
@@ -206,7 +207,7 @@ private fun GlanceTile(chip: Chip, area: Area) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(chip.label, glanceGlyph.copy(color = tone.copy(alpha = 0.9f)))
                 Spacer(Modifier.width(10.dp))
-                Txt(withGlyphs(chip.text), glanceText.copy(color = if (chip.tone == Tone.MUTED) Palette.dim else Palette.text), shrink = true)
+                Txt(withGlyphs(countingText(chip.text)), glanceText.copy(color = if (chip.tone == Tone.MUTED) Palette.dim else Palette.text), shrink = true)
             }
         }
     }
@@ -229,7 +230,7 @@ private fun StandbyAlerts(alerts: List<Alert>, top: Float, turn: Long) {
                 Txt("ALL CLEAR", Type.reading.copy(color = Palette.mint.copy(alpha = 0.85f), letterSpacing = Type.label.letterSpacing))
             }
         } else {
-            val ordered = alerts.sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
+            val ordered = alerts.criticalFirst()
             // As many 30 dp lines, 10 dp apart, as the room below the glances holds.
             val lines = ((area.height + 10f) / 40f).toInt().coerceAtLeast(1)
             val paging = rememberAlertPaging(ordered, area.width, lines, gap = 10f, turn = turn, inlineMarker = true)

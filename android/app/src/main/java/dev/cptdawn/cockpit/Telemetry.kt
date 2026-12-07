@@ -14,26 +14,33 @@ val HISTORY_WINDOW: Duration = Duration.ofMinutes(10)
  */
 class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     /** CPU load, 0 to 1. */
-    val cpu = Reading(window, dampingRatio = 0.9f, stiffness = 90f)
-    val cpuTemperature = Reading(window, stiffness = 60f)
+    val cpu = Reading(window)
+    val cpuTemperature = Reading(window)
 
     /** RAM in use, 0 to 1 of the total. */
-    val ram = Reading(window, stiffness = 60f)
+    val ram = Reading(window)
+
+    /** RAM in use and still available, in bytes: their readouts count on their own, whatever the total does. */
+    val ramUsed = Reading(window)
+    val ramAvailable = Reading(window)
 
     /** GPU load, 0 to 1. */
-    val gpu = Reading(window, dampingRatio = 0.9f, stiffness = 80f)
-    val gpuTemperature = Reading(window, stiffness = 60f)
+    val gpu = Reading(window)
+    val gpuTemperature = Reading(window)
 
     /** VRAM in use, 0 to 1 of the total. */
-    val vram = Reading(window, stiffness = 60f)
+    val vram = Reading(window)
+
+    /** VRAM in use, in bytes. */
+    val vramUsed = Reading(window)
 
     /** Network bytes a second, all links together. */
-    val receive = Reading(window, stiffness = 150f)
-    val transmit = Reading(window, stiffness = 150f)
+    val receive = Reading(window)
+    val transmit = Reading(window)
 
     /** Disk bytes a second over every device (see [heard]). */
-    val read = Reading(window, stiffness = 150f)
-    val write = Reading(window, stiffness = 150f)
+    val read = Reading(window)
+    val write = Reading(window)
 
     /** The ceilings the network and disk graphs scale to: a round number above their history, eased so a graph never jumps. */
     val networkScale = Glide(stiffness = 8f, initial = MIN_SCALE)
@@ -53,11 +60,6 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     /** The glide the usage bar of the bar feed's [row]th row in its [section]th section follows; null where that row is not a meter. */
     fun feedMeter(section: Int, row: Int): Glide? = meterGlides[meterKey(section, row)]
 
-    private val diskReadings = LinkedHashMap<String, DiskTelemetry>()
-
-    /** Each disk's rates by mount point, in the Host's order. */
-    val disks: Map<String, DiskTelemetry> get() = diskReadings
-
     /** The Host's time of the newest Snapshot heard, null before any. */
     var heardAt: Instant? = null
         private set
@@ -65,6 +67,17 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     /** When that Snapshot arrived, on the frame clock's nanosecond timeline. */
     var heardNanos = 0L
         private set
+
+    /** The last few gaps between Snapshots on the Host's clock, in seconds, newest last. */
+    private val gaps = ArrayDeque<Float>()
+
+    /**
+     * The gap between Snapshots, measured from their own times: the middle one of the last few, so
+     * one late or missed Snapshot does not stretch the glides. Every instrument eases from its old
+     * value to a new one over it, so the panel moves on as steadily as the Snapshots come.
+     */
+    val cadence: Float
+        get() = if (gaps.isEmpty()) DEFAULT_CADENCE else gaps.sorted()[(gaps.size - 1) / 2]
 
     /** Counts the Snapshots heard, so a drawing can rebuild what it caches only when there is a new one. */
     var generation = 0
@@ -79,20 +92,32 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     fun heard(readings: Screen.Readings, nanos: Long = System.nanoTime()) {
         val at = readings.generatedAt
         if (at == heardAt) return
+        heardAt?.let { before ->
+            val gap = Duration.between(before, at).toMillis() / 1000f
+            // A clock stepped back gives no gap; one late Snapshot gives a long one, which the median passes over.
+            if (gap > 0f) {
+                gaps.addLast(gap.coerceAtLeast(MIN_CADENCE))
+                if (gaps.size > CADENCE_SAMPLES) gaps.removeFirst()
+            }
+        }
         heardAt = at
+        val over = cadence
         heardNanos = nanos
         generation++
-        cpu.heard(at, readings.cpuLoadPercent?.div(100))
-        cpuTemperature.heard(at, readings.cpuTemperatureCelsius)
-        ram.heard(at, readings.ram?.let { it.usedBytes.toDouble() / it.totalBytes.coerceAtLeast(1) })
-        gpu.heard(at, readings.gpu?.loadPercent?.div(100))
-        gpuTemperature.heard(at, readings.gpu?.temperatureCelsius)
-        vram.heard(at, readings.gpu?.let { gpu -> gpu.vramUsedBytes?.let { used -> gpu.vramTotalBytes?.takeIf { it > 0 }?.let { used.toDouble() / it } } })
-        receive.heard(at, readings.network?.receiveBytesPerSecond)
-        transmit.heard(at, readings.network?.transmitBytesPerSecond)
-        heardCores(at, readings.coreLoadPercent)
-        heardDisks(at, readings.disks)
-        heardFeed(readings.feed)
+        cpu.heard(at, readings.cpuLoadPercent?.div(100), over)
+        cpuTemperature.heard(at, readings.cpuTemperatureCelsius, over)
+        ram.heard(at, readings.ram?.let { it.usedBytes.toDouble() / it.totalBytes.coerceAtLeast(1) }, over)
+        ramUsed.heard(at, readings.ram?.usedBytes?.toDouble(), over)
+        ramAvailable.heard(at, readings.ram?.availableBytes?.toDouble(), over)
+        gpu.heard(at, readings.gpu?.loadPercent?.div(100), over)
+        gpuTemperature.heard(at, readings.gpu?.temperatureCelsius, over)
+        vram.heard(at, readings.gpu?.let { gpu -> gpu.vramUsedBytes?.let { used -> gpu.vramTotalBytes?.takeIf { it > 0 }?.let { used.toDouble() / it } } }, over)
+        vramUsed.heard(at, readings.gpu?.vramUsedBytes?.toDouble(), over)
+        receive.heard(at, readings.network?.receiveBytesPerSecond, over)
+        transmit.heard(at, readings.network?.transmitBytesPerSecond, over)
+        heardCores(at, readings.coreLoadPercent, over)
+        heardDisks(at, readings.disks, over)
+        heardFeed(readings.feed, over)
         networkScale.aim(niceCeiling(maxOf(receive.history.max(), transmit.history.max())))
         diskScale.aim(niceCeiling(maxOf(read.history.max(), write.history.max())))
     }
@@ -101,20 +126,19 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     fun step(seconds: Float) {
         for (reading in fixed) reading.glide.step(seconds)
         for (core in coreGlides) core.step(seconds)
-        for (disk in diskReadings.values) disk.step(seconds)
         for (meter in meterGlides.values) meter.step(seconds)
         networkScale.step(seconds)
         diskScale.step(seconds)
     }
 
-    private val fixed = listOf(cpu, cpuTemperature, ram, gpu, gpuTemperature, vram, receive, transmit, read, write)
+    private val fixed = listOf(cpu, cpuTemperature, ram, ramUsed, ramAvailable, gpu, gpuTemperature, vram, vramUsed, receive, transmit, read, write)
 
-    private fun heardCores(at: Instant, loads: List<Double>?) {
+    private fun heardCores(at: Instant, loads: List<Double>?, over: Float) {
         if (loads == null) {
             // Left out of this Snapshot: each core keeps its history with a gap, and eases to zero.
             for (i in coreGlides.indices) {
                 coreHistoryList[i].add(at, null)
-                coreGlides[i].aim(0f)
+                coreGlides[i].aim(0f, over = over)
             }
             return
         }
@@ -123,35 +147,27 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
             coreHistoryList.removeAt(coreHistoryList.size - 1)
         }
         while (coreGlides.size < loads.size) {
-            coreGlides.add(Glide(stiffness = 150f))
+            coreGlides.add(Glide())
             coreHistoryList.add(History(window))
         }
         loads.forEachIndexed { i, load ->
             val share = drawable(load / 100)
             coreHistoryList[i].add(at, share)
-            // Each core starts a little after the one before, so a spike ripples round the ring.
-            coreGlides[i].aim(share?.toFloat() ?: 0f, delaySeconds = i * CORE_STAGGER)
+            // Each core starts a little after the one before, so a spike ripples round the ring, and
+            // arrives as soon after as it started: all of them are there by the gap's end.
+            val delay = minOf(i * CORE_STAGGER, over / 4)
+            coreGlides[i].aim(share?.toFloat() ?: 0f, delaySeconds = delay, over = over - delay)
         }
     }
 
-    private fun heardDisks(at: Instant, disks: List<Disk>?) {
-        if (disks == null) {
-            // Left out of this Snapshot: each disk keeps its history with a gap.
-            for (disk in diskReadings.values) disk.heard(at, null)
-            read.heard(at, null)
-            write.heard(at, null)
-            return
-        }
-        diskReadings.keys.retainAll(disks.map { it.mountPoint }.toSet())
-        for (disk in disks) {
-            diskReadings.getOrPut(disk.mountPoint) { DiskTelemetry(window) }.heard(at, disk)
-        }
-        val (reading, writing) = diskTotals(disks)
-        read.heard(at, reading)
-        write.heard(at, writing)
+    private fun heardDisks(at: Instant, disks: List<Disk>?, over: Float) {
+        // Left out of this Snapshot, the totals keep their history with a gap.
+        val (reading, writing) = disks?.let(::diskTotals) ?: (null to null)
+        read.heard(at, reading, over)
+        write.heard(at, writing, over)
     }
 
-    private fun heardFeed(feed: BarFeed?) {
+    private fun heardFeed(feed: BarFeed?, over: Float) {
         // A feed left out keeps its bars where they were until it is back.
         if (feed == null) return
         val seen = HashSet<Long>()
@@ -161,7 +177,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
                     val key = meterKey(s, r)
                     seen += key
                     // A new bar fills in from empty; a known one eases from where it was.
-                    meterGlides.getOrPut(key) { Glide(stiffness = 60f) }.aim(drawable(row.value)?.toFloat()?.coerceIn(0f, 1f) ?: 0f)
+                    meterGlides.getOrPut(key) { Glide() }.aim(drawable(row.value)?.toFloat()?.coerceIn(0f, 1f) ?: 0f, over = over)
                 }
             }
         }
@@ -172,6 +188,17 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
 
     private companion object {
         const val CORE_STAGGER = 0.008f
+
+        /** The gap assumed before two Snapshots have shown one: the Host's cadence when this was written. */
+        const val DEFAULT_CADENCE = 1f
+        /**
+         * The shortest gap taken, so a glide always has some time. There is no longest: a gap a
+         * Host keeps is its cadence, however long, and the median shrugs off one that is not.
+         */
+        const val MIN_CADENCE = 0.05f
+
+        /** How many gaps the cadence is the middle of. */
+        const val CADENCE_SAMPLES = 5
     }
 }
 
@@ -212,40 +239,21 @@ fun niceCeiling(value: Float): Float {
 }
 
 /** One reading the panel draws: its history and the glide its instrument follows. */
-class Reading(window: Duration, dampingRatio: Float = 1f, stiffness: Float = 120f) {
+class Reading(window: Duration) {
     val history = History(window)
-    val glide = Glide(dampingRatio, stiffness)
+    val glide = Glide()
 
     /** The newest sample, or null when the Host left it out. */
     var latest: Float? = null
         private set
 
-    internal fun heard(at: Instant, value: Double?) {
+    /** Takes [value], sampled at [at], and eases the glide to it [over] that many seconds. */
+    internal fun heard(at: Instant, value: Double?, over: Float) {
         val shown = drawable(value)
         history.add(at, shown)
         latest = shown?.toFloat()
         // A reading that went missing eases to zero; its readout says it is unknown.
-        glide.aim(latest ?: 0f)
-    }
-}
-
-/** One disk's read and write rates, and the ceiling its small graph scales to. */
-class DiskTelemetry(window: Duration) {
-    val read = Reading(window, stiffness = 150f)
-    val write = Reading(window, stiffness = 150f)
-    val scale = Glide(stiffness = 8f, initial = MIN_SCALE)
-
-    /** Takes [disk]'s rates, or a gap when the Snapshot left the disks out. */
-    internal fun heard(at: Instant, disk: Disk?) {
-        read.heard(at, disk?.readBytesPerSecond)
-        write.heard(at, disk?.writeBytesPerSecond)
-        scale.aim(niceCeiling(maxOf(read.history.max(), write.history.max())))
-    }
-
-    internal fun step(seconds: Float) {
-        read.glide.step(seconds)
-        write.glide.step(seconds)
-        scale.step(seconds)
+        glide.aim(latest ?: 0f, over = over)
     }
 }
 
@@ -277,6 +285,12 @@ class History(val window: Duration = HISTORY_WINDOW, capacity: Int = 1_024) {
         size++
         val oldest = millis - window.toMillis()
         while (size > 0 && times[first] < oldest) drop()
+    }
+
+    /** Drops every sample. */
+    fun clear() {
+        first = 0
+        size = 0
     }
 
     fun timeAt(i: Int): Instant = Instant.ofEpochMilli(millisAt(i))

@@ -2,11 +2,11 @@ package dev.cptdawn.cockpit.panel
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,13 +16,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -30,14 +33,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -59,7 +56,9 @@ import dev.cptdawn.cockpit.Tone
 import dev.cptdawn.cockpit.Track
 import dev.cptdawn.cockpit.celsius
 import dev.cptdawn.cockpit.clockText
+import dev.cptdawn.cockpit.countText
 import dev.cptdawn.cockpit.countdown
+import dev.cptdawn.cockpit.criticalFirst
 import dev.cptdawn.cockpit.dateText
 import dev.cptdawn.cockpit.diskTotals
 import dev.cptdawn.cockpit.gib
@@ -78,10 +77,11 @@ object Grid {
     val alerts = Area(834f, 14f, 432f, 112f)
     val cpu = Area(14f, 136f, 346f, 318f)
     val gpu = Area(370f, 136f, 262f, 318f)
-    val memory = Area(642f, 136f, 312f, 318f)
-    val disks = Area(964f, 136f, 302f, 318f)
+    val memory = Area(642f, 136f, 262f, 318f)
+    val network = Area(914f, 136f, 352f, 154f)
+    val disks = Area(914f, 300f, 352f, 154f)
     val feed = listOf(Area(14f, 464f, 286f, 322f), Area(310f, 464f, 330f, 322f), Area(650f, 464f, 330f, 322f), Area(990f, 464f, 276f, 322f))
-    val all = listOf(clock, playing, alerts, cpu, gpu, memory, disks) + feed
+    val all = listOf(clock, playing, alerts, cpu, gpu, memory, network, disks) + feed
 
     /** The hero panels, which wear corner brackets. */
     val hero = listOf(cpu, gpu)
@@ -90,8 +90,8 @@ object Grid {
 private const val GIB = 1_073_741_824.0
 
 /**
- * The full view: the clock, the track and the alerts on top; the reactor, the GPU, memory and
- * network, and disks in the middle; the factory's bar feed in four columns along the bottom.
+ * The full view: the clock, the track and the alerts on top; the reactor, the GPU and memory as
+ * twin gauges, and network over disks in the middle; the factory's bar feed in four columns along the bottom.
  *
  * No glance chips here, by the owner's decision on #1 (made on #6): the glances show on Standby
  * only, and their critical ones reach this view as alerts. Its rich motion (data-driven plus calm
@@ -115,8 +115,9 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             val limits = readings.thresholds
             CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, limits, telemetry)
             GpuPanel(readings.gpu, limits, telemetry)
-            MemoryPanel(readings.ram, readings.network, limits, telemetry)
-            DisksPanel(readings.disks, telemetry, turn)
+            MemoryPanel(readings.ram, limits, telemetry)
+            NetworkPanel(readings.network, telemetry)
+            DisksPanel(readings.disks, telemetry)
             FeedPanels(feed, now, readings.utcOffset ?: zone, telemetry, turn)
         }
     }
@@ -146,18 +147,6 @@ fun Panel(area: Area, title: String?, accent: Color = Palette.mint, trailing: St
 
 @Composable
 private fun Caption(text: String, color: Color = Palette.dim, modifier: Modifier = Modifier) = Txt(text.uppercase(Locale.ROOT), Type.label.copy(color = color), modifier)
-
-/** A rate with its smaller unit, live so the still layer keeps still; it holds the room of the widest rate. */
-@Composable
-private fun Reading(readout: Readout, style: TextStyle, modifier: Modifier = Modifier, end: Boolean = false) {
-    LiveText(withUnit(readout, Type.unit), style, withUnit(Readout("00.0", "MB/s"), Type.unit), modifier, end)
-}
-
-private fun withUnit(readout: Readout, unit: TextStyle): AnnotatedString =
-    buildAnnotatedString {
-        append(readout.number)
-        withStyle(unit.toSpanStyle()) { append(" " + readout.unit) }
-    }
 
 // The top band.
 
@@ -212,7 +201,7 @@ private fun PlayingPanel(track: Track?) {
 
 @Composable
 private fun AlertsPanel(alerts: List<Alert>, turn: Long) {
-    val ordered = alerts.sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
+    val ordered = alerts.criticalFirst()
     // The panel's width less its padding. More than two lines take turns, the marker in the caption.
     val room = Grid.alerts.width - 28f
     val paging = rememberAlertPaging(ordered, room, lines = 2, gap = 8f, turn = turn, inlineMarker = false)
@@ -392,12 +381,19 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
                 HeroNumber(telemetry.cpu.glide, 100f, percentText(loadPercent))
                 Caption("Load", Palette.muted)
                 Spacer(Modifier.height(4.dp))
-                LiveText(celsius(temperatureCelsius) + " °C", Type.value.copy(color = if (heatTone == Tone.OK) Palette.cyan else heatTone.color(), textAlign = TextAlign.Center), template = "100 °C")
+                Temperature(telemetry.cpuTemperature, temperatureCelsius, heatTone)
                 Spacer(Modifier.height(3.dp))
                 TemperatureTrace(telemetry.cpuTemperature)
             }
         }
     }
+}
+
+/** A temperature counting along with its glide, cyan while it is fine and in its tone once it is hot. */
+@Composable
+private fun Temperature(reading: dev.cptdawn.cockpit.Reading, celsiusNow: Double?, tone: Tone) {
+    val color = if (tone == Tone.OK) Palette.cyan else tone.color()
+    Counter(reading.glide, Readout(celsius(celsiusNow), "°C"), { Readout(celsius(it.toDouble()), "°C") }, Readout("100", "°C"), Type.value, Type.value, color = color, unitColor = color, align = TextAlign.Center)
 }
 
 /** A temperature's last ten minutes as a slim line under its readout, scaled to the range it moved in. */
@@ -423,24 +419,30 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
     val heat = remember(limits.gpuWarnCelsius, limits.gpuCriticalCelsius) { limits.gpuHeat() }
     val heatTone = heat.tone(gpu?.temperatureCelsius)
     Panel(Grid.gpu, title = "GPU", accent = Palette.violet, trailing = if (gpu == null) "none" else null) {
-        Box(Modifier.fillMaxWidth().height(186.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().height(GAUGE), contentAlignment = Alignment.Center) {
             ArcGauge(telemetry.gpu.glide, Palette.violet, Modifier.fillMaxSize())
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 HeroNumber(telemetry.gpu.glide, 100f, percentText(gpu?.loadPercent))
                 Caption("Load", Palette.muted)
                 Spacer(Modifier.height(4.dp))
-                LiveText(celsius(gpu?.temperatureCelsius) + " °C", Type.value.copy(color = if (heatTone == Tone.OK) Palette.cyan else heatTone.color(), textAlign = TextAlign.Center), template = "100 °C")
+                Temperature(telemetry.gpuTemperature, gpu?.temperatureCelsius, heatTone)
                 Spacer(Modifier.height(3.dp))
                 TemperatureTrace(telemetry.gpuTemperature)
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Caption("VRAM")
+            Caption("VRAM", modifier = Modifier.padding(bottom = 2.dp))
             Spacer(Modifier.weight(1f))
-            val used = gpu?.vramUsedBytes
             val total = gpu?.vramTotalBytes
-            LiveText((used?.let(::gib) ?: "--") + " / " + (total?.let(::gib) ?: "--"), Type.value, template = "00.0 / 00.0", end = true)
-            Txt(" GiB", Type.unit, Modifier.padding(bottom = 1.dp))
+            val of = " / " + (total?.let(::gib) ?: "--")
+            Counter(
+                telemetry.vramUsed.glide,
+                Readout((gpu?.vramUsedBytes?.let(::gib) ?: "--") + of, "GiB"),
+                { Readout(gib(it.toLong()) + of, "GiB") },
+                Readout("00.0 / 00.0", "GiB"),
+                Type.value,
+                align = TextAlign.End,
+            )
         }
         Spacer(Modifier.height(6.dp))
         MeterBar(telemetry.vram.glide, { Palette.cyan }, Modifier.fillMaxWidth().height(6.dp))
@@ -467,121 +469,135 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
     }
 }
 
+/** The height of the GPU's and memory's gauges, so the twins line up. */
+private val GAUGE: Dp = 186.dp
+
+/**
+ * RAM as the GPU's twin: a gauge of the share in use with what that is in GiB, then what is still
+ * available, and the last ten minutes. It turns amber where the Host's RAM alert arises.
+ */
 @Composable
-private fun MemoryPanel(ram: Ram?, network: Network?, limits: Thresholds, telemetry: Telemetry) {
+private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
     val tight = limits.ramTight(ram)
     val ramColor = if (tight) Palette.amber else Palette.mint
-    val color by rememberUpdatedState(ramColor)
-    Panel(Grid.memory, title = "Memory") {
-        Spacer(Modifier.height(6.dp))
+    val total = ram?.totalBytes
+    Panel(Grid.memory, title = "Memory", trailing = total?.let { gib(it) + " GiB total" } ?: "total --") {
+        Box(Modifier.fillMaxWidth().height(GAUGE), contentAlignment = Alignment.Center) {
+            ArcGauge(telemetry.ram.glide, ramColor, Modifier.fillMaxSize())
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                HeroNumber(telemetry.ram.glide, 100f, percentText(ram?.let { it.usedBytes * 100.0 / it.totalBytes.coerceAtLeast(1) }))
+                Caption("In use", Palette.muted)
+                Spacer(Modifier.height(4.dp))
+                Counter(
+                    telemetry.ramUsed.glide,
+                    Readout(ram?.let { gib(it.usedBytes) } ?: "--", "GiB"),
+                    { Readout(gib(it.toLong()), "GiB") },
+                    Readout("000.0", "GiB"),
+                    Type.value,
+                    color = ramColor,
+                    align = TextAlign.Center,
+                )
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Caption("RAM", modifier = Modifier.padding(bottom = 4.dp))
+            Caption("Available", modifier = Modifier.padding(bottom = 2.dp))
             Spacer(Modifier.weight(1f))
-            LiveText(ram?.let { gib(it.usedBytes) } ?: "--", Type.reading, template = "000.0", end = true)
-            Txt(" / " + (ram?.let { gib(it.totalBytes) } ?: "--") + " GiB", Type.unit, Modifier.padding(bottom = 3.dp))
+            Counter(
+                telemetry.ramAvailable.glide,
+                Readout(ram?.let { gib(it.availableBytes) } ?: "--", "GiB"),
+                { Readout(gib(it.toLong()), "GiB") },
+                Readout("000.0", "GiB"),
+                Type.value,
+                color = if (tight) Palette.amber else Palette.text,
+                align = TextAlign.End,
+            )
         }
         Spacer(Modifier.height(6.dp))
-        MeterBar(telemetry.ram.glide, { color }, Modifier.fillMaxWidth().height(6.dp), sheenPhase = -0.3f)
-        Spacer(Modifier.height(6.dp))
+        MeterBar(telemetry.ram.glide, { ramColor }, Modifier.fillMaxWidth().height(6.dp), sheenPhase = -0.3f)
+        Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth()) {
-            Caption("Available", Palette.muted)
+            Caption("RAM in use", ramColor)
             Spacer(Modifier.weight(1f))
-            LiveText((ram?.let { gib(it.availableBytes) } ?: "--") + " GiB", Type.value.copy(color = if (tight) Palette.amber else Palette.dim), template = "000.0 GiB", end = true)
+            Caption("10 min", Palette.muted)
         }
         Spacer(Modifier.height(6.dp))
-        val ramSeries = remember(telemetry) { listOf(Series(telemetry.ram.history, telemetry.ram.glide, ramColor)) }
-        Graph(ramSeries, { 1f }, Modifier.fillMaxWidth().height(30.dp), grid = false, dot = false)
-        Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth().height(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Caption("Network", Palette.mint.copy(alpha = 0.9f))
-            Spacer(Modifier.weight(1f))
-            ScaleLabel { telemetry.networkScale.target }
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Txt("↓", Type.reading.copy(color = Palette.cyan), Modifier.padding(end = 6.dp))
-            Reading(rate(network?.receiveBytesPerSecond), Type.reading)
-            Spacer(Modifier.weight(1f))
-            Txt("↑", Type.reading.copy(color = Palette.violet), Modifier.padding(end = 6.dp))
-            Reading(rate(network?.transmitBytesPerSecond), Type.reading)
-        }
-        Spacer(Modifier.height(8.dp))
-        val net = remember(telemetry) { listOf(Series(telemetry.receive.history, telemetry.receive.glide, Palette.cyan), Series(telemetry.transmit.history, telemetry.transmit.glide, Palette.violet)) }
-        Graph(net, { telemetry.networkScale.value }, Modifier.fillMaxWidth().weight(1f))
+        val ramSeries = remember(telemetry, ramColor) { listOf(Series(telemetry.ram.history, telemetry.ram.glide, ramColor)) }
+        Graph(ramSeries, { 1f }, Modifier.fillMaxWidth().weight(1f))
     }
 }
 
-/** The value at the top of a rate graph. */
+/** The value at the top of a rate graph, counting as the graph's [scale] eases, so the label always tells the graph's own top. */
 @Composable
-private fun ScaleLabel(top: () -> Float) {
-    val r = rate(top().toDouble())
-    Txt("max " + r.number + " " + r.unit, Type.small)
+private fun ScaleLabel(scale: Glide) {
+    fun top(value: Float) = rate(value.toDouble()).let { Readout("max " + it.number, it.unit) }
+    Counter(scale, top(scale.target), ::top, Readout("max 00.0", "MB/s"), Type.small, Type.small, align = TextAlign.End)
+}
+
+/** One of a pair of rates a [RatePanel] shows: its caption, its colour, and the Snapshot's own number. */
+private class Flow(val caption: String, val color: Color, val reading: dev.cptdawn.cockpit.Reading, val bytesPerSecond: Double?)
+
+/**
+ * Two rates and their last ten minutes: network down and up, or disk read and write. The rates
+ * stand on the left, counting as they glide; the graph takes the rest, scaled to [scale].
+ */
+@Composable
+private fun RatePanel(area: Area, title: String, scale: Glide, first: Flow, second: Flow) {
+    Panel(area, title = title, marker = { ScaleLabel(scale) }) {
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth().weight(1f)) {
+            Column(Modifier.width(RATE_COLUMN).fillMaxHeight(), verticalArrangement = Arrangement.SpaceEvenly) {
+                RateReading(first)
+                RateReading(second)
+            }
+            Spacer(Modifier.width(12.dp))
+            val io = remember(first.reading, second.reading) { listOf(Series(first.reading.history, first.reading.glide, first.color), Series(second.reading.history, second.reading.glide, second.color)) }
+            Graph(io, { scale.value }, Modifier.weight(1f).fillMaxHeight())
+        }
+    }
+}
+
+/** How wide a [RatePanel]'s rates stand. */
+private val RATE_COLUMN: Dp = 104.dp
+
+@Composable
+private fun RateReading(flow: Flow) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.size(10.dp, 2.dp).drawBehind { drawRect(flow.color) })
+            Spacer(Modifier.width(6.dp))
+            Caption(flow.caption, flow.color)
+        }
+        Spacer(Modifier.height(3.dp))
+        Counter(flow.reading.glide, rate(flow.bytesPerSecond), { rate(it.toDouble()) }, Readout("00.0", "MB/s"), Type.reading)
+    }
+}
+
+@Composable
+private fun NetworkPanel(network: Network?, telemetry: Telemetry) {
+    RatePanel(
+        Grid.network,
+        "Network",
+        telemetry.networkScale,
+        Flow("Down", Palette.cyan, telemetry.receive, network?.receiveBytesPerSecond),
+        Flow("Up", Palette.violet, telemetry.transmit, network?.transmitBytesPerSecond),
+    )
 }
 
 /**
- * Read and write throughput: the totals, their history, and each disk's own. No storage usage
- * shows here, by the owner's decision on #1 (made on #7): a disk past its full threshold is an
- * alert only. More disks than [MAX_DISK_ROWS] take turns a page at a time, so every disk's I/O shows.
+ * Read and write throughput over every disk together, and its history. No storage usage shows
+ * here, by the owner's decision on #1 (made on #7): a disk past its full threshold is an alert
+ * only. No row per disk either, by the owner's notes on #28: the totals tell the story.
  */
 @Composable
-private fun DisksPanel(list: List<Disk>?, telemetry: Telemetry, turn: Long) {
-    val disks = list.orEmpty()
-    // Paged, a page gives a row to its marker.
-    val pages = if (disks.size <= MAX_DISK_ROWS) listOf(disks) else pagesOf(disks, MAX_DISK_ROWS - 1)
-    val page = pageAt(turn, pages.size)
-    Panel(Grid.disks, title = "Disks") {
-        Spacer(Modifier.height(6.dp))
-        val total = remember(list) { diskTotals(disks) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Caption("Read", Palette.cyan, Modifier.padding(end = 6.dp, bottom = 4.dp))
-            Reading(rate(total.first), Type.reading)
-            Spacer(Modifier.weight(1f))
-            Caption("Write", Palette.violet, Modifier.padding(end = 6.dp, bottom = 4.dp))
-            Reading(rate(total.second), Type.reading)
-        }
-        Spacer(Modifier.height(8.dp))
-        Box(Modifier.fillMaxWidth().height(96.dp)) {
-            val io = remember(telemetry) { listOf(Series(telemetry.read.history, telemetry.read.glide, Palette.cyan), Series(telemetry.write.history, telemetry.write.glide, Palette.violet)) }
-            Graph(io, { telemetry.diskScale.value }, Modifier.fillMaxSize())
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 3.dp)) {
-            Spacer(Modifier.weight(1f))
-            ScaleLabel { telemetry.diskScale.target }
-        }
-        Spacer(Modifier.height(6.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (disk in pages[page]) {
-                val t = telemetry.disks[disk.mountPoint]
-                Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Txt(disk.mountPoint, Type.feed.copy(color = Palette.dim), Modifier.width(84.dp), shrink = true)
-                    if (t != null) {
-                        val mini = remember(t) { listOf(Series(t.read.history, t.read.glide, Palette.cyan), Series(t.write.history, t.write.glide, Palette.violet)) }
-                        Graph(mini, { t.scale.value }, Modifier.width(44.dp).height(14.dp), fill = false, grid = false, dot = false)
-                    } else {
-                        Spacer(Modifier.width(44.dp))
-                    }
-                    Spacer(Modifier.weight(1f))
-                    RateCell(rate(disk.readBytesPerSecond), Palette.cyan)
-                    RateCell(rate(disk.writeBytesPerSecond), Palette.violet)
-                }
-            }
-        }
-        if (pages.size > 1) {
-            Spacer(Modifier.weight(1f))
-            Row(Modifier.fillMaxWidth()) {
-                Spacer(Modifier.weight(1f))
-                PageMarker(page, pages.size, Type.small, Palette.dim)
-            }
-        }
-    }
-}
-
-private const val MAX_DISK_ROWS = 5
-
-/** The disk totals the header shows: each device once, as the Telemetry counts them. */
-@Composable
-private fun RateCell(readout: Readout, color: Color) {
-    LiveText(withUnit(readout, Type.small), Type.feedValue.copy(color = color), withUnit(Readout("00.0", "MB/s"), Type.small), Modifier.width(72.dp), end = true)
+private fun DisksPanel(disks: List<Disk>?, telemetry: Telemetry) {
+    val total = remember(disks) { disks?.let(::diskTotals) ?: (null to null) }
+    RatePanel(
+        Grid.disks,
+        "Disks",
+        telemetry.diskScale,
+        Flow("Read", Palette.cyan, telemetry.read, total.first),
+        Flow("Write", Palette.violet, telemetry.write, total.second),
+    )
 }
 
 // The bar feed.
@@ -619,8 +635,13 @@ private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, teleme
     }
 }
 
-/** Rows a feed column holds (a section header counts as one). */
+/** Rows a feed column holds (a section header counts as one), less the gaps between its sections. */
 private const val FEED_ROWS = 16
+
+/** A feed row's and a gap's height, in design dp, and a column's room in all. */
+private const val ROW_DP = 17f
+private const val GAP_DP = 6f
+private const val COLUMN_DP = FEED_ROWS * ROW_DP
 
 /**
  * A run of one section's rows as a feed column shows it: a section taller than a column goes on in
@@ -637,26 +658,30 @@ data class FeedColumn(val pages: List<List<FeedBlock>>) {
     val blocks: List<FeedBlock> get() = pages.first()
 }
 
-private val SECTION_GAP: Dp = 6.dp
-private val ROW: Dp = 17.dp
+private val SECTION_GAP: Dp = GAP_DP.dp
+private val ROW: Dp = ROW_DP.dp
+
+/** How tall [blocks] stand in a column: each header and row, and the gaps between the blocks. */
+private fun heightOf(blocks: List<FeedBlock>): Float = blocks.sumOf { 1 + it.rows.size } * ROW_DP + (blocks.size - 1).coerceAtLeast(0) * GAP_DP
 
 /**
- * The feed's sections in [count] columns of [FEED_ROWS] rows each (a header takes one; a [stale]
- * feed's first column gives one to its notice), in the factory's order. When whole sections fit,
+ * The feed's sections in [count] columns of [FEED_ROWS] rows each (a header takes one, the gaps
+ * between sections take their share, and a [stale] feed's first column gives a row to its
+ * notice), in the factory's order. When whole sections fit,
  * they split where the tallest column is shortest. When they do not, the rows flow on from column
  * to column, a section going on in the next under its header again; what the last column cannot
  * hold goes on in pages of it, each giving a row to its page marker, so no row is ever lost.
  */
 fun feedColumns(sections: List<Section>, count: Int, stale: Boolean = false): List<FeedColumn> {
     if (sections.isEmpty() || count <= 0) return emptyList()
-    val room = List(count) { if (it == 0 && stale) FEED_ROWS - 1 else FEED_ROWS }
+    val room = List(count) { if (it == 0 && stale) COLUMN_DP - ROW_DP else COLUMN_DP }
     val whole = sections.mapIndexed { s, section -> FeedBlock(section, s, 0, section.rows, continued = false) }
     val balanced = balance(whole, count)
-    if (balanced.withIndex().all { (j, column) -> column.sumOf { 1 + it.rows.size } <= room[j] }) return balanced.map { FeedColumn(listOf(it)) }
+    if (balanced.withIndex().all { (j, column) -> heightOf(column) <= room[j] }) return balanced.map { FeedColumn(listOf(it)) }
     val flowed = flow(sections, room)
     if (flowed.size <= count) return flowed.map { FeedColumn(listOf(it)) }
     // Paged: the last column's pages each give a row to the marker.
-    val paged = flow(sections, room.dropLast(1) + (room.last() - 1))
+    val paged = flow(sections, room.dropLast(1) + (room.last() - ROW_DP))
     return paged.take(count - 1).map { FeedColumn(listOf(it)) } + FeedColumn(paged.drop(count - 1))
 }
 
@@ -687,23 +712,25 @@ private fun balance(blocks: List<FeedBlock>, count: Int): List<List<FeedBlock>> 
     return out
 }
 
-/** Every row in order, filling each column's [room] before the next; past the last column, more of its room, as many as it takes. */
-private fun flow(sections: List<Section>, room: List<Int>): List<List<FeedBlock>> {
+/** Every row in order, filling each column's [room] (in dp) before the next; past the last column, more of its room, as many as it takes. */
+private fun flow(sections: List<Section>, room: List<Float>): List<List<FeedBlock>> {
     fun roomOf(column: Int) = room[minOf(column, room.lastIndex)]
     val columns = mutableListOf(ArrayList<FeedBlock>())
     var left = roomOf(0)
     for ((s, section) in sections.withIndex()) {
         var first = 0
         do {
-            // A header needs a row under it, unless the section has none.
-            val need = if (section.rows.size > first) 2 else 1
+            // A block under another stands a gap below it; a header needs a row under it, unless the section has none.
+            var gap = if (columns.last().isEmpty()) 0f else GAP_DP
+            val need = gap + ROW_DP * (if (section.rows.size > first) 2 else 1)
             if (left < need) {
                 columns += ArrayList<FeedBlock>()
                 left = roomOf(columns.lastIndex)
+                gap = 0f
             }
-            val take = minOf(section.rows.size - first, left - 1)
+            val take = minOf(section.rows.size - first, ((left - gap) / ROW_DP).toInt() - 1)
             columns.last().add(FeedBlock(section, s, first, section.rows.subList(first, first + take), continued = first > 0))
-            left -= 1 + take
+            left -= gap + (1 + take) * ROW_DP
             first += take
         } while (first < section.rows.size)
     }
@@ -745,16 +772,48 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?) {
                 val color = row.tone.color()
                 // Eases to each Snapshot's value; between them it costs no frame.
                 if (bar != null) MeterBar(bar, { color }, Modifier.weight(1f).height(4.dp), sheen = false) else Spacer(Modifier.weight(1f))
-                Txt(withGlyphs(row.text), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 8.dp), shrink = true)
+                Txt(withGlyphs(countingText(row.text)), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 8.dp), shrink = true)
                 row.until?.let { Countdown(it, now) }
             }
             is FeedRow.Text -> {
                 Txt(withGlyphs(row.label), Type.feed, shrink = true)
                 Spacer(Modifier.weight(1f))
-                Txt(withGlyphs(row.text), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 10.dp), shrink = true)
+                Txt(withGlyphs(countingText(row.text)), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 10.dp), shrink = true)
             }
         }
     }
+}
+
+/**
+ * [text] counting from the last text it showed: a feed value or glance whose numbers change ("3%"
+ * to "32%") counts over the gap between Snapshots, as its bar glides. It recomposes only while it counts,
+ * and not at all in the live pass, which does not draw it.
+ */
+@Composable
+internal fun countingText(text: String): String {
+    if (LocalPass.current == Pass.LIVE) return text
+    val motion = LocalMotion.current
+    var shown by remember { mutableStateOf(text) }
+    LaunchedEffect(text) {
+        val from = shown
+        if (countText(from, text, 0f) == text) {
+            shown = text
+            return@LaunchedEffect
+        }
+        // The bar's own curve: eased over the gap, from rest to rest.
+        val ease = Glide()
+        ease.aim(1f, over = motion.telemetry.cadence)
+        var last = 0L
+        while (ease.moving) {
+            withFrameNanos { nanos ->
+                if (last != 0L) ease.step(((nanos - last) / 1e9f).coerceAtMost(0.1f))
+                last = nanos
+            }
+            shown = countText(from, text, ease.value)
+        }
+        shown = text
+    }
+    return shown
 }
 
 /** A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each second. */

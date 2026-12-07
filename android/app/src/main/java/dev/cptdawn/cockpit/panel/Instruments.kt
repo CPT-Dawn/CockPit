@@ -32,9 +32,16 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Glide
+import dev.cptdawn.cockpit.Readout
+import dev.cptdawn.cockpit.HISTORY_WINDOW
 import dev.cptdawn.cockpit.History
+import java.time.Duration
+import java.time.Instant
 import dev.cptdawn.cockpit.Ram
 import dev.cptdawn.cockpit.Thresholds
 import dev.cptdawn.cockpit.Tone
@@ -465,7 +472,7 @@ class Haze(val histories: () -> List<History>, val color: Color)
 
 /**
  * A history graph: each series scrolls left at constant speed as the Host's time runs, its newest
- * point gliding in at the right edge where a live dot pulses. [scale] is the value at the top and
+ * sample drawn by the head, which glides in at the right edge where a live dot pulses. [scale] is the value at the top and
  * [floor] the value at the bottom; a [haze] draws faint lines behind the series. The lines are
  * drawn once a Snapshot into a kept picture that each frame only slides, so their cost does not
  * grow with the history.
@@ -508,6 +515,10 @@ fun Graph(
                 // along (and stretches it while the scale eases), so the lines cost nothing a frame however
                 // long the history grows. Only the heads and their dots are drawn each frame.
                 val traces = ArrayList<Trace>()
+                val paths = ArrayList<LinePath>()
+                // Where each head stood on the last frame: the Host's time and value, NaN before any.
+                val headMs = ArrayList<Double>()
+                val headValue = ArrayList<Float>()
                 val hazes = ArrayList<Trace>()
                 val fills = HashMap<Color, android.graphics.Shader>()
                 val pad = 4.dp.toPx()
@@ -529,12 +540,20 @@ fun Graph(
                         builtTop = top
                         val histories = currentHaze?.histories().orEmpty()
                         while (hazes.size < histories.size) hazes.add(Trace(w, h, windowSeconds, 1.dp.toPx(), pitch = 6f))
-                        while (traces.size < current.size) traces.add(Trace(w, h, windowSeconds, 1.6.dp.toPx()))
+                        while (traces.size < current.size) {
+                            traces.add(Trace(w, h, windowSeconds, 1.6.dp.toPx()))
+                            paths.add(LinePath(Duration.ofMillis((windowSeconds * 1000).toLong() + 60_000)))
+                            headMs.add(Double.NaN)
+                            headValue.add(Float.NaN)
+                        }
                         for ((i, history) in histories.withIndex()) if (history.size > 0) hazes[i].update(history, generation, bottom, top, currentHaze!!.color, null)
                         for ((i, s) in current.withIndex()) {
                             if (s.history.size == 0) continue
                             val shade = if (fill) fills.getOrPut(s.color) { android.graphics.LinearGradient(0f, 0f, 0f, h, s.color.copy(alpha = 0.24f).argb(), 0, android.graphics.Shader.TileMode.CLAMP) } else null
-                            traces[i].update(s.history, generation, bottom, top, s.color, shade)
+                            // The line keeps what its head drew; the head brings the newest sample in.
+                            val path = paths[i]
+                            path.follow(s.history, headMs[i], headValue[i])
+                            if (path.drawn.size > 0) traces[i].update(path.drawn, generation, bottom, top, s.color, shade, kept = path.drawn.size) else traces[i].update(s.history, generation, bottom, top, s.color, shade)
                         }
                         anchor = current.indices.filter { current[it].history.size > 0 }.maxOfOrNull { traces[it].anchor } ?: 0L
                         plate.eraseColor(0)
@@ -563,12 +582,21 @@ fun Graph(
                             if (s.history.size == 0 || i >= traces.size) continue
                             val trace = traces[i]
                             val headY = h - h * ((s.head.value - bottom) / (top - bottom)).coerceIn(0f, 1.04f)
-                            if (!trace.lastY.isNaN()) {
+                            // The head walks from the picture's last sample to the newest over the gap, so
+                            // it settles exactly where the next picture draws that sample: nothing jumps.
+                            val newest = s.history.millisAt(s.history.size - 1)
+                            val from = if (paths[i].drawn.size > 0) trace.anchor else newest
+                            val walked = headMillis(from, newest, now, motion.telemetry.cadence)
+                            val headX = (w - (now - walked) * pxPerMs).toFloat()
+                            headMs[i] = walked
+                            headValue[i] = if (s.history.valueAt(s.history.size - 1).isNaN()) Float.NaN else s.head.value
+                            // The line runs on from the picture's last point to the head, unless either is a gap.
+                            if (!trace.lastY.isNaN() && !s.history.valueAt(s.history.size - 1).isNaN()) {
                                 val lastY = h - (h - trace.lastY) * stretch
-                                drawLine(s.color, Offset(shift + ((trace.anchor - anchor) * pxPerMs).toFloat() + trace.lastX, lastY), Offset(w, headY), 1.6.dp.toPx(), StrokeCap.Round)
+                                drawLine(s.color, Offset(shift + ((trace.anchor - anchor) * pxPerMs).toFloat() + trace.lastX, lastY), Offset(headX, headY), 1.6.dp.toPx(), StrokeCap.Round)
                             }
                             if (dot) {
-                                val at = Offset(w - 1.dp.toPx(), headY)
+                                val at = Offset(minOf(headX, w - 1.dp.toPx()), headY)
                                 val ripple = motion.cycle(2.8)
                                 if (ripple < 0.5f) {
                                     // One circle, scaled: a radius that changed every frame would be re-tessellated every frame.
@@ -587,8 +615,57 @@ fun Graph(
 }
 
 /**
- * One series' strokes in its newest sample's frame: x is 0 there and negative into the past. A
- * point stands for each [pitch] pixels of time; the buffers grow to hold every one.
+ * The points a graph's line has passed through, which its next picture draws: each sample but the
+ * newest, except where a Snapshot came before the head reached its sample: there, the point where
+ * the head stood. So a new picture never redraws what the head already drew.
+ */
+internal class LinePath(window: Duration = HISTORY_WINDOW) {
+    val drawn = History(window)
+
+    /** The newest sample when the path last followed, which the head was bringing in. */
+    private var through = Long.MIN_VALUE
+
+    /**
+     * Takes in a new Snapshot's [samples]; [headMillis] and [headValue] are where the head stood on
+     * the last frame (the Host's time, the value), NaN when it stood nowhere or in a gap.
+     */
+    fun follow(samples: History, headMillis: Double, headValue: Float) {
+        if (samples.size == 0) return
+        val newest = samples.millisAt(samples.size - 1)
+        if (newest == through) return
+        if (through == Long.MIN_VALUE || through > newest || headMillis.isNaN()) {
+            // Fresh, or the Host's clock went back: every sample but the newest.
+            drawn.clear()
+            for (i in 0 until samples.size - 1) drawn.add(Instant.ofEpochMilli(samples.millisAt(i)), samples.valueAt(i).orNull())
+        } else {
+            drawn.add(Instant.ofEpochMilli(headMillis.toLong()), headValue.orNull())
+            // Samples that came and went between two frames, as they are.
+            for (i in 0 until samples.size - 1) {
+                val t = samples.millisAt(i)
+                if (t > through) drawn.add(Instant.ofEpochMilli(t), samples.valueAt(i).orNull())
+            }
+        }
+        through = newest
+    }
+
+    private fun Float.orNull(): Double? = if (isNaN()) null else toDouble()
+}
+
+/**
+ * Where on the Host's clock a graph's head stands at [now]: it walks from the last sample the
+ * picture holds, [kept], to the [newest] over the gap between Snapshots, then rests there.
+ */
+internal fun headMillis(kept: Long, newest: Long, now: Double, cadenceSeconds: Float): Double {
+    val walked = ((now - newest) / (cadenceSeconds * 1000.0)).coerceIn(0.0, 1.0)
+    return kept + (newest - kept) * walked
+}
+
+/**
+ * One series' strokes up to the sample before its newest, in that sample's frame: x is 0 there and
+ * negative into the past. The newest is the live head's to draw: the line grows from here to the
+ * head as its glide eases there, rather than jumping to the new value when it lands. A point
+ * stands for each [pitch] pixels of time, the bucket's peak, except the last, which is its sample
+ * exactly, where the head came to rest; the buffers grow to hold every one.
  */
 internal class Trace(private val w: Float, private val h: Float, private val windowSeconds: Float, private val stroke: Float, private val pitch: Float = 1.5f) {
     private var line = FloatArray(4 * 256)
@@ -619,7 +696,8 @@ internal class Trace(private val w: Float, private val h: Float, private val win
         strokeCap = android.graphics.Paint.Cap.BUTT
     }
 
-    fun update(history: History, generation: Int, floor: Float, top: Float, color: Color, fill: android.graphics.Shader?) {
+    /** Draws [history]'s first [kept] samples: by default all but the newest, which the head brings in. */
+    fun update(history: History, generation: Int, floor: Float, top: Float, color: Color, fill: android.graphics.Shader?, kept: Int = history.size - 1) {
         val span = top - floor
         if (builtFor == generation && abs(builtScale - top) <= span * 0.004f && abs(builtFloor - floor) <= span * 0.004f) return
         builtFor = generation
@@ -627,7 +705,7 @@ internal class Trace(private val w: Float, private val h: Float, private val win
         builtFloor = floor
         linePaint.color = color.argb()
         areaPaint.shader = fill
-        anchor = history.millisAt(history.size - 1)
+        anchor = history.millisAt(if (kept > 0) kept - 1 else history.size - 1)
         // One point per bucket of time, the bucket's highest sample, so a spike survives and the line holds still as it scrolls.
         val bucketMs = max(1_000L, (windowSeconds * 1000 / (w / pitch)).toLong())
         column = bucketMs * pxPerMs
@@ -664,10 +742,11 @@ internal class Trace(private val w: Float, private val h: Float, private val win
             px = x
             py = y
         }
-        for (i in 0 until history.size) {
+        for (i in 0 until kept) {
             val t = history.millisAt(i)
             if (t < oldest) continue
-            val b = t / bucketMs
+            // The last sample kept stands alone, exactly where the head rested on it.
+            val b = if (i == kept - 1) Long.MAX_VALUE else t / bucketMs
             if (b != bucket) {
                 flush()
                 bucket = b
@@ -679,7 +758,7 @@ internal class Trace(private val w: Float, private val h: Float, private val win
         }
         flush()
         lastX = x
-        lastY = if (history.valueAt(history.size - 1).isNaN()) Float.NaN else py
+        lastY = if (kept == 0 || history.valueAt(kept - 1).isNaN()) Float.NaN else py
     }
 
     fun drawOn(canvas: android.graphics.Canvas) {
@@ -724,6 +803,63 @@ class Glyphs(private val measurer: TextMeasurer, private val style: TextStyle) {
             at += w
         }
     }
+}
+
+/** A readout as one line of text: its number, then its unit after a space. */
+fun Readout.text(): String = if (unit.isEmpty()) number else "$number $unit"
+
+/**
+ * A number that counts from its old value to its new one as its [glide] eases, its unit set in
+ * [unitStyle]: drawn each frame from glyphs measured once, so nothing is laid out per frame.
+ * [format] writes the glide's value; at rest, or while the reading is unknown, it shows [shown],
+ * the Snapshot's own readout, which is also what a test's audit reads. It takes the room
+ * [template] needs, so the layout never moves, and draws in the live pass only.
+ */
+@Composable
+fun Counter(
+    glide: Glide,
+    shown: Readout,
+    format: (Float) -> Readout,
+    template: Readout,
+    style: TextStyle,
+    unitStyle: TextStyle = Type.unit,
+    modifier: Modifier = Modifier,
+    color: Color = style.color,
+    unitColor: Color = unitStyle.color,
+    align: TextAlign = TextAlign.Start,
+) {
+    val motion = LocalMotion.current
+    val digits = rememberGlyphs(style)
+    val units = rememberGlyphs(unitStyle)
+    val latest by rememberUpdatedState(shown)
+    val write by rememberUpdatedState(format)
+    val tint by rememberUpdatedState(color)
+    val unitTint by rememberUpdatedState(unitColor)
+    fun widthOf(r: Readout) = digits.width(r.number) + if (r.unit.isEmpty()) 0f else units.width(" " + r.unit)
+    val room = widthOf(template)
+    val density = LocalDensity.current
+    Spacer(
+        with(density) { modifier.size(room.toDp(), digits.height.toDp()) }
+            .then(auditedText(shown.text(), overflows = widthOf(shown) > room + 1))
+            .live {
+                onDrawBehind {
+                    // A new Snapshot wakes it; it follows its glide frame by frame only while the glide moves.
+                    motion.beat()
+                    val now = latest
+                    val moving = glide.moving && !now.number.startsWith("--")
+                    if (moving) motion.frame()
+                    val r = if (moving) write(glide.value) else now
+                    val w = widthOf(r)
+                    val x = when (align) {
+                        TextAlign.End, TextAlign.Right -> size.width - w
+                        TextAlign.Center -> (size.width - w) / 2
+                        else -> 0f
+                    }
+                    digits.draw(this, r.number, x, 0f, tint)
+                    if (r.unit.isNotEmpty()) units.draw(this, " " + r.unit, x + digits.width(r.number), digits.of('0').firstBaseline - units.of('0').firstBaseline, unitTint)
+                }
+            },
+    )
 }
 
 @Composable

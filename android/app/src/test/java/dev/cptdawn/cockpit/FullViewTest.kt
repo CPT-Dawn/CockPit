@@ -76,11 +76,11 @@ class FullViewTest {
             // The reactor: load, core count, temperature.
             "38%", "4 CORES", "72 °C",
             // The GPU: load, temperature, VRAM.
-            "23%", "52 °C", "2.0 / 8.0",
-            // RAM used of total, and available.
-            "19.3", " / 31.1 GiB", "11.7 GiB",
-            // Network down and up; disk read and write, in total and per disk.
-            "2.0 MB/s", "300 kB/s", "1.0 MB/s", "0 B/s",
+            "23%", "52 °C", "2.0 / 8.0 GiB",
+            // Memory: the share in use, used, available and the total.
+            "62%", "19.3 GiB", "11.7 GiB", "31.1 GIB TOTAL",
+            // Network down and up; disk read and write in total.
+            "2.0 MB/s", "300 kB/s", "1.0 MB/s",
             // The track.
             "NOW PLAYING", "Song A", "Artist One, Artist Two  ·  Album A",
             // The alerts: the feed's two critical items.
@@ -88,9 +88,10 @@ class FullViewTest {
             // The bar feed: every section and row.
             "CLAUDE", "5h", "3%", "weekly", "32%", "FACTORY", "lead-a", "waiting: ci OWNER/REPO#1198", "lead-b", "working", "queue", "empty", "CI", "runners", "9/10 busy",
         )
-        // Each disk by its mount point, as the contract's example names them.
+        assertEquals(emptyList<String>(), expected.filterNot { it in texts })
+        // The disks show their totals only, no row per disk.
         val mounts = readings("v1/full.json").disks.orEmpty().map { it.mountPoint }
-        assertEquals(emptyList<String>(), (expected + mounts).filterNot { it in texts })
+        assertEquals(emptyList<String>(), mounts.filter { it in texts })
     }
 
     @Test
@@ -134,10 +135,9 @@ class FullViewTest {
         val turns = shownOverTurns(busy, 2)
         val texts = turns[0]
         assertTrue("the reactor counts every core: ${texts.filter { it.endsWith("CORES") }}", "24 CORES" in texts)
-        // Seven disks take turns, four and three: every disk's I/O shows, and none is only counted.
-        assertTrue("the disks' page marker: ${turns[0].filter { "/" in it }}", "1/2" in turns[0] && "2/2" in turns[1])
-        assertEquals(List(7) { "archive-$it" }, turns.flatMap { shown -> shown.filter { it.startsWith("archive-") } })
-        assertTrue(turns.flatten().none { it.startsWith("+") })
+        // Seven disks at full tilt: their totals fit, and no disk takes a row of its own.
+        assertTrue("the disk totals: ${texts.filter { "B/s" in it }}", "6.99 GB/s" in texts && "14.7 GB/s" in texts)
+        assertTrue(turns.flatten().none { it.startsWith("archive-") || it.startsWith("+") })
     }
 
     @Test
@@ -178,6 +178,14 @@ class FullViewTest {
         assertEquals(emptyList<String>(), texts.filter { it.startsWith("+") })
         // The PC's zone is +05:30.
         assertTrue("a stale section says since when: ${texts.filter { "stale" in it }}", "stale since 22:35" in texts)
+    }
+
+    @Test
+    fun manySmallSectionsFitTheirColumnsWithTheGapsBetweenThem() {
+        // Eight one-row sections a column: sixteen rows and the seven gaps between them.
+        val sections = List(32) { Section("S$it", listOf(Row.Text("row $it", "ok", Tone.OK))) }
+        val turns = shownOverTurns(readings("v1/full.json").copy(feed = BarFeed(stale = false, chips = emptyList(), sections = sections)), 3)
+        assertEquals(emptyList<String>(), List(32) { "row $it" }.filterNot { row -> turns.any { row in it } })
     }
 
     @Test
