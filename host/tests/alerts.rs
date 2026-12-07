@@ -337,7 +337,7 @@ fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
             {"id":"ci","label":"z","text":"1 failing","tone":"warn"}],
           "sections":[
             {"id":"agy","title":"agy","rows":[
-              {"kind":"meter","label":"5h","value":0.4,"text":"40%","tone":"ok"},
+              {"kind":"meter","label":"5h","value":0.97,"text":"97%","tone":"critical"},
               {"kind":"meter","label":"weekly","value":0.99,"text":"99%","tone":"critical"}]},
             {"id":"ci","title":"CI","rows":[
               {"kind":"meter","label":"runners","value":0.9,"text":"9/10 busy","tone":"critical"}]}]}"#,
@@ -357,6 +357,8 @@ fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
         feed,
         vec![
             ("glance:agy".into(), "critical".into(), "agy 99%".into()),
+            // Another reading of the item, so an alert of its own.
+            ("feed:agy:5h".into(), "critical".into(), "agy 5h 97%".into()),
             (
                 "feed:ci:runners".into(),
                 "critical".into(),

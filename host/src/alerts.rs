@@ -216,8 +216,8 @@ fn heat(was: Option<Tone>, celsius: f64, warn: f64, critical: f64) -> Option<Ton
 }
 
 /// Every glance and row of the bar feed with the critical tone, in the feed's order: one per
-/// item, so the rows of a section whose glance (the same id) is critical raise none of their
-/// own, as the glance already calls the item out.
+/// item, so a critical row that shows what its section's critical glance (the same id) shows,
+/// the same text, raises none of its own: the glance already calls it out.
 ///
 /// The feed is the factory's to shape, and JSON holds values no Rust type does (a number such
 /// as 1e400 no f64 holds), so it is walked as raw JSON, one level at a time, and only the
@@ -235,7 +235,7 @@ fn feed_alerts(feed: &RawValue) -> Vec<Alert> {
         if glance.critical() {
             let shown = join(&[&id, &glance.text("text")]);
             alerts.push(alert(&source, Tone::Critical, shown));
-            called.push(id);
+            called.push((id, glance.text("text")));
         }
     }
     for section in feed.list("sections").iter().map(|raw| Item::read(raw)) {
@@ -243,7 +243,10 @@ fn feed_alerts(feed: &RawValue) -> Vec<Alert> {
         for row in section.list("rows").iter().map(|raw| Item::read(raw)) {
             let label = row.text("label");
             let source = names.name("feed", &[&id, &label]);
-            if row.critical() && !called.contains(&id) {
+            let shown_by_glance = called
+                .iter()
+                .any(|(glance, text)| *glance == id && *text == row.text("text"));
+            if row.critical() && !shown_by_glance {
                 let shown = join(&[&title, &label, &row.text("text")]);
                 alerts.push(alert(&source, Tone::Critical, shown));
             }
