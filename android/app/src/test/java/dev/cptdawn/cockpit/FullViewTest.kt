@@ -128,16 +128,48 @@ class FullViewTest {
             network = Network(940_000_000.0, 2_100_000_000.0),
             disks = List(7) { Disk("archive-$it", 1_000_000_000_000, 920_000_000_000, 80_000_000_000, 999_000_000.0, 2_100_000_000.0) },
             uptimeSeconds = 99 * 86_400 + 23 * 3_600,
-            track = Track("Weightless (Ambient Transmissions Vol. 2)", listOf("Marconi Union", "Just Mustard"), "Weightless (Ambient Transmissions)", playing = false),
+            track = Track("Weightless (Ambient Transmissions Vol. 2)", listOf("Marconi Union", "Just Mustard"), "Weightless (Ambient Transmissions)", playing = false, positionMs = 4_861_000, lengthMs = 28_800_000),
             alerts = listOf(Alert(Tone.WARN, "CPU 96 °C"), Alert(Tone.CRITICAL, "agy weekly 99 %"), Alert(Tone.WARN, "Tablet 46 °C"), Alert(Tone.WARN, "RAM 1.3 GB")),
             feed = feed,
         )
         val turns = shownOverTurns(busy, 2)
         val texts = turns[0]
         assertTrue("the reactor counts every core: ${texts.filter { it.endsWith("CORES") }}", "24 CORES" in texts)
+        assertTrue("the long track's bar: $texts", "1:21:01" in texts && "8:00:00" in texts)
         // Seven disks at full tilt: their totals fit, and no disk takes a row of its own.
         assertTrue("the disk totals: ${texts.filter { "B/s" in it }}", "6.99 GB/s" in texts && "14.7 GB/s" in texts)
         assertTrue(turns.flatten().none { it.startsWith("archive-") || it.startsWith("+") })
+    }
+
+    @Test
+    fun aRecordingShowsItsElapsedAndTotalTimesBeneathTheTrack() {
+        val base = readings("v1/full.json")
+        val texts = shown(base.copy(track = base.track!!.copy(playing = false)))
+        assertEquals(emptyList<String>(), listOf("PAUSED", "Song A", "1:01", "3:35").filterNot { it in texts })
+        assertTrue("LIVE" !in texts)
+    }
+
+    @Test
+    fun aLiveStreamShowsLiveWithALongTitleAndNoLength() {
+        val base = readings("v1/full.json")
+        val live = Track("Night Radio: beats to relax and study to", listOf("Night Radio", "Many Hands"), "Live from the night shift", playing = true, positionMs = 5_423_000)
+        val texts = shown(base.copy(track = live))
+        assertTrue(texts.toString(), "LIVE" in texts)
+        assertTrue("the elapsed time shows: $texts", texts.any { it.startsWith("1:30:") })
+        assertTrue("no length is made up: $texts", texts.none { it == "0:00" || it == "3:35" })
+    }
+
+    @Test
+    fun aPlayerWithoutAPositionShowsNoBar() {
+        val base = readings("v1/full.json")
+        val texts = shown(base.copy(track = base.track!!.copy(positionMs = null)))
+        assertTrue(texts.toString(), "Song A" in texts && texts.none { it == "LIVE" || it == "3:35" || it.startsWith("1:0") })
+    }
+
+    @Test
+    fun nothingPlayingShowsNoBar() {
+        val texts = shown(readings("v1/full.json").copy(track = null))
+        assertTrue(texts.toString(), "NOTHING PLAYING" in texts && texts.none { it == "LIVE" || it == "3:35" || it.startsWith("1:0") })
     }
 
     @Test

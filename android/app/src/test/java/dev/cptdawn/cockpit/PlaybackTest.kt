@@ -1,0 +1,135 @@
+package dev.cptdawn.cockpit
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The playback bar's model on a test clock: nanoseconds on the tablet's monotonic timeline, as the frame clock gives them. */
+class PlaybackTest {
+    private val second = 1_000_000_000L
+
+    private fun song(positionMs: Long?, playing: Boolean = true, lengthMs: Long? = 215_000, rate: Double = 1.0, title: String = "Song A") =
+        Track(title, listOf("Artist One"), "Album A", playing, positionMs = positionMs, lengthMs = lengthMs, rate = rate)
+
+    @Test
+    fun theFillRunsOnAtTheRateWhilePlaying() {
+        val playback = Playback()
+        playback.heard(song(30_000), nanos = 5 * second)
+
+        assertEquals(30_000.0, playback.positionMs(5 * second), 0.5)
+        assertEquals(32_000.0, playback.positionMs(7 * second), 0.5)
+        assertEquals(32_000f / 215_000f, playback.fraction(7 * second)!!, 1e-6f)
+
+        playback.heard(song(32_000, rate = 1.5), nanos = 7 * second)
+        assertEquals(35_000.0, playback.positionMs(9 * second), 0.5)
+    }
+
+    @Test
+    fun theFillHoldsWhilePaused() {
+        val playback = Playback()
+        playback.heard(song(30_000, playing = false), nanos = 0)
+
+        assertEquals(30_000.0, playback.positionMs(0), 0.5)
+        assertEquals(30_000.0, playback.positionMs(60 * second), 0.5)
+        assertFalse(playback.playing)
+    }
+
+    @Test
+    fun theFillStopsAtTheEndOfTheTrack() {
+        val playback = Playback()
+        playback.heard(song(214_000), nanos = 0)
+
+        assertEquals(215_000.0, playback.positionMs(10 * second), 0.5)
+        assertEquals(1f, playback.fraction(10 * second)!!, 1e-6f)
+    }
+
+    @Test
+    fun aSnapshotThatCorrectsDriftMovesTheFillWithoutAJump() {
+        val playback = Playback()
+        playback.heard(song(30_000), nanos = 0)
+        // Two seconds on, the player is 400 ms further than the tablet ran it.
+        playback.heard(song(32_400), nanos = 2 * second)
+
+        assertEquals("no jump as it arrives", 32_000.0, playback.positionMs(2 * second), 0.5)
+        // Each frame moves the fill on by little more than the time that passed, never at once.
+        var last = playback.positionMs(2 * second)
+        for (frame in 1..120) {
+            val now = 2 * second + frame * second / 60
+            val step = playback.positionMs(now) - last
+            assertTrue("frame $frame moved $step ms", step in 0.0..40.0)
+            last = playback.positionMs(now)
+        }
+        assertEquals("caught up a few seconds on", 37_400.0, playback.positionMs(7 * second), 5.0)
+    }
+
+    @Test
+    fun aSeekMovesTheFillQuicklyToItsNewPlace() {
+        val playback = Playback()
+        playback.heard(song(30_000), nanos = 0)
+        playback.heard(song(100_000), nanos = 2 * second)
+
+        // It sets off from where it was, rather than jumping in one frame...
+        val first = playback.positionMs(2 * second + second / 60)
+        assertTrue("one frame on it is at $first", first < 95_000)
+        // ...and is there within half a second, not sweeping across over seconds.
+        assertEquals(100_500.0, playback.positionMs(2 * second + second / 2), 700.0)
+        assertEquals(101_000.0, playback.positionMs(3 * second), 50.0)
+    }
+
+    @Test
+    fun aNewTrackMovesTheFillQuicklyToItsPlace() {
+        val playback = Playback()
+        playback.heard(song(200_000), nanos = 0)
+        playback.heard(song(0, title = "Song B"), nanos = 2 * second)
+
+        assertTrue(playback.positionMs(2 * second + second / 60) > 10_000)
+        assertEquals(1_000.0, playback.positionMs(3 * second), 50.0)
+    }
+
+    @Test
+    fun aLiveStreamHasNoLengthAndNoFill() {
+        val playback = Playback()
+        playback.heard(song(5_423_000, lengthMs = null), nanos = 0)
+
+        assertTrue(playback.live)
+        assertNull(playback.fraction(second))
+        assertEquals(5_424_000.0, playback.positionMs(second), 0.5)
+    }
+
+    @Test
+    fun theBarUnfoldsForATrackWithAPositionAndFoldsAwayWhenNothingPlays() {
+        val playback = Playback()
+        playback.heard(song(30_000), nanos = 0)
+        assertTrue(playback.shown)
+        playback.step(2f)
+        assertEquals(1f, playback.unfold.value, 1e-6f)
+
+        playback.heard(null, nanos = 2 * second)
+        assertFalse(playback.shown)
+        playback.step(0.1f)
+        val folding = playback.unfold.value
+        assertTrue("it folds, not vanishes: $folding", folding in 0.05f..0.95f)
+        playback.step(2f)
+        assertEquals(0f, playback.unfold.value, 1e-6f)
+    }
+
+    @Test
+    fun aPlayerWithoutAPositionShowsNoBar() {
+        val playback = Playback()
+        playback.heard(song(null), nanos = 0)
+
+        assertFalse(playback.shown)
+        playback.step(2f)
+        assertEquals(0f, playback.unfold.value, 1e-6f)
+    }
+
+    @Test
+    fun playTimesReadAsMinutesAndSecondsAndHoursPastOne() {
+        assertEquals("0:00", playTime(0.0))
+        assertEquals("1:01", playTime(61_999.0))
+        assertEquals("3:35", playTime(215_000.0))
+        assertEquals("1:30:23", playTime(5_423_000.0))
+    }
+}
