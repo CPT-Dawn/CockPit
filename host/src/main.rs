@@ -50,7 +50,7 @@ struct Snapshot<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     bar_feed: Option<BarFeed<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    track: Option<&'a Track>,
+    track: Option<track::Shown<'a>>,
     /// The PC's local time zone at `generated_at`, so the clock reads as the PC's.
     #[serde(skip_serializing_if = "Option::is_none")]
     utc_offset_seconds: Option<libc::c_long>,
@@ -132,7 +132,7 @@ fn run() -> Result<(), String> {
         tablet.send(Event::Tablet(present)).is_ok()
     });
     let tracks = events.clone();
-    track::watch(move |track| tracks.send(Event::Track(track)).is_ok());
+    let track_beats = track::watch(move |track| tracks.send(Event::Track(track)).is_ok());
     let idle = events.clone();
     presence::watch_idle(config.idle_after(), move |now| {
         idle.send(Event::Idle(now)).is_ok()
@@ -142,6 +142,7 @@ fn run() -> Result<(), String> {
     let mut host = Host {
         events,
         track: None,
+        track_beats,
         feed: Feed::default(),
         feed_timeout: Duration::from_secs(config.feed_timeout_seconds),
         cadence: config.cadence(),
@@ -216,6 +217,8 @@ struct Host {
     /// How often the Host measures and sends while the PC is in use.
     cadence: Duration,
     track: Option<Track>,
+    /// Asks the track's player where it is, at each beat while the PC is in use.
+    track_beats: track::Beats,
     serial: String,
     root: PathBuf,
     gpu: GpuSource,
@@ -404,8 +407,11 @@ impl Host {
             }
             Event::Feed { started, result } => self.feed_ended(started, result),
             Event::Track(track) => {
-                if track != self.track {
-                    self.track = track;
+                // A position read again on its course goes out with the next beat; anything else
+                // about the track, a seek included, is news.
+                let news = track::news(self.track.as_ref(), track.as_ref(), Instant::now());
+                self.track = track;
+                if news {
                     self.tell();
                 }
             }
@@ -633,6 +639,9 @@ impl Host {
         };
         let fresh = self.app.as_ref().is_some_and(|app| app.fresh);
         let beat = !standby && now >= live.beat;
+        if beat {
+            self.track_beats.beat();
+        }
         match live.meter.as_mut() {
             None => {
                 live.meter = Some(Meter::start(&self.root, &self.gpu));
@@ -658,6 +667,8 @@ impl Host {
                         self.called = alerts::called(&alerts);
                         self.backlight = system.backlight_fraction;
                     }
+                    // The track's position is true at the Snapshot's time.
+                    let instant = Instant::now();
                     let now = jiff::Timestamp::now();
                     let snapshot = Snapshot {
                         version: 1,
@@ -669,7 +680,7 @@ impl Host {
                             stale: self.feed.stale,
                             feed,
                         }),
-                        track: self.track.as_ref(),
+                        track: self.track.as_ref().map(|track| track.at(instant)),
                         alerts: &alerts,
                         thresholds: self.judge.thresholds(),
                     };

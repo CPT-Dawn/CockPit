@@ -5,7 +5,7 @@ mod support;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use zbus::Message;
@@ -16,7 +16,8 @@ use support::*;
 
 const PLAYER_PATH: &str = "/org/mpris/MediaPlayer2";
 
-/// A media player as MPRIS shows it: only the Player interface's status and metadata.
+/// A media player as MPRIS shows it: only the Player interface's status, metadata, position and
+/// rate.
 struct Player {
     status: &'static str,
     title: &'static str,
@@ -24,11 +25,36 @@ struct Player {
     album: Option<&'static str>,
     /// How long it takes to answer each question; a hung player takes longer than the Host waits.
     delay: Duration,
+    /// Where it was in its track, in µs, at `since`; None for a player that has no Position.
+    position: Option<i64>,
+    since: Instant,
+    /// The rate it says it plays at.
+    rate: f64,
+    /// How fast its position really moves while playing: its rate, unless it drifts.
+    pace: f64,
+    /// Its track's `mpris:length` in µs; None leaves it out, as a live stream may.
+    length: Option<i64>,
 }
 
 impl Player {
     fn answer(&self) {
         std::thread::sleep(self.delay);
+    }
+
+    /// Where it is now, in µs.
+    fn now_at(&self) -> Option<i64> {
+        let moved = if self.status == "Playing" {
+            (self.since.elapsed().as_micros() as f64 * self.pace) as i64
+        } else {
+            0
+        };
+        Some(self.position? + moved)
+    }
+
+    /// Holds its position where it is now, so a change of status or rate goes on from there.
+    fn settle(&mut self) {
+        self.position = self.now_at();
+        self.since = Instant::now();
     }
 }
 
@@ -55,8 +81,23 @@ impl Player {
         if let Some(album) = self.album {
             metadata.insert("xesam:album".to_string(), Variant::from(album));
         }
-        metadata.insert("mpris:length".to_string(), Variant::from(215_000_000i64));
+        if let Some(length) = self.length {
+            metadata.insert("mpris:length".to_string(), Variant::from(length));
+        }
         metadata
+    }
+
+    #[zbus(property)]
+    fn position(&self) -> zbus::fdo::Result<i64> {
+        self.answer();
+        self.now_at()
+            .ok_or_else(|| zbus::fdo::Error::NotSupported("no position here".into()))
+    }
+
+    #[zbus(property)]
+    fn rate(&self) -> f64 {
+        self.answer();
+        self.rate
     }
 }
 
@@ -91,6 +132,7 @@ fn change(connection: &Connection, change: impl FnOnce(&mut Player)) {
         .object_server()
         .interface::<_, Player>(PLAYER_PATH)
         .unwrap();
+    iface.get_mut().settle();
     change(&mut iface.get_mut());
     let player = iface.get();
     zbus::block_on(async {
@@ -112,7 +154,23 @@ fn song_a() -> Player {
         artists: vec!["Artist One", "Artist Two"],
         album: Some("Album A"),
         delay: Duration::ZERO,
+        position: Some(30_000_000),
+        since: Instant::now(),
+        rate: 1.0,
+        pace: 1.0,
+        length: Some(215_000_000),
     }
+}
+
+/// The track as a listing: what plays, less where it has got to.
+fn listing(track: &Value) -> Value {
+    let mut track = track.clone();
+    if let Some(fields) = track.as_object_mut() {
+        for playback in ["position_ms", "length_ms", "rate"] {
+            fields.remove(playback);
+        }
+    }
+    track
 }
 
 fn title(snapshot: &Value) -> Option<&str> {
@@ -132,7 +190,7 @@ fn sends_the_playing_track_and_each_change_to_it() {
 
     let snapshot = app.snapshot_where(SOON, |s| s.get("track").is_some());
     assert_eq!(
-        snapshot["track"],
+        listing(&snapshot["track"]),
         json!({"title": "Song A", "artists": ["Artist One", "Artist Two"], "album": "Album A", "playing": true})
     );
 
@@ -143,7 +201,7 @@ fn sends_the_playing_track_and_each_change_to_it() {
     });
     let snapshot = app.snapshot_where(SOON, |s| title(s) == Some("Song B"));
     assert_eq!(
-        snapshot["track"],
+        listing(&snapshot["track"]),
         json!({"title": "Song B", "artists": ["Artist Three"], "playing": true})
     );
 
@@ -593,4 +651,217 @@ fn every_host_a_test_starts_has_a_private_session_bus_or_none() {
             "the Host's session bus is {address:?}"
         );
     }
+}
+
+/// The Host's time of `snapshot`, in ms since the epoch.
+fn generated_ms(snapshot: &Value) -> i64 {
+    snapshot["generated_at"]
+        .as_str()
+        .unwrap()
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_millisecond()
+}
+
+fn position_ms(snapshot: &Value) -> Option<i64> {
+    snapshot["track"].get("position_ms")?.as_i64()
+}
+
+#[test]
+fn relays_the_position_length_and_rate_true_at_each_snapshots_time() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let set = Instant::now();
+    let music = player(
+        &bus,
+        "fake",
+        Player {
+            rate: 1.5,
+            pace: 1.5,
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+
+    let first = app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    let track = &first["track"];
+    assert_eq!(track["length_ms"], 215_000, "{track}");
+    assert_eq!(track["rate"], 1.5, "{track}");
+    let at = position_ms(&first).unwrap();
+    let most = 30_000 + (set.elapsed().as_millis() as f64 * 1.5) as i64;
+    assert!((30_000..=most).contains(&at), "{at} ms, not 30000..={most}");
+
+    // Each Snapshot's position is where the player is at its own generated time, not where it
+    // was when the Host last asked, up to a beat before.
+    for _ in 0..3 {
+        let snapshot = app.next_snapshot();
+        let player_ms = music
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap()
+            .get()
+            .now_at()
+            .unwrap()
+            / 1000;
+        let sent = position_ms(&snapshot).unwrap();
+        assert!(
+            (player_ms - 150..=player_ms).contains(&sent),
+            "sent {sent} ms; the player is at {player_ms} ms as it arrives"
+        );
+    }
+}
+
+#[test]
+fn a_paused_players_position_holds() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let _music = player(
+        &bus,
+        "fake",
+        Player {
+            status: "Paused",
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    for _ in 0..2 {
+        let snapshot = app.next_snapshot();
+        assert_eq!(position_ms(&snapshot), Some(30_000), "{snapshot}");
+        assert_eq!(snapshot["track"]["playing"], false);
+    }
+}
+
+/// Moves the player to `to` µs and tells the bus, as a player does when the user seeks.
+fn seek(connection: &Connection, to: i64) {
+    let iface = connection
+        .object_server()
+        .interface::<_, Player>(PLAYER_PATH)
+        .unwrap();
+    let mut player = iface.get_mut();
+    player.position = Some(to);
+    player.since = Instant::now();
+    drop(player);
+    connection
+        .emit_signal(
+            None::<()>,
+            PLAYER_PATH,
+            "org.mpris.MediaPlayer2.Player",
+            "Seeked",
+            &(to,),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_seek_reaches_the_next_snapshot() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(
+        &bus,
+        "fake",
+        Player {
+            status: "Paused",
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(30_000));
+
+    seek(&music, 100_000_000);
+    std::thread::sleep(Duration::from_millis(300));
+    app.drain(Duration::from_millis(50));
+
+    assert_eq!(position_ms(&app.next_snapshot()), Some(100_000));
+}
+
+#[test]
+fn a_playing_players_position_is_read_again_at_each_beat() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // A player that says it plays but whose position stands still, as one that buffers does:
+    // the Host, left to run its own clock on, would drift a second further off each second.
+    let _music = player(
+        &bus,
+        "fake",
+        Player {
+            pace: 0.0,
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    let first = app.snapshot_where(SOON, |s| position_ms(s).is_some());
+
+    // Some beats on, the Host has asked again and is at most about a beat off.
+    let later = app.snapshot_where(Duration::from_secs(10), |s| {
+        generated_ms(s) >= generated_ms(&first) + 6_000
+    });
+    let at = position_ms(&later).unwrap();
+    assert!(
+        (30_000..=33_000).contains(&at),
+        "the Host still runs its own clock: {at} ms, the player stands at 30000"
+    );
+}
+
+#[test]
+fn a_live_stream_sends_its_position_but_no_length() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(
+        &bus,
+        "fake",
+        Player {
+            length: None,
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+
+    let snapshot = app.snapshot_where(SOON, |s| position_ms(s).is_some());
+    assert!(snapshot["track"].get("length_ms").is_none(), "{snapshot}");
+    assert_eq!(snapshot["track"]["rate"], 1.0);
+
+    // A length of 0 is a live stream's too.
+    change(&music, |p| {
+        p.title = "Radio";
+        p.length = Some(0);
+    });
+    let snapshot = app.snapshot_where(SOON, |s| title(s) == Some("Radio"));
+    assert!(position_ms(&snapshot).is_some(), "{snapshot}");
+    assert!(snapshot["track"].get("length_ms").is_none(), "{snapshot}");
+}
+
+#[test]
+fn a_player_without_a_position_sends_none() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let _music = player(
+        &bus,
+        "fake",
+        Player {
+            position: None,
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+
+    app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
+    let snapshot = app.next_snapshot();
+    let track = &snapshot["track"];
+    assert!(track.get("position_ms").is_none(), "{track}");
+    assert!(track.get("rate").is_none(), "{track}");
+    assert_eq!(track["length_ms"], 215_000, "{track}");
 }

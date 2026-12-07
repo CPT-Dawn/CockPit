@@ -53,11 +53,13 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 
 ## The playing track
 
-- The Host follows MPRIS media players on the session bus by their signals (players coming and going, and their `PropertiesChanged`), and polls nothing. `track` is a playing player's track, else a paused one's, players taken in bus-name order; with no player, or none playing or paused, there is no `track`.
+- The Host follows MPRIS media players on the session bus by their signals (players coming and going, their `PropertiesChanged` and `Seeked`). `track` is a playing player's track, else a paused one's, players taken in bus-name order; with no player, or none playing or paused, there is no `track`.
+- Where the track has got to: a player never announces its `Position` as it runs on, so the Host reads it (with `Rate`) when the track, status or rate changes, on `Seeked`, and at each beat while a player plays; that read is its only polling, and only while the tablet is present and the PC in use. `position_ms` is that position run on to the Snapshot's `generated_at` at `rate` while playing, held while paused, within `length_ms`. `length_ms` is the track's `mpris:length`, left out when the player gives none or 0, as a live stream does. A player without `Position` sends neither `position_ms` nor `rate`. Until a new track's position is read, it counts from 0.
+- A position read again on its course goes out with the next beat; one more than a second off its course (a seek) is news, sent at once like a new track. The app runs the position on between Snapshots on its monotonic clock and corrects each Snapshot's drift without a visible jump; a gap of more than a second is a seek, which the bar moves to quickly.
 
 ## Examples
 
-- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines, its alerts the bar feed's two critical items. `stale-feed.json` carries a stale bar feed with chips, rows and tones the app does not know. `unknown-fields.json` carries fields v1 does not define. `standby.json` is `full.json` with the PC locked.
+- `examples/v1/`: every file passes the v1 schema, and the app shows readings for it. `full.json` carries every field the schema defines, its alerts the bar feed's two critical items. `stale-feed.json` carries a stale bar feed with chips, rows and tones the app does not know. `unknown-fields.json` carries fields v1 does not define. `standby.json` is `full.json` with the PC locked. `full.json`'s track is a recording, with a position, length and rate; `track-live.json`'s a live stream, with a position and no length; `track-no-position.json`'s a player that gives no position.
 - `examples/future/`: every file carries another version, fails the v1 schema, and makes the app ask for an update.
 
 `host/tests/contract.rs` checks the examples against the schema; `android/app/src/test/.../ScreenTest.kt` feeds each one to the app's state function; the Host's tests check every Snapshot it sends against the schema.

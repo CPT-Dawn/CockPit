@@ -1,10 +1,11 @@
-//! The playing track, from MPRIS players on the D-Bus session bus. It follows their signals,
-//! so it polls nothing: a player that appears, quits or changes its track or status wakes it.
+//! The playing track, from MPRIS players on the D-Bus session bus. It follows their signals: a
+//! player that appears, quits, seeks or changes its track, status or rate wakes it. Only the
+//! position goes unannounced, so a playing player is asked for it again at each beat.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use zbus::blocking::fdo::DBusProxy;
@@ -19,27 +20,127 @@ const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
 /// How long a player may take to answer before the Host passes over it.
 const ANSWER: Duration = Duration::from_secs(2);
 
-/// What is playing, as a player's MPRIS metadata gives it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A move of the position this far from where it was heading is a seek, which is news; less is
+/// the drift of two clocks, which the next Snapshot corrects quietly.
+const SEEK: Duration = Duration::from_secs(1);
+
+/// What is playing, as a player's MPRIS metadata gives it, and where it has got to.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     pub title: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
     /// False while the player is paused.
     pub playing: bool,
+    /// Where the player last said it was; None when it gives no position.
+    pub position: Option<Position>,
+    /// The track's length in µs; None when the player gives none, or 0, as a live stream does.
+    pub length_us: Option<i64>,
+}
+
+/// Where a player said it was in its track, and when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Position {
+    pub us: i64,
+    pub at: Instant,
+    /// The rate it plays at, 1 at normal speed: 1 when it gives none.
+    pub rate: f64,
+}
+
+/// The track as one Snapshot carries it, its position true at the Snapshot's time.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Shown<'a> {
+    pub title: &'a str,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    pub artists: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album: Option<&'a str>,
+    pub playing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+}
+
+impl Track {
+    /// Where the track is at `now`, in µs: the last position the player gave, run on at its rate
+    /// while it plays, within the track.
+    pub fn position_us(&self, now: Instant) -> Option<i64> {
+        let position = self.position?;
+        let ran = if self.playing {
+            now.saturating_duration_since(position.at).as_secs_f64() * 1e6 * position.rate
+        } else {
+            0.0
+        };
+        let us = (position.us as f64 + ran).max(0.0);
+        let us = self.length_us.map_or(us, |length| us.min(length as f64));
+        Some(us as i64)
+    }
+
+    /// The track as a Snapshot generated at `now` carries it.
+    pub fn at(&self, now: Instant) -> Shown<'_> {
+        Shown {
+            title: &self.title,
+            artists: &self.artists,
+            album: self.album.as_deref(),
+            playing: self.playing,
+            position_ms: self.position_us(now).map(|us| us / 1000),
+            length_ms: self.length_us.map(|us| us / 1000),
+            rate: self.position.map(|position| position.rate),
+        }
+    }
+}
+
+/// Whether `new` says more than `old` did at `now`: another track or status, or a position that
+/// moved off its course by a seek. A position read again on its course is no news.
+pub fn news(old: Option<&Track>, new: Option<&Track>, now: Instant) -> bool {
+    let (Some(old), Some(new)) = (old, new) else {
+        return old.is_some() != new.is_some();
+    };
+    let listing = |t: &Track| {
+        (
+            t.title.clone(),
+            t.artists.clone(),
+            t.album.clone(),
+            t.playing,
+            t.length_us,
+            t.position.map(|p| p.rate),
+        )
+    };
+    if listing(old) != listing(new) {
+        return true;
+    }
+    match (old.position_us(now), new.position_us(now)) {
+        (Some(was), Some(is)) => (is - was).unsigned_abs() > SEEK.as_micros() as u64,
+        (was, is) => was.is_some() != is.is_some(),
+    }
+}
+
+/// Asks the watcher to read the position of each playing player again: the Host's beat, since
+/// players do not announce their position as it runs on.
+#[derive(Clone)]
+pub struct Beats(Sender<Heard>);
+
+impl Beats {
+    pub fn beat(&self) {
+        let _ = self.0.send(Heard::Beat);
+    }
 }
 
 /// Calls `report` with the track on the session bus each time it changes, on its own thread,
 /// until `report` returns false. Without a session bus there is never a track.
-pub fn watch(report: impl Fn(Option<Track>) -> bool + Send + 'static) {
+pub fn watch(report: impl Fn(Option<Track>) -> bool + Send + 'static) -> Beats {
+    let (inbox, heard) = mpsc::channel();
+    let beats = Beats(inbox.clone());
     thread::spawn(move || {
-        if let Err(e) = follow(&report) {
+        if let Err(e) = follow(&report, inbox, heard) {
             eprintln!("cockpit-host: no playing track: {e}");
             report(None);
         }
     });
+    beats
 }
 
 /// One player as its signals and answers left it.
@@ -48,13 +149,42 @@ struct Player {
     name: String,
     status: Option<String>,
     metadata: HashMap<String, OwnedValue>,
-    /// When `status` and `metadata` were last set, by the watcher's clock: an answer to a
-    /// question asked before then is older than what they hold.
+    rate: Option<f64>,
+    /// Where it said it was in its track, in µs, and when; None when it gives no position.
+    position: Option<(i64, Instant)>,
+    /// When `status`, `metadata`, `rate` and `position` were last set, by the watcher's clock:
+    /// an answer to a question asked before then is older than what they hold.
     status_at: u64,
     metadata_at: u64,
+    rate_at: u64,
+    position_at: u64,
 }
 
-/// What reaches the watcher: a signal, or a player's answer to being asked.
+impl Player {
+    fn playing(&self) -> bool {
+        self.status.as_deref() == Some("Playing")
+    }
+
+    /// Moves the position it said on to `now` at its rate while it played, so a change of status
+    /// or rate goes on from where the track got to, until its answer says exactly.
+    fn settle(&mut self, now: Instant, clock: u64) {
+        let Some((us, at)) = self.position else {
+            return;
+        };
+        if self.playing() {
+            let ran = now.saturating_duration_since(at).as_secs_f64() * 1e6 * rate(self.rate);
+            self.position = Some(((us as f64 + ran).max(0.0) as i64, now));
+            self.position_at = clock;
+        }
+    }
+}
+
+/// A player's rate as the Host runs its position on: 1 when it gives none it can use.
+fn rate(rate: Option<f64>) -> f64 {
+    rate.filter(|rate| rate.is_finite()).unwrap_or(1.0)
+}
+
+/// What reaches the watcher: a signal, a player's answer to being asked, or the Host's beat.
 enum Heard {
     Signal(zbus::Result<Message>),
     Answer {
@@ -63,13 +193,20 @@ enum Heard {
         asked_at: u64,
         status: Option<String>,
         metadata: HashMap<String, OwnedValue>,
+        rate: Option<f64>,
+        position: Option<(i64, Instant)>,
     },
+    Beat,
 }
 
 /// The bus itself, the only sender whose word on names counts.
 const BUS: &str = "org.freedesktop.DBus";
 
-fn follow(report: &dyn Fn(Option<Track>) -> bool) -> zbus::Result<()> {
+fn follow(
+    report: &dyn Fn(Option<Track>) -> bool,
+    inbox: Sender<Heard>,
+    heard: Receiver<Heard>,
+) -> zbus::Result<()> {
     let bus = zbus::blocking::connection::Builder::session()?
         .method_timeout(ANSWER)
         .build()?;
@@ -88,11 +225,17 @@ fn follow(report: &dyn Fn(Option<Track>) -> bool) -> zbus::Result<()> {
         .path(PLAYER_PATH)?
         .arg(0, PLAYER_IFACE)?
         .build();
+    let seeks = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface(PLAYER_IFACE)?
+        .member("Seeked")?
+        .path(PLAYER_PATH)?
+        .build();
     let signals = MessageIterator::from(&bus);
     // Listening before the first look, so no change falls between the two.
     dbus.add_match_rule(owners)?;
     dbus.add_match_rule(changes)?;
-    let (inbox, heard) = mpsc::channel();
+    dbus.add_match_rule(seeks)?;
     let mut watcher = Watcher {
         bus,
         inbox,
@@ -154,6 +297,8 @@ impl Watcher {
                 asked_at,
                 status,
                 metadata,
+                rate,
+                position,
             } => {
                 let asked_again = self.questions.remove(&owner) == Some(true);
                 let Some(player) = players.get_mut(&owner) else {
@@ -169,10 +314,29 @@ impl Watcher {
                     player.metadata = metadata;
                     changed = true;
                 }
+                if player.rate_at <= asked_at {
+                    player.rate = rate;
+                    changed = true;
+                }
+                if player.position_at <= asked_at {
+                    player.position = position;
+                    changed = true;
+                }
                 if asked_again {
                     self.ask(owner);
                 }
                 return Ok(changed);
+            }
+            Heard::Beat => {
+                let playing: Vec<String> = players
+                    .iter()
+                    .filter(|(_, player)| player.playing())
+                    .map(|(owner, _)| owner.clone())
+                    .collect();
+                for owner in playing {
+                    self.ask(owner);
+                }
+                return Ok(false);
             }
             Heard::Signal(message) => message?,
         };
@@ -207,18 +371,45 @@ impl Watcher {
                 else {
                     return Ok(false);
                 };
-                if let Some(status) = changed.remove("PlaybackStatus") {
+                let (status, metadata, rate) = (
+                    changed.remove("PlaybackStatus"),
+                    changed.remove("Metadata"),
+                    changed.remove("Rate"),
+                );
+                // Its position is never announced: a change of track, status or rate is asked
+                // about, and until the answer the position runs on as it did, or starts a new
+                // track from its beginning.
+                let moved = status.is_some() || metadata.is_some() || rate.is_some();
+                player.settle(Instant::now(), self.clock);
+                if let Some(status) = status {
                     player.status = String::try_from(status).ok();
                     player.status_at = self.clock;
                 }
-                if let Some(metadata) = changed.remove("Metadata") {
-                    player.metadata = HashMap::try_from(metadata).unwrap_or_default();
+                if let Some(metadata) = metadata {
+                    let metadata = HashMap::try_from(metadata).unwrap_or_default();
+                    if !same_track(&player.metadata, &metadata) && player.position.is_some() {
+                        player.position = Some((0, Instant::now()));
+                        player.position_at = self.clock;
+                    }
+                    player.metadata = metadata;
                     player.metadata_at = self.clock;
                 }
-                if !invalidated.is_empty() {
+                if let Some(rate) = rate {
+                    player.rate = f64::try_from(rate).ok();
+                    player.rate_at = self.clock;
+                }
+                if moved || !invalidated.is_empty() {
                     self.ask(sender);
                 }
                 Ok(true)
+            }
+            // A seek says where it went, but the player is asked, as for any other position.
+            Some("Seeked")
+                if header.interface().map(|i| i.as_str()) == Some(PLAYER_IFACE)
+                    && players.contains_key(&sender) =>
+            {
+                self.ask(sender);
+                Ok(false)
             }
             _ => Ok(false),
         }
@@ -233,15 +424,19 @@ impl Watcher {
                 name,
                 status: None,
                 metadata: HashMap::new(),
+                rate: None,
+                position: None,
                 status_at: self.clock,
                 metadata_at: self.clock,
+                rate_at: self.clock,
+                position_at: self.clock,
             },
         );
         self.ask(owner);
     }
 
-    /// Asks the player at `owner` for its status and track, on a thread of its own, unless a
-    /// question to it is still in flight: then its answer brings one more question.
+    /// Asks the player at `owner` for its status, track, rate and position, on a thread of its
+    /// own, unless a question to it is still in flight: then its answer brings one more question.
     fn ask(&mut self, owner: String) {
         if let Some(again) = self.questions.get_mut(&owner) {
             *again = true;
@@ -266,11 +461,19 @@ impl Watcher {
                 .as_ref()
                 .and_then(|p| p.get_property("Metadata").ok())
                 .unwrap_or_default();
+            let rate = proxy.as_ref().and_then(|p| p.get_property("Rate").ok());
+            // Asked last, and timed as it answers, so it runs on from the moment it was true.
+            let position = proxy
+                .as_ref()
+                .and_then(|p| p.get_property::<i64>("Position").ok())
+                .map(|us| (us, Instant::now()));
             let _ = inbox.send(Heard::Answer {
                 owner,
                 asked_at,
                 status,
                 metadata,
+                rate,
+                position,
             });
         });
         if let Err(e) = question {
@@ -320,10 +523,29 @@ fn track(player: &Player) -> Option<Track> {
         .into_iter()
         .filter(|artist| !artist.is_empty())
         .collect();
+    // The spec says a 64-bit integer; some players send it unsigned.
+    let length_us = metadata.get("mpris:length").and_then(|value| {
+        i64::try_from(value.try_clone().ok()?)
+            .ok()
+            .or_else(|| i64::try_from(u64::try_from(value.try_clone().ok()?).ok()?).ok())
+    });
     Some(Track {
         title: text("xesam:title")?,
         artists,
         album: text("xesam:album"),
         playing,
+        position: player.position.map(|(us, at)| Position {
+            us: us.max(0),
+            at,
+            rate: rate(player.rate),
+        }),
+        length_us: length_us.filter(|&us| us > 0),
     })
+}
+
+/// Whether two of a player's metadata name the same track: its id, address and title.
+fn same_track(a: &HashMap<String, OwnedValue>, b: &HashMap<String, OwnedValue>) -> bool {
+    ["mpris:trackid", "xesam:url", "xesam:title"]
+        .iter()
+        .all(|key| a.get(*key) == b.get(*key))
 }
