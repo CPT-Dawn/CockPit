@@ -14,7 +14,8 @@ serial = "YOUR-TABLET-SERIAL"
 # feed_timeout_seconds = 30
 
 # How often the Host measures the PC and sends a Snapshot while it is in use, in milliseconds
-# (100 to 60000). Rates and the app's graphs keep their meaning in seconds whatever it is.
+# from 100 to 60000: the Host refuses to start with one outside that range. Rates and the app's
+# graphs keep their meaning in seconds whatever it is.
 # cadence_ms = 2000
 
 # How many minutes without keyboard or mouse input make the PC idle, which dims the tablet to
@@ -24,8 +25,8 @@ serial = "YOUR-TABLET-SERIAL"
 
 # When the CockPit calls out a reading, shown here at their defaults. A temperature's alert eases
 # only 2 °C below its threshold, so a reading at the line never flickers.
-# Every critical glance or row of the bar feed is an alert too, one per item: a critical row that
-# shows what its section's critical glance shows is called out by the glance alone.
+# Every critical glance or row of the bar feed is an alert too, one per item: each critical row
+# alerts on its own, and a critical glance only while no row of its section is critical.
 # [alerts]
 # cpu_warn_celsius = 90
 # cpu_critical_celsius = 95
