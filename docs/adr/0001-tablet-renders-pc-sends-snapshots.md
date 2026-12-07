@@ -1,6 +1,6 @@
 # The tablet renders everything; the PC only sends snapshots, over a link it dials through adb
 
-The CockPit runs as a native Android app on the tablet, which draws every gauge and animation on its own GPU. The PC runs one small host service that measures the system, relays the factory's bar feed unchanged, and pushes the result to the app as small JSON snapshots over a link it dials through the adb server. The app listens only on the tablet's loopback, and the PC opens no listening port at all, so no port opens on the network and no process on the PC can connect in and crowd out the tablet's link. The tablet is a spare Lenovo TB-X304L (Snapdragon 425, 2 GB RAM, Android 8.1) that does nothing else, so its resources are spent freely; the PC's are not.
+The CockPit runs as a native Android app on the tablet, which draws every gauge and animation on its own GPU. The PC runs one small host service that measures the system, relays the factory's bar feed unchanged, and pushes the result to the app as small JSON snapshots over a link it dials through the adb server. The app listens only on the tablet's loopback, and the PC opens no listening port for it, so no port opens on the network and no process on the PC can connect in to the Host. The tablet is a spare Lenovo TB-X304L (Snapdragon 425, 2 GB RAM, Android 8.1) that does nothing else, so its resources are spent freely; the PC's are not.
 
 ## Considered Options
 
@@ -14,7 +14,8 @@ The CockPit runs as a native Android app on the tablet, which draws every gauge 
 
 ## Consequences
 
-- The Host dials the app on each arrival of the tablet, the way `adb forward` does inside but with no listening socket: it asks the adb server for `host:transport:<serial>`, then `tcp:47800`, and the server carries that stream to the app's port on the tablet's loopback. It keeps one link and dials again at once when it drops, then each second until the app answers.
+- The Host dials the app on each arrival of the tablet, the way `adb forward` does inside but with no listening socket: it asks the adb server for `host:transport:<serial>`, then `tcp:47800`, and the server carries that stream to the app's port on the tablet's loopback. It keeps one link and dials again as soon as it drops, though never sooner than a second after its last dial, so an app that keeps dropping it is not hammered; then each second until the app answers.
+- The app takes whatever stream reaches its port, and a newer one replaces the one before. A process on the PC that uses the adb server could dial it too and push the Host's link out (the Host then dials again). That is no new exposure: adb already lets any such process shell into the tablet, install or stop the app. The link is as safe as adb itself, and nothing reaches it without adb; closing that gap would take a shared token, rejected above.
 - The app is Kotlin with Jetpack Compose, drawing on Canvas; it runs as the device owner in lock-task mode, starts on boot and keeps the screen on.
 - The tablet stays plugged in by USB with adb on, so the lab (devlab) must be told to leave it alone: it is a reserved device in the machine's devlab config, never leased, prepared or probed.
 - The PC sends data at the rate it is measured (system stats about once a second, the bar feed as the factory refreshes it); smooth motion between samples is the app's job.
