@@ -199,12 +199,12 @@
           "type": "boolean"
         },
         "position_ms": {
-          "description": "Where the track is at generated_at, in ms: where the player last said it was (MPRIS Position, read when the track or status changes, on a seek, and at each beat while playing), run on at rate while playing, within length_ms. Absent when the player gives no position. A reader runs it on from the Snapshot at rate while playing and holds it while paused.",
+          "description": "Where the track is at generated_at, in ms: where the player last said it was (MPRIS Position, read when the track, status or rate changes, on a seek, and at each beat while playing), run on at rate while playing, within length_ms. Absent when the player gives no position, and for a new track until its player has said. A reader runs it on from the Snapshot at rate while playing and holds it while paused.",
           "type": "integer",
           "minimum": 0
         },
         "length_ms": {
-          "description": "The track's length in ms, from its mpris:length. Absent when the player gives none, or 0, as a live stream does.",
+          "description": "The track's length in ms, from its mpris:length. Absent when the player gives none, or less than a millisecond (0 included), as a live stream does.",
           "type": "integer",
           "minimum": 1
         },

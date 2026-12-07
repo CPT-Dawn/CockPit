@@ -34,8 +34,11 @@ pub struct Track {
     pub playing: bool,
     /// Where the player last said it was; None when it gives no position.
     pub position: Option<Position>,
-    /// The track's length in µs; None when the player gives none, or 0, as a live stream does.
+    /// The track's length in µs; None when the player gives none, or less than a millisecond (0
+    /// included), as a live stream does.
     pub length_us: Option<i64>,
+    /// How many seeks the player has said it made: a seek is news, however short.
+    pub seeks: u64,
 }
 
 /// Where a player said it was in its track, and when.
@@ -93,8 +96,9 @@ impl Track {
     }
 }
 
-/// Whether `new` says more than `old` did at `now`: another track or status, or a position that
-/// moved off its course by a seek. A position read again on its course is no news.
+/// Whether `new` says more than `old` did at `now`: another track or status, a seek the player
+/// said it made, or a position that moved off its course. A position read again on its course is
+/// no news.
 pub fn news(old: Option<&Track>, new: Option<&Track>, now: Instant) -> bool {
     let (Some(old), Some(new)) = (old, new) else {
         return old.is_some() != new.is_some();
@@ -107,6 +111,7 @@ pub fn news(old: Option<&Track>, new: Option<&Track>, now: Instant) -> bool {
             t.playing,
             t.length_us,
             t.position.map(|p| p.rate),
+            t.seeks,
         )
     };
     if listing(old) != listing(new) {
@@ -158,6 +163,9 @@ struct Player {
     metadata_at: u64,
     rate_at: u64,
     position_at: u64,
+    /// The seeks it has said it made, and the clock at one whose position is still to be read.
+    seeks: u64,
+    seeked_at: Option<u64>,
 }
 
 impl Player {
@@ -191,12 +199,20 @@ enum Heard {
         owner: String,
         /// The watcher's clock when the player was asked.
         asked_at: u64,
-        status: Option<String>,
-        metadata: HashMap<String, OwnedValue>,
+        /// Its status and metadata, when the question asked for them.
+        listing: Option<(Option<String>, HashMap<String, OwnedValue>)>,
         rate: Option<f64>,
         position: Option<(i64, Instant)>,
     },
     Beat,
+}
+
+/// What a question asks a player: where its track has got to (its position and rate), or all
+/// of that and its status and track too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Ask {
+    Position,
+    All,
 }
 
 /// The bus itself, the only sender whose word on names counts.
@@ -264,7 +280,7 @@ fn follow(
         if !watcher.take(&mut players, heard)? {
             continue;
         }
-        let now = playing(&players);
+        let now = followed(&players).map(|(_, track)| track);
         if now != shown {
             shown = now;
             if !report(shown.clone()) {
@@ -281,9 +297,10 @@ struct Watcher {
     /// Ticks once for each signal and each player that appears, so it orders what the watcher
     /// learns against the questions it asks.
     clock: u64,
-    /// The connections with a question in flight, each true when it changed again since.
-    /// A connection is asked one question at a time, however often it signals.
-    questions: HashMap<String, bool>,
+    /// The connections with a question in flight, each with what it must be asked again for,
+    /// once that answer is in, when it changed since. A connection is asked one question at a
+    /// time, however often it signals.
+    questions: HashMap<String, Option<Ask>>,
 }
 
 impl Watcher {
@@ -295,24 +312,25 @@ impl Watcher {
             Heard::Answer {
                 owner,
                 asked_at,
-                status,
-                metadata,
+                listing,
                 rate,
                 position,
             } => {
-                let asked_again = self.questions.remove(&owner) == Some(true);
+                let again = self.questions.remove(&owner).flatten();
                 let Some(player) = players.get_mut(&owner) else {
                     return Ok(false);
                 };
                 // A signal or a new registration since the question says more than the answer.
                 let mut changed = false;
-                if player.status_at <= asked_at {
-                    player.status = status;
-                    changed = true;
-                }
-                if player.metadata_at <= asked_at {
-                    player.metadata = metadata;
-                    changed = true;
+                if let Some((status, metadata)) = listing {
+                    if player.status_at <= asked_at {
+                        player.status = status;
+                        changed = true;
+                    }
+                    if player.metadata_at <= asked_at {
+                        player.metadata = metadata;
+                        changed = true;
+                    }
                 }
                 if player.rate_at <= asked_at {
                     player.rate = rate;
@@ -321,20 +339,22 @@ impl Watcher {
                 if player.position_at <= asked_at {
                     player.position = position;
                     changed = true;
+                    if player.seeked_at.is_some_and(|at| at <= asked_at) {
+                        player.seeks += 1;
+                        player.seeked_at = None;
+                    }
                 }
-                if asked_again {
-                    self.ask(owner);
+                if let Some(again) = again {
+                    self.ask(owner, again);
                 }
                 return Ok(changed);
             }
+            // Only the player whose track the Snapshots carry is asked, and only while it plays.
             Heard::Beat => {
-                let playing: Vec<String> = players
-                    .iter()
-                    .filter(|(_, player)| player.playing())
-                    .map(|(owner, _)| owner.clone())
-                    .collect();
-                for owner in playing {
-                    self.ask(owner);
+                if let Some((owner, track)) = followed(players)
+                    && track.playing
+                {
+                    self.ask(owner.to_string(), Ask::Position);
                 }
                 return Ok(false);
             }
@@ -377,8 +397,7 @@ impl Watcher {
                     changed.remove("Rate"),
                 );
                 // Its position is never announced: a change of track, status or rate is asked
-                // about, and until the answer the position runs on as it did, or starts a new
-                // track from its beginning.
+                // about. Until the answer the position runs on as it did; a new track has none.
                 let moved = status.is_some() || metadata.is_some() || rate.is_some();
                 if status.is_some() || rate.is_some() {
                     player.settle(Instant::now(), self.clock);
@@ -389,8 +408,8 @@ impl Watcher {
                 }
                 if let Some(metadata) = metadata {
                     let metadata = HashMap::try_from(metadata).unwrap_or_default();
-                    if !same_track(&player.metadata, &metadata) && player.position.is_some() {
-                        player.position = Some((0, Instant::now()));
+                    if !same_track(&player.metadata, &metadata) {
+                        player.position = None;
                         player.position_at = self.clock;
                     }
                     player.metadata = metadata;
@@ -400,17 +419,20 @@ impl Watcher {
                     player.rate = f64::try_from(rate).ok();
                     player.rate_at = self.clock;
                 }
-                if moved || !invalidated.is_empty() {
-                    self.ask(sender);
+                if !invalidated.is_empty() {
+                    self.ask(sender, Ask::All);
+                } else if moved {
+                    self.ask(sender, Ask::Position);
                 }
                 Ok(true)
             }
             // A seek says where it went, but the player is asked, as for any other position.
-            Some("Seeked")
-                if header.interface().map(|i| i.as_str()) == Some(PLAYER_IFACE)
-                    && players.contains_key(&sender) =>
-            {
-                self.ask(sender);
+            Some("Seeked") if header.interface().map(|i| i.as_str()) == Some(PLAYER_IFACE) => {
+                let Some(player) = players.get_mut(&sender) else {
+                    return Ok(false);
+                };
+                player.seeked_at = Some(self.clock);
+                self.ask(sender, Ask::Position);
                 Ok(false)
             }
             _ => Ok(false),
@@ -432,19 +454,21 @@ impl Watcher {
                 metadata_at: self.clock,
                 rate_at: self.clock,
                 position_at: self.clock,
+                seeks: 0,
+                seeked_at: None,
             },
         );
-        self.ask(owner);
+        self.ask(owner, Ask::All);
     }
 
-    /// Asks the player at `owner` for its status, track, rate and position, on a thread of its
-    /// own, unless a question to it is still in flight: then its answer brings one more question.
-    fn ask(&mut self, owner: String) {
+    /// Asks the player at `owner` what `ask` says, on a thread of its own, unless a question to
+    /// it is still in flight: then its answer brings one more question, for all that was asked.
+    fn ask(&mut self, owner: String, ask: Ask) {
         if let Some(again) = self.questions.get_mut(&owner) {
-            *again = true;
+            *again = (*again).max(Some(ask));
             return;
         }
-        self.questions.insert(owner.clone(), false);
+        self.questions.insert(owner.clone(), None);
         let asked_at = self.clock;
         let (bus, inbox) = (self.bus.clone(), self.inbox.clone());
         let asked = owner.clone();
@@ -456,13 +480,16 @@ impl Watcher {
                 .map(|b| b.cache_properties(CacheProperties::No))
                 .and_then(|b| b.build())
                 .ok();
-            let status = proxy
-                .as_ref()
-                .and_then(|p| p.get_property("PlaybackStatus").ok());
-            let metadata = proxy
-                .as_ref()
-                .and_then(|p| p.get_property("Metadata").ok())
-                .unwrap_or_default();
+            let listing = (ask == Ask::All).then(|| {
+                let status = proxy
+                    .as_ref()
+                    .and_then(|p| p.get_property("PlaybackStatus").ok());
+                let metadata = proxy
+                    .as_ref()
+                    .and_then(|p| p.get_property("Metadata").ok())
+                    .unwrap_or_default();
+                (status, metadata)
+            });
             let rate = proxy.as_ref().and_then(|p| p.get_property("Rate").ok());
             // Asked last, and timed as it answers, so it runs on from the moment it was true.
             let position = proxy
@@ -472,8 +499,7 @@ impl Watcher {
             let _ = inbox.send(Heard::Answer {
                 owner,
                 asked_at,
-                status,
-                metadata,
+                listing,
                 rate,
                 position,
             });
@@ -486,16 +512,17 @@ impl Watcher {
     }
 }
 
-/// The track of the first playing player by name, else of the first paused one.
-fn playing(players: &BTreeMap<String, Player>) -> Option<Track> {
-    let mut tracks: Vec<(&str, Track)> = players
-        .values()
-        .filter_map(|player| Some((player.name.as_str(), track(player)?)))
+/// The track the Snapshots carry, with its player's connection: the first playing player's by
+/// name, else the first paused one's.
+fn followed(players: &BTreeMap<String, Player>) -> Option<(&str, Track)> {
+    let mut tracks: Vec<(&str, &str, Track)> = players
+        .iter()
+        .filter_map(|(owner, player)| Some((player.name.as_str(), owner.as_str(), track(player)?)))
         .collect();
     tracks.sort_by(|a, b| a.0.cmp(b.0));
-    let first_playing = tracks.iter().position(|(_, track)| track.playing);
-    let (_, track) = tracks.into_iter().nth(first_playing.unwrap_or(0))?;
-    Some(track)
+    let first_playing = tracks.iter().position(|(_, _, track)| track.playing);
+    let (_, owner, track) = tracks.into_iter().nth(first_playing.unwrap_or(0))?;
+    Some((owner, track))
 }
 
 /// The player's track, or None when it is stopped or its track has no title.
@@ -541,7 +568,9 @@ fn track(player: &Player) -> Option<Track> {
             at,
             rate: rate(player.rate),
         }),
-        length_us: length_us.filter(|&us| us > 0),
+        // Under a millisecond is no length a Snapshot can carry.
+        length_us: length_us.filter(|&us| us >= 1000),
+        seeks: player.seeks,
     })
 }
 

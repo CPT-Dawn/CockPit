@@ -3,6 +3,7 @@
 mod support;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,6 +35,9 @@ struct Player {
     pace: f64,
     /// Its track's `mpris:length` in µs; None leaves it out, as a live stream may.
     length: Option<i64>,
+    /// How often it has been asked for its metadata and its position.
+    metadata_reads: AtomicU32,
+    position_reads: AtomicU32,
 }
 
 impl Player {
@@ -72,6 +76,7 @@ impl Player {
     #[zbus(property)]
     fn metadata(&self) -> HashMap<String, Variant<'static>> {
         self.answer();
+        self.metadata_reads.fetch_add(1, Ordering::SeqCst);
         let mut metadata = HashMap::new();
         metadata.insert("xesam:title".to_string(), Variant::from(self.title));
         metadata.insert(
@@ -90,6 +95,7 @@ impl Player {
     #[zbus(property)]
     fn position(&self) -> zbus::fdo::Result<i64> {
         self.answer();
+        self.position_reads.fetch_add(1, Ordering::SeqCst);
         self.now_at()
             .ok_or_else(|| zbus::fdo::Error::NotSupported("no position here".into()))
     }
@@ -159,6 +165,8 @@ fn song_a() -> Player {
         rate: 1.0,
         pace: 1.0,
         length: Some(215_000_000),
+        metadata_reads: AtomicU32::new(0),
+        position_reads: AtomicU32::new(0),
     }
 }
 
@@ -832,14 +840,129 @@ fn a_live_stream_sends_its_position_but_no_length() {
     assert!(snapshot["track"].get("length_ms").is_none(), "{snapshot}");
     assert_eq!(snapshot["track"]["rate"], 1.0);
 
-    // A length of 0 is a live stream's too.
+    // A length of 0 is a live stream's too, and one under a millisecond is none a Snapshot can
+    // carry.
+    for (name, length) in [("Radio", 0), ("Blip", 999)] {
+        change(&music, |p| {
+            p.title = name;
+            p.length = Some(length);
+        });
+        let snapshot =
+            app.snapshot_where(SOON, |s| title(s) == Some(name) && position_ms(s).is_some());
+        assert!(snapshot["track"].get("length_ms").is_none(), "{snapshot}");
+    }
+}
+
+#[test]
+fn a_new_tracks_position_is_sent_only_once_the_player_has_said_it() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(&bus, "fake", song_a());
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s).is_some());
+
+    // A new track that starts where the listener left it, told by a player slow to answer.
     change(&music, |p| {
-        p.title = "Radio";
-        p.length = Some(0);
+        p.title = "Song B";
+        p.position = Some(180_000_000);
+        p.delay = Duration::from_millis(300);
     });
-    let snapshot = app.snapshot_where(SOON, |s| title(s) == Some("Radio"));
-    assert!(position_ms(&snapshot).is_some(), "{snapshot}");
-    assert!(snapshot["track"].get("length_ms").is_none(), "{snapshot}");
+    let deadline = Instant::now() + SOON;
+    loop {
+        let snapshot = app.next_snapshot();
+        if title(&snapshot) == Some("Song B") {
+            match position_ms(&snapshot) {
+                None => {}
+                Some(at) if at >= 180_000 => break,
+                Some(at) => panic!("Song B went out at {at} ms before its player said where"),
+            }
+        }
+        assert!(Instant::now() < deadline, "Song B never got its position");
+    }
+}
+
+/// Reads the next Snapshot, which must be the beat's, so that the next one after it is a full
+/// cadence away unless there is news.
+fn after_a_beat(app: &mut App) {
+    app.drain(Duration::from_millis(50));
+    app.next_snapshot();
+}
+
+#[test]
+fn a_seek_however_short_is_news() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(
+        &bus,
+        "fake",
+        Player {
+            status: "Paused",
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(30_000));
+    after_a_beat(&mut app);
+
+    seek(&music, 30_400_000);
+    let line = app
+        .next_line(Duration::from_millis(1_000))
+        .expect("the seek waited for the beat");
+    assert_eq!(position_ms(&check_snapshot(&line)), Some(30_400));
+}
+
+#[test]
+fn each_beat_asks_only_the_followed_player_and_only_where_it_is() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let followed = player(&bus, "aaa_followed", song_a());
+    let other = player(
+        &bus,
+        "bbb_other",
+        Player {
+            title: "Other Song",
+            ..song_a()
+        },
+    );
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| {
+        title(s) == Some("Song A") && position_ms(s).is_some()
+    });
+    let reads = |connection: &Connection| {
+        let iface = connection
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .unwrap();
+        let player = iface.get();
+        (
+            player.metadata_reads.load(Ordering::SeqCst),
+            player.position_reads.load(Ordering::SeqCst),
+        )
+    };
+    let (followed_before, other_before) = (reads(&followed), reads(&other));
+
+    for _ in 0..3 {
+        after_a_beat(&mut app);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+
+    let (followed_after, other_after) = (reads(&followed), reads(&other));
+    assert!(
+        followed_after.1 >= followed_before.1 + 2,
+        "the followed player's position was read {} times more over three beats",
+        followed_after.1 - followed_before.1
+    );
+    assert_eq!(
+        followed_after.0, followed_before.0,
+        "a beat read its metadata"
+    );
+    assert_eq!(other_after, other_before, "a beat asked the other player");
 }
 
 #[test]
