@@ -7,6 +7,9 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.text.TextAutoSize
@@ -120,6 +123,34 @@ fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, 
     val autoSize = if (shrink) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
     val hidden = if (LocalPass.current == Pass.LIVE) Modifier.drawWithContent { } else Modifier
     BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
+}
+
+/** A Nerd Font glyph's ink at [fontSizePx], from its pen position: its advance does not hold it. */
+internal fun glyphInk(glyph: String, fontSizePx: Float, fonts: FontFamily.Resolver): android.graphics.Rect {
+    val paint = android.graphics.Paint().apply {
+        typeface = fonts.resolve(Faces.mono, FontWeight.Normal).value as android.graphics.Typeface
+        textSize = fontSizePx
+    }
+    return android.graphics.Rect().also { paint.getTextBounds(glyph, 0, glyph.length, it) }
+}
+
+/**
+ * One Nerd Font glyph in a box as wide as its ink rather than its advance: the ink runs past the
+ * advance, so a gap set beside it shows as set. Drawn in the still pass.
+ */
+@Composable
+fun Glyph(glyph: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    val text = withGlyphs(glyph)
+    val layout = remember(glyph, style) { measurer.measure(text, style, maxLines = 1, softWrap = false) }
+    val fonts = LocalFontFamilyResolver.current
+    val density = LocalDensity.current
+    val ink = remember(glyph, style, density) { glyphInk(glyph, with(density) { style.fontSize.toPx() }, fonts) }
+    Spacer(
+        with(density) { modifier.size(ink.width().toDp(), layout.size.height.toDp()) }
+            .then(auditedText(glyph))
+            .still { onDrawBehind { drawText(layout, topLeft = Offset(-ink.left.toFloat(), 0f)) } },
+    )
 }
 
 /**

@@ -33,7 +33,10 @@ class StandbyViewTest {
         Screen.LinkLost.after(LinkEvent.Line(File(contract, "examples/$path").readText())) as Screen.Readings
 
     /** Lays [readings] out in Standby and returns every text it shows, after checking each fits. */
-    private fun shown(readings: Screen.Readings): List<String> {
+    private fun shown(readings: Screen.Readings): List<String> = laidOut(readings).texts()
+
+    /** Lays [readings] out in Standby and returns its audit, after checking each text fits. */
+    private fun laidOut(readings: Screen.Readings): LayoutAudit {
         val audit = LayoutAudit()
         val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
         compose.mainClock.autoAdvance = false
@@ -43,7 +46,7 @@ class StandbyViewTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         assertEquals(emptyList<String>(), audit.problems())
-        return audit.texts()
+        return audit
     }
 
     @Test
@@ -55,7 +58,7 @@ class StandbyViewTest {
             // Why the CockPit stands by.
             "STANDBY", "PC LOCKED",
             // Every glance by what it watches, with its text.
-            "CLAUDE", "32%", "AGY", "99%", "FACTORY", "2 working", "CI", "1 failing", "LAB", "3/3 󰦉 0 󰆼 4",
+            "CLAUDE", "32%", "AGY", "99%", "FACTORY", "2 working", "CI", "1 failing", "LAB", "3/3", "󰦉", "0", "󰆼", "4",
             // The alerts: the feed's two critical items.
             "agy 99%", "CI runners 9/10 busy",
         )
@@ -124,5 +127,22 @@ class StandbyViewTest {
         val texts = shown(base.withTablet(listOf(Alert(Tone.CRITICAL, "Tablet battery overheating", "tablet:battery-health"))) as Screen.Readings)
         assertTrue("Tablet battery overheating" in texts)
         assertTrue("ALL CLEAR" !in texts)
+    }
+
+    @Test
+    fun theLabGlanceSpacesItsIconNumberPairsEvenly() {
+        val base = readings("v1/standby.json")
+        val monitor = "\uDB82\uDD89"
+        val stack = "\uDB80\uDDBC"
+        val feed = base.feed!!.let { feed -> feed.copy(chips = feed.chips.map { if (it.id == "lab") it.copy(text = "1/1 $monitor 0 $stack 3") else it }) }
+        val audit = laidOut(base.copy(feed = feed))
+        fun at(text: String) = audit.bounds(text) ?: error("'$text' is not shown")
+        fun gap(left: String, right: String) = at(right).left - at(left).right
+        // Between the pairs: from "1/1" to the monitor, and from its "0" to the stack.
+        assertEquals(gap("1/1", monitor), gap("0", stack), 0.5f)
+        // Inside a pair: each icon stands clear of its number, the same way.
+        assertEquals(gap(monitor, "0"), gap(stack, "3"), 0.5f)
+        assertTrue("an icon touches its number: ${gap(monitor, "0")}", gap(monitor, "0") >= 3f)
+        assertTrue("the pairs stand apart more than an icon from its number", gap("1/1", monitor) > gap(monitor, "0") + 2f)
     }
 }
