@@ -45,6 +45,30 @@ class GlideTest {
     }
 
     @Test
+    fun aTimedGlideArrivesAsItsSpanEndsAndARetargetCarriesItsSpeedWithoutPassingTheTarget() {
+        val glide = Glide()
+        glide.aim(1f, over = 2f)
+        glide.run(1f)
+        assertEquals("half way at half the span", 0.5f, glide.value, 0.02f)
+        val speed = glide.velocity
+        val before = glide.value
+        // A farther target mid-flight: the motion goes on at its speed, with no stall or jump.
+        glide.aim(1.5f, over = 2f)
+        glide.run(1f / 60)
+        assertEquals(speed / 60, glide.value - before, speed / 60 * 0.25f)
+        // A nearer one: it slows to land on it, never passing it on the way.
+        glide.aim(0.9f, over = 2f)
+        var highest = 0f
+        repeat(150) {
+            glide.run(1f / 60)
+            highest = maxOf(highest, glide.value)
+        }
+        assertTrue("it never passes its target: $highest", highest <= 0.9f + 1e-4f)
+        assertEquals(0.9f, glide.value)
+        assertEquals(0f, glide.velocity)
+    }
+
+    @Test
     fun aDelayedAimWaitsItsTurn() {
         val glide = Glide()
         glide.aim(1f, delaySeconds = 0.1f)
