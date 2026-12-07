@@ -24,14 +24,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Playback
 import dev.cptdawn.cockpit.playTime
+import dev.cptdawn.cockpit.timeLeft
+import dev.cptdawn.cockpit.timeSlot
 import kotlin.math.max
-
-/** From an hour on, a play time takes h:mm:ss. */
-private const val HOUR_MS = 3_600_000L
 
 /**
  * The playing track's bar beneath its title: the elapsed time, a fill that glides on between
- * Snapshots with a soft glowing playhead, and the total time. Paused, it dims and breathes; a live
+ * Snapshots with a soft glowing playhead, and the time left. Paused, it dims and breathes; a live
  * stream shows a LIVE badge and a slow shimmer in place of a length it does not have; with nothing
  * playing it folds away. Every motion is slow and soft, so nothing strobes.
  */
@@ -41,11 +40,13 @@ fun PlaybackBar(playback: Playback, modifier: Modifier = Modifier) {
     // Read so each Snapshot recomposes the bar: it may have come, gone or changed its length.
     motion.beat()
     if (!playback.shown && playback.unfold.value == 0f && !playback.unfold.moving) return
-    val elapsed by remember(playback, motion) { derivedStateOf { playTime(playback.positionMs(motion.frame())) } }
     val length = playback.lengthMs
-    // Room for the longer of the two times, so the bar keeps its width as they count.
-    val long = (length ?: 0L) >= HOUR_MS || elapsed.count { it == ':' } > 1
-    val template = if (long) "0:00:00" else "00:00"
+    val position by remember(playback, motion) { derivedStateOf { playback.positionMs(motion.frame()) } }
+    val elapsed by remember(playback, motion) { derivedStateOf { playTime(position) } }
+    val left by remember(playback, motion, length) { derivedStateOf { length?.let { timeLeft(position, it) } } }
+    // Room for the longest either time takes, a recording's length, so the bar keeps its width as
+    // they count; a live stream's elapsed time widens it only as it gains a digit.
+    val template = timeSlot(length?.let { playTime(it.toDouble()) } ?: elapsed)
     Row(
         modifier.graphicsLayer {
             // Folding away: it fades and flattens onto its line. Paused, all of it dims and
@@ -64,10 +65,11 @@ fun PlaybackBar(playback: Playback, modifier: Modifier = Modifier) {
         Spacer(Modifier.width(10.dp))
         Spacer(Modifier.weight(1f).fillMaxHeight().live { drawBar(playback, motion) })
         Spacer(Modifier.width(10.dp))
-        if (length == null) {
+        val remaining = left
+        if (remaining == null) {
             LiveBadge()
         } else {
-            LiveText(playTime(length.toDouble()), Type.small, template)
+            LiveText(remaining, Type.small, "\u2212" + template)
         }
     }
 }
