@@ -98,6 +98,44 @@ class FullViewTest {
     }
 
     @Test
+    fun theCockpitFeedV2ShowsEverySectionAndRowWhole() {
+        val texts = shown(readings("v1/cockpit-feed.json"))
+        val expected = listOf(
+            // The alerts: the feed's two critical rows.
+            "Systems docker down", "CI OWNER/REPO red",
+            // Every section and row of the v2 feed, in its order.
+            "SYSTEMS", "docker", "down", "stacks", "3/4 up",
+            "LEADS", "running", "3", "waiting on owner", "1", "idle", "0",
+            "QUEUE", "waiting", "2", "oldest", "14m",
+            "HARNESSES", "claude 5h", "3%", "claude weekly", "32%", "codex 5h", "81%", "codex weekly", "40%", "agy 5h", "10%", "agy weekly", "55%",
+            "HOST", "memory", "19.3/31 GiB", "room", "6.2 GiB", "cpu", "38%",
+            "LAB", "slots", "2/4 active", "phones", "1/2 ready", "stacks memory", "4.1 GiB",
+            "CI", "OWNER/REPO", "red", "OWNER/OTHER-REPO", "green",
+        )
+        assertEquals(emptyList<String>(), expected.filterNot { it in texts })
+    }
+
+    @Test
+    fun everyCockpitFeedV2FormAtItsLongestShowsWhole() {
+        // The schema's longest error, under each of its section titles, stale too; and every meter label it allows.
+        val error = "vps runners unreachable"
+        val stale = Instant.parse("2026-12-06T17:50:00Z")
+        val harnesses = listOf("claude", "codex", "agy").flatMap { h -> listOf("5h", "weekly").map { w -> Row.Meter("$h $w", 1.0, "100%", Tone.CRITICAL, Instant.parse("2026-12-13T11:00:00Z")) } }
+        val sections = listOf(
+            Section("Systems", listOf(Row.Text("vps runners", "unknown", Tone.MUTED), Row.Meter("stacks", 0.5, "12/24 up", Tone.WARN, until = null)), error = error, staleSince = stale),
+            Section("Leads", listOf(Row.Text("waiting on owner", "12", Tone.WARN)), error = error, staleSince = stale),
+            Section("Queue", listOf(Row.Text("oldest", "23h 59m", Tone.WARN)), error = error, staleSince = stale),
+            Section("Harnesses", harnesses, error = error, staleSince = stale),
+            Section("Host", listOf(Row.Meter("memory", 0.99, "123.4/128.0 GiB", Tone.CRITICAL, until = null), Row.Text("room", "-12.5 GiB", Tone.CRITICAL), Row.Meter("cpu", 1.0, "100%", Tone.CRITICAL, until = null)), error = error, staleSince = stale),
+            Section("Lab", listOf(Row.Meter("slots", 1.0, "12/12 active", Tone.BUSY, until = null), Row.Text("phones", "12/12 ready", Tone.OK), Row.Text("stacks memory", "123.4 GiB", Tone.OK)), error = error, staleSince = stale),
+            Section("CI", listOf(Row.Text("OWNER/REPO-WITH-A-LONG-NAME", "unknown", Tone.MUTED)), error = error, staleSince = stale),
+        )
+        val turns = shownOverTurns(readings("v1/cockpit-feed.json").copy(feed = BarFeed(stale = true, chips = emptyList(), sections = sections)), 3)
+        val labels = harnesses.map { it.label } + listOf("stacks", "memory", "cpu", "slots", "stacks memory", "waiting on owner")
+        assertEquals(emptyList<String>(), labels.filterNot { label -> turns.any { label in it } })
+    }
+
+    @Test
     fun aBusyPcWithTwentyFourCoresManyDisksAlertsAndALongFeedStillFits() {
         val base = readings("v1/full.json")
         val until = base.time.plusSeconds(2 * 3_600 + 35 * 60)

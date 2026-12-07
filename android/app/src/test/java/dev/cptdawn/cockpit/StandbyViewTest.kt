@@ -68,6 +68,21 @@ class StandbyViewTest {
     }
 
     @Test
+    fun showsTheCockpitFeedV2sGlancesAndAlertsWhenThePcIsLocked() {
+        val texts = shown(readings("v1/cockpit-feed.json").copy(presence = Presence.LOCKED))
+        val expected = listOf(
+            "STANDBY", "PC LOCKED",
+            // One glance per section, by what it watches, with its text.
+            "SYSTEMS", "1 down", "LEADS", "3 running", "QUEUE", "2 waiting", "HARNESSES", "81%", "HOST", "62%", "LAB", "2/4", "CI", "1 red",
+            // The alerts: the feed's two critical rows.
+            "Systems docker down", "CI OWNER/REPO red",
+        )
+        assertEquals(emptyList<String>(), expected.filterNot { it in texts })
+        // The feed's rows stay on the full view.
+        assertEquals(emptyList<String>(), listOf("docker", "3/4 up", "claude 5h", "OWNER/REPO").filter { it in texts })
+    }
+
+    @Test
     fun saysIdleWhenThePcIsIdle() {
         val texts = shown(readings("v1/standby.json").copy(presence = Presence.IDLE))
         assertTrue("PC IDLE" in texts)

@@ -97,9 +97,37 @@ class FeedTest {
     }
 
     @Test
+    fun aSnapshotCarryingTheCockpitFeedV2ReadsEveryChipSectionAndRow() {
+        val feed = readings("v1/cockpit-feed.json").feed!!
+
+        assertEquals(false, feed.stale)
+        assertEquals(
+            listOf("systems" to "1 down", "leads" to "3 running", "queue" to "2 waiting", "harnesses" to "81%", "host" to "62%", "lab" to "2/4", "ci" to "1 red"),
+            feed.chips.map { it.id to it.text },
+        )
+        assertEquals(listOf(Tone.CRITICAL, Tone.BUSY, Tone.WARN, Tone.WARN, Tone.OK, Tone.BUSY, Tone.CRITICAL), feed.chips.map { it.tone })
+        assertEquals(listOf("Systems", "Leads", "Queue", "Harnesses", "Host", "Lab", "CI"), feed.sections.map { it.title })
+        assertEquals(
+            listOf(Row.Text("docker", "down", Tone.CRITICAL), Row.Meter("stacks", 0.75, "3/4 up", Tone.WARN, until = null)),
+            feed.sections[0].rows,
+        )
+        assertEquals(Row.Meter("claude 5h", 0.03, "3%", Tone.OK, Instant.parse("2026-12-07T20:14:31.250Z")), feed.sections[3].rows[0])
+        assertEquals(6, feed.sections[3].rows.size)
+        assertEquals(
+            Section(
+                "CI",
+                listOf(Row.Text("OWNER/REPO", "red", Tone.CRITICAL), Row.Text("OWNER/OTHER-REPO", "green", Tone.OK)),
+                error = "vps runners unreachable",
+                staleSince = Instant.parse("2026-12-07T17:50:00Z"),
+            ),
+            feed.sections[6],
+        )
+    }
+
+    @Test
     fun aFeedOfAnotherVersionIsNotRead() {
         val line = """{"version": 1, "generated_at": "2026-12-06T18:00:00Z", "system": {},
-            "bar_feed": {"stale": false, "feed": {"version": 2, "glance": [{"id": "a", "label": "a", "text": "1", "tone": "ok"}], "sections": []}}}"""
+            "bar_feed": {"stale": false, "feed": {"version": 3, "glance": [{"id": "a", "label": "a", "text": "1", "tone": "ok"}], "sections": []}}}"""
 
         assertNull((Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings).feed)
     }

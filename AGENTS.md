@@ -11,7 +11,7 @@ A desk display on a spare Android tablet: a Rust **Host** on the PC pushes **Sna
 Work is done when the gate passes. `bun run gate` runs it, and `.github/workflows/gate.yml` runs the same scripts on every pull request:
 
 - `gate:host`: in `host/`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and the Host's tests, which drive the built binary with a fake `/proc` and a fake `adb` on PATH.
-- `gate:contract`: the contract checks. Every example in `contract/examples/v1` passes the v1 schema, and every one in `contract/examples/future` fails it.
+- `gate:contract`: the contract checks. Every example in `contract/examples/v1` passes the v1 schema, and every one in `contract/examples/future` fails it; every example in `contract/examples/cockpit-feed-v2` passes the cockpit feed's v2 schema, and that schema refuses every member, label and text that could name a holder, slot owner or waiter.
 - `gate:app`: the app's JVM unit tests (`./gradlew :app:testDebugUnitTest` in `android/`).
 - `gate:scripts`: `bun test scripts`, the deploy script against a fake Gradle and a fake adb.
 
@@ -34,3 +34,13 @@ The five canonical names, unchanged. See `docs/agents/triage-labels.md`.
 ### Domain docs
 
 Single context: `GLOSSARY.md` and `docs/adr/` at the root. See `docs/agents/domain.md`.
+
+<!-- factory:begin: factory init writes this section; edit outside it -->
+## Factory
+
+- Gate: `bun run gate`
+- Verify: `bun run gate`
+- Work is done when the gate passes. The verify is the full run: once, after review, before the push.
+- Hooks: the factory's hooks watch every tool call. A command they refuse says why: do what it says, never work around it.
+- Lab: this repo declares no stacks or devices, so it takes no devlab lease.
+<!-- factory:end -->
