@@ -1,7 +1,6 @@
 package dev.cptdawn.cockpit
 
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.exp
 
 /**
@@ -9,9 +8,11 @@ import kotlin.math.exp
  * true at the Snapshot's time; between Snapshots it runs on at the track's rate while playing on
  * the tablet's monotonic clock (the frame clock's nanoseconds), and holds while paused.
  *
- * A Snapshot that finds the bar a little off (the two clocks drift) eases it back onto the track's
- * position over a second or so, never jumping. One more than [SEEK_MS] off, or a new track, is a
- * seek: the bar moves there quickly, from where it was even when the new track's position came a
+ * Each Snapshot that finds the bar off its track's position moves it there quickly, over a few
+ * tenths of a second, from where it is: never in one frame. A seek or a new track, however short
+ * the move, goes there as fast as a drift of the two clocks is corrected; that drift, read again at
+ * every beat, is tens of milliseconds, less than a pixel of the bar, so its correction never
+ * shows. A new track's bar moves from where the old one was, even when its position came a
  * Snapshot after it. Fed on the UI thread as Snapshots arrive; drawing reads it.
  */
 class Playback {
@@ -40,10 +41,9 @@ class Playback {
     private var anchorNanos = 0L
     private var rate = 1.0
 
-    /** How far the bar was off the track's position at [offsetNanos], fading over [settle] seconds. */
+    /** How far the bar was off the track's position at [offsetNanos], fading over [SETTLE_SECONDS]. */
     private var offsetMs = 0.0
     private var offsetNanos = 0L
-    private var settle = DRIFT_SECONDS
 
     /** Takes a Snapshot's [track], which arrived at [nanos]. */
     fun heard(track: Track?, nanos: Long) {
@@ -68,24 +68,11 @@ class Playback {
         val now = anchorMs.coerceIn(0.0, lengthMs?.toDouble() ?: Double.MAX_VALUE)
         val sameTrack = was != null && was.title == track.title && was.artists == track.artists && was.album == track.album
         offsetNanos = nanos
-        when {
-            before == null -> {
-                offsetMs = 0.0
-            }
-            !sameTrack -> {
-                // From the same place along the bar, whatever the new track's length.
-                val along = wasLength?.let { old -> lengthMs?.let { before / old * it } } ?: before
-                offsetMs = along - now
-                settle = SEEK_SECONDS
-            }
-            abs(before - now) > SEEK_MS -> {
-                offsetMs = before - now
-                settle = SEEK_SECONDS
-            }
-            else -> {
-                offsetMs = before - now
-                settle = DRIFT_SECONDS
-            }
+        offsetMs = when {
+            before == null -> 0.0
+            // From the same place along the bar, whatever the new track's length.
+            !sameTrack -> (wasLength?.let { old -> lengthMs?.let { before / old * it } } ?: before) - now
+            else -> before - now
         }
         this.track = track
         shown = true
@@ -101,7 +88,7 @@ class Playback {
     /** Where the bar is at [nanos], in ms: the track's position, with what is left of a correction. */
     private fun shownMs(nanos: Long): Double {
         val since = (nanos - offsetNanos).coerceAtLeast(0L) / 1e9
-        val left = offsetMs * exp(-since / settle)
+        val left = offsetMs * exp(-since / SETTLE_SECONDS)
         return (trackMs(nanos) + left).coerceIn(0.0, lengthMs?.toDouble() ?: Double.MAX_VALUE)
     }
 
@@ -126,12 +113,8 @@ class Playback {
     fun step(seconds: Float) = unfold.step(seconds)
 
     private companion object {
-        /** A correction this large is a seek: the two clocks drift far less between Snapshots. */
-        const val SEEK_MS = 250.0
-
-        /** How long a drift correction takes to fade, and a seek's quick move. */
-        const val DRIFT_SECONDS = 1.0
-        const val SEEK_SECONDS = 0.1
+        /** How quickly a correction fades: to a twentieth in 0.3 s. */
+        const val SETTLE_SECONDS = 0.1
 
         const val FOLD_SECONDS = 0.45f
     }

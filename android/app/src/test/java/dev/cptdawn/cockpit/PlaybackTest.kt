@@ -49,8 +49,8 @@ class PlaybackTest {
     fun aSnapshotThatCorrectsDriftMovesTheFillWithoutAJump() {
         val playback = Playback()
         playback.heard(song(30_000), nanos = 0)
-        // Two seconds on, the player is 150 ms further than the tablet ran it.
-        playback.heard(song(32_150), nanos = 2 * second)
+        // Two seconds on, the player is 60 ms further than the tablet ran it.
+        playback.heard(song(32_060), nanos = 2 * second)
 
         assertEquals("no jump as it arrives", 32_000.0, playback.positionMs(2 * second), 0.5)
         // Each frame moves the fill on by little more than the time that passed, never at once.
@@ -58,10 +58,20 @@ class PlaybackTest {
         for (frame in 1..120) {
             val now = 2 * second + frame * second / 60
             val step = playback.positionMs(now) - last
-            assertTrue("frame $frame moved $step ms", step in 0.0..40.0)
+            assertTrue("frame $frame moved $step ms", step in 0.0..30.0)
             last = playback.positionMs(now)
         }
-        assertEquals("caught up a few seconds on", 37_150.0, playback.positionMs(7 * second), 5.0)
+        assertEquals("caught up within a second", 33_060.0, playback.positionMs(3 * second), 1.0)
+    }
+
+    @Test
+    fun aSeekOfATenthOfASecondMovesTheFillQuicklyToo() {
+        val playback = Playback()
+        playback.heard(song(30_000, playing = false), nanos = 0)
+        playback.heard(song(30_100, playing = false), nanos = 2 * second)
+
+        assertEquals(30_000.0, playback.positionMs(2 * second), 0.5)
+        assertEquals(30_100.0, playback.positionMs(2 * second + second / 2), 2.0)
     }
 
     @Test
