@@ -48,4 +48,15 @@ class ReadoutsTest {
         assertEquals("10 h 45 min", uptime(10 * 3_600 + 45 * 60 + 12))
         assertEquals("3 d 4 h", uptime(3 * 86_400 + 4 * 3_600 + 59))
     }
+
+    @Test
+    fun aTextCountsItsNumbersFromTheOldTextToTheNew() {
+        assertEquals("3%", countText("3%", "32%", 0f))
+        assertEquals("18%", countText("3%", "32%", 0.5f))
+        assertEquals("32%", countText("3%", "32%", 1f))
+        assertEquals("7/10 busy", countText("4/10 busy", "9/10 busy", 0.5f))
+        assertEquals("each number keeps the new text's decimals", "1.88 GB", countText("1.5 GB", "2.25 GB", 0.5f))
+        assertEquals("texts of another shape do not count", "idle", countText("4/10 busy", "idle", 0.5f))
+        assertEquals("5h 42% · weekly 50%", countText("5h 40% · weekly 0%", "5h 44% · weekly 100%", 0.5f))
+    }
 }

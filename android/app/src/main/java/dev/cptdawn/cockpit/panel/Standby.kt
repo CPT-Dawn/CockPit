@@ -207,7 +207,7 @@ private fun GlanceTile(chip: Chip, area: Area) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(chip.label, glanceGlyph.copy(color = tone.copy(alpha = 0.9f)))
                 Spacer(Modifier.width(10.dp))
-                Txt(withGlyphs(chip.text), glanceText.copy(color = if (chip.tone == Tone.MUTED) Palette.dim else Palette.text), shrink = true)
+                Txt(withGlyphs(countingText(chip.text)), glanceText.copy(color = if (chip.tone == Tone.MUTED) Palette.dim else Palette.text), shrink = true)
             }
         }
     }

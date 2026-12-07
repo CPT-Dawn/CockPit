@@ -1,5 +1,7 @@
 package dev.cptdawn.cockpit
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Duration
 import java.time.Instant
 import java.util.Locale
@@ -57,4 +59,29 @@ fun countdown(until: Instant, now: Instant): String {
         s < 86_400 -> "${s / 3_600}h $ms"
         else -> "${s / 86_400}d %02dh $ms".format(Locale.ROOT, s % 86_400 / 3_600)
     }
+}
+
+private val NUMBER = Regex("""\d+(?:\.\d+)?""")
+
+/**
+ * [to] as it reads [progress] of the way (0 to 1) from [from], each of its numbers counting from
+ * the old text's, with the new text's decimals. Texts that differ in more than their numbers do
+ * not count: they read [to] at once. Any text counts alike, so the feed stays generic.
+ */
+fun countText(from: String, to: String, progress: Float): String {
+    if (progress >= 1f || from == to) return to
+    val old = NUMBER.findAll(from).toList()
+    val new = NUMBER.findAll(to).toList()
+    if (old.size != new.size || NUMBER.replace(from, "#") != NUMBER.replace(to, "#")) return to
+    val p = progress.coerceAtLeast(0f).toDouble()
+    val out = StringBuilder()
+    var last = 0
+    for ((a, b) in old.zip(new)) {
+        out.append(to, last, b.range.first)
+        val decimals = b.value.substringAfter('.', "").length
+        val v = a.value.toDouble() + (b.value.toDouble() - a.value.toDouble()) * p
+        out.append(BigDecimal(v).setScale(decimals, RoundingMode.HALF_UP).toPlainString())
+        last = b.range.last + 1
+    }
+    return out.append(to, last, to.length).toString()
 }

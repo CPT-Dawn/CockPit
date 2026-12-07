@@ -16,7 +16,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -52,6 +56,7 @@ import dev.cptdawn.cockpit.Tone
 import dev.cptdawn.cockpit.Track
 import dev.cptdawn.cockpit.celsius
 import dev.cptdawn.cockpit.clockText
+import dev.cptdawn.cockpit.countText
 import dev.cptdawn.cockpit.countdown
 import dev.cptdawn.cockpit.criticalFirst
 import dev.cptdawn.cockpit.dateText
@@ -431,9 +436,9 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
             val total = gpu?.vramTotalBytes
             val of = " / " + (total?.let(::gib) ?: "--")
             Counter(
-                telemetry.vram.glide,
+                telemetry.vramUsed.glide,
                 Readout((gpu?.vramUsedBytes?.let(::gib) ?: "--") + of, "GiB"),
-                { Readout(gib((it.toDouble() * (total ?: 0)).toLong()) + of, "GiB") },
+                { Readout(gib(it.toLong()) + of, "GiB") },
                 Readout("00.0 / 00.0", "GiB"),
                 Type.value,
                 align = TextAlign.End,
@@ -484,9 +489,9 @@ private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
                 Caption("In use", Palette.muted)
                 Spacer(Modifier.height(4.dp))
                 Counter(
-                    telemetry.ram.glide,
+                    telemetry.ramUsed.glide,
                     Readout(ram?.let { gib(it.usedBytes) } ?: "--", "GiB"),
-                    { Readout(gib((it.toDouble() * (total ?: 0)).toLong()), "GiB") },
+                    { Readout(gib(it.toLong()), "GiB") },
                     Readout("000.0", "GiB"),
                     Type.value,
                     color = ramColor,
@@ -521,11 +526,11 @@ private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
     }
 }
 
-/** The value at the top of a rate graph. */
+/** The value at the top of a rate graph, counting as the graph's [scale] eases, so the label always tells the graph's own top. */
 @Composable
-private fun ScaleLabel(top: () -> Float) {
-    val r = rate(top().toDouble())
-    Txt("max " + r.number + " " + r.unit, Type.small)
+private fun ScaleLabel(scale: Glide) {
+    fun top(value: Float) = rate(value.toDouble()).let { Readout("max " + it.number, it.unit) }
+    Counter(scale, top(scale.target), ::top, Readout("max 00.0", "MB/s"), Type.small, Type.small, align = TextAlign.End)
 }
 
 /** One of a pair of rates a [RatePanel] shows: its caption, its colour, and the Snapshot's own number. */
@@ -537,7 +542,7 @@ private class Flow(val caption: String, val color: Color, val reading: dev.cptda
  */
 @Composable
 private fun RatePanel(area: Area, title: String, scale: Glide, first: Flow, second: Flow) {
-    Panel(area, title = title, marker = { ScaleLabel { scale.target } }) {
+    Panel(area, title = title, marker = { ScaleLabel(scale) }) {
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth().weight(1f)) {
             Column(Modifier.width(RATE_COLUMN).fillMaxHeight(), verticalArrangement = Arrangement.SpaceEvenly) {
@@ -767,16 +772,48 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?) {
                 val color = row.tone.color()
                 // Eases to each Snapshot's value; between them it costs no frame.
                 if (bar != null) MeterBar(bar, { color }, Modifier.weight(1f).height(4.dp), sheen = false) else Spacer(Modifier.weight(1f))
-                Txt(withGlyphs(row.text), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 8.dp), shrink = true)
+                Txt(withGlyphs(countingText(row.text)), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 8.dp), shrink = true)
                 row.until?.let { Countdown(it, now) }
             }
             is FeedRow.Text -> {
                 Txt(withGlyphs(row.label), Type.feed, shrink = true)
                 Spacer(Modifier.weight(1f))
-                Txt(withGlyphs(row.text), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 10.dp), shrink = true)
+                Txt(withGlyphs(countingText(row.text)), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 10.dp), shrink = true)
             }
         }
     }
+}
+
+/**
+ * [text] counting from the last text it showed: a feed value or glance whose numbers change ("3%"
+ * to "32%") counts over the gap between Snapshots, as its bar glides. It recomposes only while it counts,
+ * and not at all in the live pass, which does not draw it.
+ */
+@Composable
+internal fun countingText(text: String): String {
+    if (LocalPass.current == Pass.LIVE) return text
+    val motion = LocalMotion.current
+    var shown by remember { mutableStateOf(text) }
+    LaunchedEffect(text) {
+        val from = shown
+        if (countText(from, text, 0f) == text) {
+            shown = text
+            return@LaunchedEffect
+        }
+        // The bar's own curve: eased over the gap, from rest to rest.
+        val ease = Glide()
+        ease.aim(1f, over = motion.telemetry.cadence)
+        var last = 0L
+        while (ease.moving) {
+            withFrameNanos { nanos ->
+                if (last != 0L) ease.step(((nanos - last) / 1e9f).coerceAtMost(0.1f))
+                last = nanos
+            }
+            shown = countText(from, text, ease.value)
+        }
+        shown = text
+    }
+    return shown
 }
 
 /** A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each second. */

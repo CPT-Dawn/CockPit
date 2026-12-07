@@ -20,7 +20,8 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     /** RAM in use, 0 to 1 of the total. */
     val ram = Reading(window)
 
-    /** RAM still available, in bytes. */
+    /** RAM in use and still available, in bytes: their readouts count on their own, whatever the total does. */
+    val ramUsed = Reading(window)
     val ramAvailable = Reading(window)
 
     /** GPU load, 0 to 1. */
@@ -29,6 +30,9 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
 
     /** VRAM in use, 0 to 1 of the total. */
     val vram = Reading(window)
+
+    /** VRAM in use, in bytes. */
+    val vramUsed = Reading(window)
 
     /** Network bytes a second, all links together. */
     val receive = Reading(window)
@@ -73,7 +77,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
      * value to a new one over it, so the panel moves on as steadily as the Snapshots come.
      */
     val cadence: Float
-        get() = if (gaps.isEmpty()) DEFAULT_CADENCE else gaps.sorted()[gaps.size / 2]
+        get() = if (gaps.isEmpty()) DEFAULT_CADENCE else gaps.sorted()[(gaps.size - 1) / 2]
 
     /** Counts the Snapshots heard, so a drawing can rebuild what it caches only when there is a new one. */
     var generation = 0
@@ -103,10 +107,12 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         cpu.heard(at, readings.cpuLoadPercent?.div(100), over)
         cpuTemperature.heard(at, readings.cpuTemperatureCelsius, over)
         ram.heard(at, readings.ram?.let { it.usedBytes.toDouble() / it.totalBytes.coerceAtLeast(1) }, over)
+        ramUsed.heard(at, readings.ram?.usedBytes?.toDouble(), over)
         ramAvailable.heard(at, readings.ram?.availableBytes?.toDouble(), over)
         gpu.heard(at, readings.gpu?.loadPercent?.div(100), over)
         gpuTemperature.heard(at, readings.gpu?.temperatureCelsius, over)
         vram.heard(at, readings.gpu?.let { gpu -> gpu.vramUsedBytes?.let { used -> gpu.vramTotalBytes?.takeIf { it > 0 }?.let { used.toDouble() / it } } }, over)
+        vramUsed.heard(at, readings.gpu?.vramUsedBytes?.toDouble(), over)
         receive.heard(at, readings.network?.receiveBytesPerSecond, over)
         transmit.heard(at, readings.network?.transmitBytesPerSecond, over)
         heardCores(at, readings.coreLoadPercent, over)
@@ -125,7 +131,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         diskScale.step(seconds)
     }
 
-    private val fixed = listOf(cpu, cpuTemperature, ram, ramAvailable, gpu, gpuTemperature, vram, receive, transmit, read, write)
+    private val fixed = listOf(cpu, cpuTemperature, ram, ramUsed, ramAvailable, gpu, gpuTemperature, vram, vramUsed, receive, transmit, read, write)
 
     private fun heardCores(at: Instant, loads: List<Double>?, over: Float) {
         if (loads == null) {
@@ -185,8 +191,9 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
 
         /** The gap assumed before two Snapshots have shown one: the Host's cadence when this was written. */
         const val DEFAULT_CADENCE = 1f
-        const val MIN_CADENCE = 0.25f
-        const val MAX_CADENCE = 4f
+        /** Bounds on one gap, wide enough for any cadence a Host keeps: past them a gap is a Snapshot missed, not a cadence. */
+        const val MIN_CADENCE = 0.1f
+        const val MAX_CADENCE = 10f
 
         /** How many gaps the cadence is the middle of. */
         const val CADENCE_SAMPLES = 5

@@ -56,6 +56,34 @@ class TelemetryTest {
     }
 
     @Test
+    fun aSteadySlowCadenceIsGlidedOverWhole() {
+        val telemetry = Telemetry()
+        val first = readings("v1/full.json").copy(cpuLoadPercent = 20.0)
+        fun at(seconds: Long, load: Double) = first.copy(generatedAt = first.generatedAt.plusSeconds(seconds), time = first.time.plusSeconds(seconds), cpuLoadPercent = load)
+        // A Host that sends a Snapshot every five seconds: the glides take all five.
+        for (t in 0L..15L step 5) {
+            telemetry.heard(at(t, 20.0))
+            telemetry.run(5f)
+        }
+        telemetry.heard(at(20, 80.0))
+        telemetry.run(2.5f)
+        assertTrue("part-way at half the gap: ${telemetry.cpu.glide.value}", telemetry.cpu.glide.value in 0.3f..0.7f)
+        telemetry.run(2.5f)
+        assertEquals(0.8f, telemetry.cpu.glide.value, 1e-4f)
+    }
+
+    @Test
+    fun usedBytesGlideOnTheirOwnSoACapacityLeftOutCannotZeroThem() {
+        val telemetry = Telemetry()
+        val first = readings("v1/full.json")
+        telemetry.heard(first)
+        val gpu = first.gpu!!
+        telemetry.heard(first.copy(generatedAt = first.generatedAt.plusSeconds(1), gpu = gpu.copy(vramTotalBytes = null), ram = first.ram))
+        assertEquals(gpu.vramUsedBytes!!.toFloat(), telemetry.vramUsed.glide.target)
+        assertEquals(first.ram!!.usedBytes.toFloat(), telemetry.ramUsed.glide.target)
+    }
+
+    @Test
     fun everyInstrumentSettlesWithinTheGapEvenWhenOneSnapshotIsLate() {
         val telemetry = Telemetry()
         val first = readings("v1/full.json")

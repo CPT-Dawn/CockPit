@@ -48,4 +48,28 @@ class StrokesTest {
         assertEquals(60f, trace.lastY, 1e-3f)
         assertEquals(1, trace.segments)
     }
+
+    @Test
+    fun thePicturesLastPointIsItsSampleExactlyWhereTheHeadSettledOnIt() {
+        val start = Instant.parse("2026-12-06T18:00:00Z")
+        val history = History()
+        history.add(start, 9.0)
+        history.add(start.plusSeconds(1), 2.0)
+        history.add(start.plusSeconds(2), 5.0)
+        // A narrow graph: one point stands for 4.5 s, and the two older samples share it.
+        val trace = Trace(w = 200f, h = 100f, windowSeconds = 600f, stroke = 1f)
+        trace.update(history, generation = 1, floor = 0f, top = 10f, color = Color.White, fill = null)
+        // The bucket's peak would put the head's old resting place at 9; the line ends at 2, where it rested.
+        assertEquals(80f, trace.lastY, 1e-3f)
+    }
+
+    @Test
+    fun theHeadWalksFromTheLastPointToTheNewestSampleOverTheGap() {
+        val kept = 10_000L
+        val newest = 12_000L
+        assertEquals(10_000.0, headMillis(kept, newest, now = 12_000.0, cadenceSeconds = 2f), 1e-6)
+        assertEquals(11_000.0, headMillis(kept, newest, now = 13_000.0, cadenceSeconds = 2f), 1e-6)
+        assertEquals(12_000.0, headMillis(kept, newest, now = 14_000.0, cadenceSeconds = 2f), 1e-6)
+        assertEquals("then it rests on the newest sample", 12_000.0, headMillis(kept, newest, now = 15_500.0, cadenceSeconds = 2f), 1e-6)
+    }
 }

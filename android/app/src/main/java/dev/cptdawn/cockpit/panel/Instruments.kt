@@ -567,13 +567,18 @@ fun Graph(
                             if (s.history.size == 0 || i >= traces.size) continue
                             val trace = traces[i]
                             val headY = h - h * ((s.head.value - bottom) / (top - bottom)).coerceIn(0f, 1.04f)
+                            // The head walks from the picture's last sample to the newest over the gap, so
+                            // it settles exactly where the next picture draws that sample: nothing jumps.
+                            val newest = s.history.millisAt(s.history.size - 1)
+                            val kept = if (s.history.size > 1) s.history.millisAt(s.history.size - 2) else newest
+                            val headX = (w - (now - headMillis(kept, newest, now, motion.telemetry.cadence)) * pxPerMs).toFloat()
                             // The line runs on from the picture's last point to the head, unless either is a gap.
                             if (!trace.lastY.isNaN() && !s.history.valueAt(s.history.size - 1).isNaN()) {
                                 val lastY = h - (h - trace.lastY) * stretch
-                                drawLine(s.color, Offset(shift + ((trace.anchor - anchor) * pxPerMs).toFloat() + trace.lastX, lastY), Offset(w, headY), 1.6.dp.toPx(), StrokeCap.Round)
+                                drawLine(s.color, Offset(shift + ((trace.anchor - anchor) * pxPerMs).toFloat() + trace.lastX, lastY), Offset(headX, headY), 1.6.dp.toPx(), StrokeCap.Round)
                             }
                             if (dot) {
-                                val at = Offset(w - 1.dp.toPx(), headY)
+                                val at = Offset(minOf(headX, w - 1.dp.toPx()), headY)
                                 val ripple = motion.cycle(2.8)
                                 if (ripple < 0.5f) {
                                     // One circle, scaled: a radius that changed every frame would be re-tessellated every frame.
@@ -592,10 +597,20 @@ fun Graph(
 }
 
 /**
+ * Where on the Host's clock a graph's head stands at [now]: it walks from the last sample the
+ * picture holds, [kept], to the [newest] over the gap between Snapshots, then rests there.
+ */
+internal fun headMillis(kept: Long, newest: Long, now: Double, cadenceSeconds: Float): Double {
+    val walked = ((now - newest) / (cadenceSeconds * 1000.0)).coerceIn(0.0, 1.0)
+    return kept + (newest - kept) * walked
+}
+
+/**
  * One series' strokes up to the sample before its newest, in that sample's frame: x is 0 there and
  * negative into the past. The newest is the live head's to draw: the line grows from here to the
  * head as its glide eases there, rather than jumping to the new value when it lands. A point
- * stands for each [pitch] pixels of time; the buffers grow to hold every one.
+ * stands for each [pitch] pixels of time, the bucket's peak, except the last, which is its sample
+ * exactly, where the head came to rest; the buffers grow to hold every one.
  */
 internal class Trace(private val w: Float, private val h: Float, private val windowSeconds: Float, private val stroke: Float, private val pitch: Float = 1.5f) {
     private var line = FloatArray(4 * 256)
@@ -676,7 +691,8 @@ internal class Trace(private val w: Float, private val h: Float, private val win
         for (i in 0 until kept) {
             val t = history.millisAt(i)
             if (t < oldest) continue
-            val b = t / bucketMs
+            // The last sample kept stands alone, exactly where the head rested on it.
+            val b = if (i == kept - 1) Long.MAX_VALUE else t / bucketMs
             if (b != bucket) {
                 flush()
                 bucket = b
