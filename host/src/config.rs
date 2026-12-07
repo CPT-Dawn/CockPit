@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::alerts::Thresholds;
 use crate::gpu::GpuSource;
 
-/// The port the app listens on inside the tablet. `adb reverse` forwards it to the Host's port.
+/// The port the app listens on, on the tablet's loopback. The Host dials it through adb.
 pub const TABLET_PORT: u16 = 47800;
 
 #[derive(Debug, Deserialize)]
@@ -15,9 +15,10 @@ pub const TABLET_PORT: u16 = 47800;
 pub struct Config {
     /// The tablet's adb serial. Only this device is ever watched or sent commands.
     pub serial: String,
-    /// The Host's localhost port; 0 lets the system pick one.
-    #[serde(default = "default_port")]
-    pub port: u16,
+    /// No longer used: the Host dials the app and listens on no port. An older config still
+    /// names it, so it is read and ignored, with a note.
+    #[serde(default)]
+    port: Option<u16>,
     /// The directory that holds `proc/` and `sys/`; `/` on a real PC.
     #[serde(default = "default_root")]
     pub root: PathBuf,
@@ -49,10 +50,6 @@ fn default_feed_timeout() -> u64 {
     30
 }
 
-fn default_port() -> u16 {
-    TABLET_PORT
-}
-
 fn default_root() -> PathBuf {
     PathBuf::from("/")
 }
@@ -69,6 +66,12 @@ impl Config {
                 .unwrap_or_default();
             format!("{}{line}: {}", path.display(), e.message())
         })?;
+        if config.port.is_some() {
+            eprintln!(
+                "cockpit-host: {}: port is no longer used: the Host dials the tablet and listens on no port",
+                path.display()
+            );
+        }
         if config.serial.trim().is_empty() {
             return Err(format!("{}: serial is empty", path.display()));
         }

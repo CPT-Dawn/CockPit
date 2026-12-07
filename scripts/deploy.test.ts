@@ -48,7 +48,7 @@ beforeEach(() => {
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "init");
   writeSecrets(repo);
-  writeConfig(`serial = "${SERIAL}"\nport = 47800\n`);
+  writeConfig(`serial = "${SERIAL}"\n`);
 });
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -175,7 +175,7 @@ for (const [variable, folder] of [["XDG_RUNTIME_DIR", "..runtime"], ["TMPDIR", "
 }
 
 test("stops before building when the Host's config names no tablet", () => {
-  writeConfig("port = 47800\n");
+  writeConfig("idle_minutes = 5\n");
 
   const run = deploy();
 

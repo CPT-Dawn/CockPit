@@ -1,6 +1,6 @@
 # CockPit
 
-A desk display on a spare Android tablet: a Rust **Host** on the PC pushes **Snapshots** over `adb reverse` to a Kotlin app that renders them. See `GLOSSARY.md` and `docs/adr/`.
+A desk display on a spare Android tablet: a Rust **Host** on the PC pushes **Snapshots** over a **Link** it dials through adb to a Kotlin app that renders them. See `GLOSSARY.md` and `docs/adr/`.
 
 ## Layout
 

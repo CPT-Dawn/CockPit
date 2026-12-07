@@ -127,7 +127,7 @@ fn sends_the_playing_track_and_each_change_to_it() {
     let bus = Bus::start(&rig);
     let music = player(&bus, "fake", song_a());
     let host = rig.start_on(&bus);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     let snapshot = app.snapshot_where(SOON, |s| s.get("track").is_some());
@@ -158,7 +158,7 @@ fn a_track_change_reaches_the_next_snapshot() {
     let bus = Bus::start(&rig);
     let music = player(&bus, "fake", song_a());
     let host = rig.start_on(&bus);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
 
@@ -184,7 +184,7 @@ fn a_slow_player_does_not_hold_back_another_players_change() {
         },
     );
     let host = rig.start_on(&bus);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
     hung.object_server()
@@ -265,7 +265,7 @@ fn a_player_that_keeps_invalidating_is_asked_one_question_at_a_time() {
         },
     );
     let host = rig.start_on(&bus);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
     let pid = host.child.id();
@@ -355,7 +355,7 @@ fn a_status_signal_before_the_first_answer_keeps_the_track_it_brings() {
     let rig = Rig::new();
     let bus = Bus::start(&rig);
     let host = rig.start_on(&bus);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     let (music, says, held) = hand_player(&bus);
     music.request_name(NAME).unwrap();
@@ -392,7 +392,7 @@ fn a_status_signal_before_the_first_answer_keeps_the_track_it_brings() {
 
 /// Reads every Snapshot until one shows `wanted`, for at most `SOON`, and returns the title of
 /// each one read, so a stale track that showed only for a moment is still seen.
-fn titles_until(app: &mut Client, wanted: &str) -> Vec<Option<String>> {
+fn titles_until(app: &mut App, wanted: &str) -> Vec<Option<String>> {
     let deadline = std::time::Instant::now() + SOON;
     let mut seen = Vec::new();
     loop {
@@ -409,7 +409,7 @@ fn titles_until(app: &mut Client, wanted: &str) -> Vec<Option<String>> {
 }
 
 /// Asserts that each of the next few Snapshots shows `expected`.
-fn assert_stays(app: &mut Client, expected: &str) {
+fn assert_stays(app: &mut App, expected: &str) {
     for _ in 0..3 {
         assert_eq!(title(&app.next_snapshot()), Some(expected));
     }
@@ -420,7 +420,7 @@ fn an_answer_from_before_a_player_took_its_name_again_does_not_overwrite_the_tra
     let rig = Rig::new();
     let bus = Bus::start(&rig);
     let host = rig.start_on(&bus);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     let (music, says, held) = hand_player(&bus);
     music.request_name(NAME).unwrap();
@@ -448,7 +448,7 @@ fn an_answer_from_before_a_newer_signalled_track_does_not_overwrite_it() {
     let rig = Rig::new();
     let bus = Bus::start(&rig);
     let host = rig.start_on(&bus);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     let (music, says, held) = hand_player(&bus);
     music.request_name(NAME).unwrap();
@@ -480,7 +480,7 @@ fn an_answer_from_before_a_newer_signalled_track_does_not_overwrite_it() {
 }
 
 /// Asserts that the Snapshot after a change, given a moment to arrive, shows `expected`.
-fn assert_next_title(app: &mut Client, expected: &str) {
+fn assert_next_title(app: &mut App, expected: &str) {
     std::thread::sleep(Duration::from_millis(300));
     app.drain(Duration::from_millis(50));
     assert_eq!(title(&app.next_snapshot()), Some(expected));
@@ -492,7 +492,7 @@ fn takes_word_of_a_player_quitting_only_from_the_bus() {
     let bus = Bus::start(&rig);
     let music = player(&bus, "fake", song_a());
     let host = rig.start_on(&bus);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
 
@@ -520,7 +520,7 @@ fn sends_no_track_without_a_player_or_once_it_quits() {
     let rig = Rig::new();
     let bus = Bus::start(&rig);
     let host = rig.start_on(&bus);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
 
     for _ in 0..2 {
@@ -556,7 +556,7 @@ fn prefers_a_playing_player_to_a_paused_one_and_ignores_a_stopped_one() {
         },
     );
     let host = rig.start_on(&bus);
-    let mut app = host.connect();
+    let mut app = host.app();
     rig.tablet_present();
     let snapshot = app.snapshot_where(SOON, |s| s.get("track").is_some());
     assert_eq!(title(&snapshot), Some("Paused Song"));
