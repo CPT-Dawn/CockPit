@@ -1,4 +1,5 @@
-//! A rig that runs the built Host against a fake /proc tree and a fake adb on PATH.
+//! A rig that runs the built Host against a fake /proc tree, a fake adb on PATH and a fake adb
+//! server, through which the Host dials the test's app.
 #![allow(dead_code)]
 
 use std::fs;
@@ -7,14 +8,17 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
 
+mod adb_server;
 mod compositor;
 mod logind;
+use adb_server::AdbServer;
 pub use compositor::*;
 pub use logind::*;
 pub const SERIAL: &str = "FAKE-TABLET-0001";
@@ -82,14 +86,19 @@ pub const DISKSTATS_B: &str = "   7       0 loop0 99 0 9900 1 0 0 0 0 0 1 1 0 0 
 
 pub struct Rig {
     pub dir: TempDir,
+    adb_server: AdbServer,
 }
 
 impl Rig {
     pub fn new() -> Rig {
         let dir = tempfile::tempdir().unwrap();
-        let rig = Rig { dir };
+        let adb_dir = dir.path().join("adb");
+        fs::create_dir_all(&adb_dir).unwrap();
+        let rig = Rig {
+            dir,
+            adb_server: AdbServer::start(&adb_dir),
+        };
         fs::create_dir_all(rig.root().join("proc")).unwrap();
-        fs::create_dir_all(rig.adb_dir()).unwrap();
         fs::create_dir_all(rig.bin()).unwrap();
         rig.write_proc("stat", STAT_A);
         rig.write_proc("meminfo", MEMINFO);
@@ -175,11 +184,11 @@ impl Rig {
         }
     }
 
-    /// The rig's config: its serial, any free port, the fake tree, and an NVML library that does
-    /// not exist, so no test reads the real GPU of the PC it runs on.
+    /// The rig's config: its serial, the fake tree, and an NVML library that does not exist, so
+    /// no test reads the real GPU of the PC it runs on.
     pub fn base_config(&self) -> String {
         format!(
-            "serial = \"{SERIAL}\"\nport = 0\nroot = \"{}\"\nnvml_library = \"{}\"\n",
+            "serial = \"{SERIAL}\"\nroot = \"{}\"\nnvml_library = \"{}\"\n",
             self.root().display(),
             self.dir.path().join("no-libnvidia-ml.so.1").display()
         )
@@ -262,11 +271,50 @@ impl Rig {
             .collect()
     }
 
-    pub fn reverse_calls(&self) -> Vec<String> {
-        self.adb_calls()
+    /// Every request the fake adb server was sent, in order.
+    pub fn adb_requests(&self) -> Vec<String> {
+        self.adb_server.requests.lock().unwrap().clone()
+    }
+
+    /// The services the Host asked the fake adb server to open on the tablet, such as
+    /// "tcp:47800", one per dial that got that far.
+    pub fn dials(&self) -> Vec<String> {
+        self.adb_requests()
             .into_iter()
-            .filter(|c| c.contains("reverse"))
+            .filter(|r| !r.starts_with("host:"))
             .collect()
+    }
+
+    /// Waits until the Host has dialled the app `count` times, whether or not the app answered.
+    pub fn wait_dials(&self, count: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let dials = self.dials();
+            if dials.len() >= count {
+                return dials;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected {count} dials, the adb server heard {:?}",
+                self.adb_requests()
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Sets whether the app listens: while it does not, the adb server fails each dial.
+    pub fn set_app_listening(&self, listening: bool) {
+        self.set_flag("app-down", !listening);
+    }
+
+    /// Turns one of the fake adb server's flag files on or off.
+    pub fn set_flag(&self, name: &str, on: bool) {
+        let path = self.adb_dir().join(name);
+        if on {
+            fs::write(path, "").unwrap();
+        } else {
+            fs::remove_file(path).unwrap();
+        }
     }
 
     /// The Host with its config named on the command line.
@@ -283,6 +331,7 @@ impl Rig {
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin().display()))
             .env("HOME", self.dir.path())
             .env("FAKE_ADB_DIR", self.adb_dir())
+            .env("ANDROID_ADB_SERVER_PORT", self.adb_server.port.to_string())
             .env("FAKE_FACTORY_DIR", self.factory_dir())
             // Never the PC's own system bus: its logind would lock and sleep with the PC.
             .env(
@@ -351,7 +400,7 @@ impl Rig {
         self.spawn(cmd)
     }
 
-    /// Starts the Host and waits until it listens.
+    /// Starts the Host and waits until it watches for the tablet.
     pub fn spawn(&self, mut cmd: Command) -> Host {
         let mut child = cmd.spawn().unwrap();
         let (tx, rx) = mpsc::channel();
@@ -367,14 +416,12 @@ impl Rig {
             child,
             log: rx,
             seen: Vec::new(),
-            port: 0,
+            links: self.adb_server.links.clone(),
         };
-        let line = host.wait_log("listening on 127.0.0.1:");
-        host.port = line.rsplit(':').next().unwrap().trim().parse().unwrap();
+        host.wait_log("watching for the tablet");
         host
     }
 
-    /// Waits until the Host has asked adb to reverse the tablet's port `count` times.
     /// The pid of the fake `adb track-devices` the Host started, once it has started one.
     pub fn tracker_pid(&self) -> u32 {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -386,22 +433,6 @@ impl Rig {
             assert!(
                 Instant::now() < deadline,
                 "the Host never ran adb track-devices"
-            );
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    pub fn wait_reverse_calls(&self, count: usize) -> Vec<String> {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let calls = self.reverse_calls();
-            if calls.len() >= count {
-                return calls;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "expected {count} reverse calls, adb saw {:?}",
-                self.adb_calls()
             );
             thread::sleep(Duration::from_millis(50));
         }
@@ -454,7 +485,7 @@ pub struct Host {
     pub child: Child,
     log: Receiver<String>,
     pub seen: Vec<String>,
-    pub port: u16,
+    links: Arc<Mutex<Receiver<TcpStream>>>,
 }
 
 impl Host {
@@ -482,10 +513,11 @@ impl Host {
         &self.seen
     }
 
-    pub fn connect(&self) -> Client {
-        let stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        Client {
-            reader: BufReader::new(stream),
+    /// The app, listening on the tablet for the links the Host dials.
+    pub fn app(&self) -> App {
+        App {
+            links: self.links.clone(),
+            link: None,
         }
     }
 }
@@ -497,26 +529,57 @@ impl Drop for Host {
     }
 }
 
-pub struct Client {
-    reader: BufReader<TcpStream>,
+/// The app on the tablet: it listens for the Host's link and reads Snapshots from it. When the
+/// Host closes a link, the app waits for the next one, as the real app does.
+pub struct App {
+    links: Arc<Mutex<Receiver<TcpStream>>>,
+    link: Option<BufReader<TcpStream>>,
 }
 
-impl Client {
+impl App {
+    /// The current link, or the next the Host dials before `deadline`; None when it dials none.
+    fn link_by(&mut self, deadline: Instant) -> Option<&mut BufReader<TcpStream>> {
+        if self.link.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let stream = self.links.lock().unwrap().recv_timeout(left).ok()?;
+            self.link = Some(BufReader::new(stream));
+        }
+        self.link.as_mut()
+    }
+
+    /// The current link, set to give up reading at `deadline`; panics when the Host dials none.
+    fn link_until(&mut self, deadline: Instant, what: &str) -> &mut BufReader<TcpStream> {
+        let link = self
+            .link_by(deadline)
+            .unwrap_or_else(|| panic!("the Host dialled no link {what}"));
+        let left = deadline.saturating_duration_since(Instant::now());
+        link.get_ref()
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .unwrap();
+        link
+    }
+
     /// The next Snapshot line within `within`, or None when the Host sent nothing.
     pub fn next_line(&mut self, within: Duration) -> Option<String> {
-        self.reader
-            .get_ref()
-            .set_read_timeout(Some(within))
-            .unwrap();
-        let mut line = String::new();
-        match self.reader.read_line(&mut line) {
-            Ok(0) => panic!("the Host closed the connection"),
-            Ok(_) => Some(line),
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                assert!(line.is_empty(), "the Host sent half a line: {line:?}");
-                None
+        let deadline = Instant::now() + within;
+        loop {
+            let link = self.link_by(deadline)?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            link.get_ref()
+                .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+                .unwrap();
+            let mut line = String::new();
+            match link.read_line(&mut line) {
+                // The Host closed the link: the app waits for the next.
+                Ok(0) => self.link = None,
+                Ok(_) => return Some(line),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    assert!(line.is_empty(), "the Host sent half a line: {line:?}");
+                    return None;
+                }
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => self.link = None,
+                Err(e) => panic!("reading from the Host failed: {e}"),
             }
-            Err(e) => panic!("reading from the Host failed: {e}"),
         }
     }
 
@@ -558,42 +621,49 @@ impl Client {
         }
     }
 
-    /// Asserts that the Host has closed the connection, or does within `within`, sending no
-    /// more Snapshots first.
+    /// Closes the app's end of the link, as an app that stops does; waits for a link first.
+    pub fn hang_up(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(
+            self.link_by(deadline).is_some(),
+            "the Host dialled no link to hang up"
+        );
+        self.link = None;
+    }
+
+    /// Asserts that the Host closes its link within `within`, sending no more Snapshots first.
     pub fn assert_closed(&mut self, within: Duration) {
-        self.reader
-            .get_ref()
-            .set_read_timeout(Some(within))
-            .unwrap();
+        let deadline = Instant::now() + within;
+        let link = self.link_until(deadline, "to close");
         let mut line = String::new();
-        match self.reader.read_line(&mut line) {
+        match link.read_line(&mut line) {
             Ok(0) => {}
             Ok(_) => panic!("the Host sent a Snapshot instead of closing: {line}"),
             Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
-            Err(e) => panic!("the Host did not close the connection within {within:?}: {e}"),
+            Err(e) => panic!("the Host did not close the link within {within:?}: {e}"),
         }
+        self.link = None;
     }
 
-    /// Asserts that the Host closes the connection within `within`, reading through whatever it
-    /// sent first: each whole line is checked against the v1 schema, and the last may be cut
-    /// short, as when the Host shuts a link in the middle of a Snapshot.
+    /// Asserts that the Host closes its link within `within`, reading through whatever it sent
+    /// first: each whole line is checked against the v1 schema, and the last may be cut short,
+    /// as when the Host shuts a link in the middle of a Snapshot.
     pub fn assert_ends(&mut self, within: Duration) {
         let deadline = Instant::now() + within;
         let mut line = Vec::new();
         let mut chunk = vec![0u8; 1 << 16];
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
             assert!(
-                !left.is_zero(),
-                "the Host did not close the connection within {within:?}"
+                Instant::now() < deadline,
+                "the Host did not close the link within {within:?}"
             );
-            self.reader.get_ref().set_read_timeout(Some(left)).unwrap();
-            let n = match self.reader.read(&mut chunk) {
-                Ok(0) => return,
+            let link = self.link_until(deadline, "to end");
+            let n = match link.read(&mut chunk) {
+                Ok(0) => break,
                 Ok(n) => n,
-                Err(e) if e.kind() == ErrorKind::ConnectionReset => return,
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => break,
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    panic!("the Host did not close the connection within {within:?}")
+                    panic!("the Host did not close the link within {within:?}")
                 }
                 Err(e) => panic!("reading from the Host failed: {e}"),
             };
@@ -605,6 +675,7 @@ impl Client {
                 }
             }
         }
+        self.link = None;
     }
 
     /// Asserts that every Snapshot the Host sends for `quiet`, if any, satisfies `ok`.
@@ -625,7 +696,7 @@ impl Client {
     /// Asserts that the Host sends nothing for `quiet`.
     pub fn assert_silent(&mut self, quiet: Duration) {
         if let Some(line) = self.next_line(quiet) {
-            panic!("the Host sent a Snapshot while the tablet was absent: {line}");
+            panic!("the Host sent a Snapshot while it should be silent: {line}");
         }
     }
 }

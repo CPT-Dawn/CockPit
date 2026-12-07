@@ -1,5 +1,5 @@
 //! The CockPit Host: while the tablet is plugged in, it measures the PC about once a second
-//! and sends each Snapshot as one line of JSON to the app, through `adb reverse`.
+//! and sends each Snapshot as one line of JSON to the app, over a link it dials through adb.
 
 mod adb;
 mod alerts;
@@ -10,11 +10,11 @@ mod measure;
 mod presence;
 mod track;
 
-use std::io::Write;
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use alerts::{Alert, Judge, Thresholds, Tone};
-use config::Config;
+use config::{Config, TABLET_PORT};
 use gpu::GpuSource;
 use measure::{Meter, System};
 use presence::Login;
@@ -38,10 +38,6 @@ const STANDBY_REST: Duration = Duration::from_secs(3600);
 /// How often the Host measures in Standby, so an alert that arises or clears reaches the app.
 const STANDBY_WATCH: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-/// The most apps the Host keeps: each has a writer thread of its own, so a flood of connections
-/// cannot use up the threads the Host needs. A new app closes the oldest; the tablet's app,
-/// whose link drops and comes back, is always the newest.
-const MAX_APPS: usize = 8;
 
 #[derive(Serialize)]
 struct Snapshot<'a> {
@@ -91,7 +87,13 @@ struct BarFeed<'a> {
 
 enum Event {
     Tablet(bool),
-    Client(TcpStream),
+    /// A dial for the tablet's `arrival`th arrival has ended, with the app's link or why not.
+    Dialled {
+        arrival: u64,
+        result: Result<TcpStream, String>,
+    },
+    /// A link to the app has ended, from either side.
+    Hangup,
     /// A bar feed run that started at `started` has ended.
     Feed {
         started: Instant,
@@ -116,20 +118,9 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let path = config_path()?;
     let config = Config::load(&path)?;
-    let listener = TcpListener::bind(("127.0.0.1", config.port))
-        .map_err(|e| format!("cannot listen on 127.0.0.1:{}: {e}", config.port))?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    eprintln!("cockpit-host: listening on 127.0.0.1:{port}");
+    eprintln!("cockpit-host: watching for the tablet");
 
     let (events, inbox) = mpsc::channel();
-    let clients = events.clone();
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            if clients.send(Event::Client(stream)).is_err() {
-                return;
-            }
-        }
-    });
     // Presence goes straight into the inbox, so a tick that takes in queued events sees
     // every change adb has reported by then.
     let tablet = events.clone();
@@ -152,8 +143,7 @@ fn run() -> Result<(), String> {
         gpu: config.gpu(),
         serial: config.serial,
         root: config.root,
-        port,
-        apps: Vec::new(),
+        app: None,
         live: None,
         arrivals: 0,
         idle: None,
@@ -171,7 +161,7 @@ fn run() -> Result<(), String> {
         };
         match event {
             Ok(event) => host.handle(event),
-            Err(RecvTimeoutError::Timeout) => host.tick(&inbox),
+            Err(RecvTimeoutError::Timeout) => host.tick(),
             Err(RecvTimeoutError::Disconnected) => return Err("the adb watcher stopped".into()),
         }
     }
@@ -179,10 +169,15 @@ fn run() -> Result<(), String> {
 
 /// The tablet's presence, as the Host acts on it.
 struct Live {
-    /// None until the first tick after an arrival has opened the tunnel and taken a CPU sample.
+    /// None until the first tick after an arrival has taken a CPU sample.
     meter: Option<Meter>,
     next: Instant,
-    tunnel: bool,
+    /// A dial to the app is under way.
+    dialling: bool,
+    /// When the next dial may start: a second after the last one started.
+    next_dial: Instant,
+    /// The dials since the last link have failed, which is logged once.
+    failing: bool,
 }
 
 /// The bar feed as the Host relays it.
@@ -204,11 +199,11 @@ struct Host {
     serial: String,
     root: PathBuf,
     gpu: GpuSource,
-    port: u16,
-    apps: Vec<App>,
+    /// The link to the tablet's app, while there is one. The Host dials it and keeps only one.
+    app: Option<App>,
     /// Some while the tablet is present.
     live: Option<Live>,
-    /// Counts arrivals, so a tick can tell that the tablet left and came back meanwhile.
+    /// Counts arrivals, so a dial can tell that the tablet left and came back meanwhile.
     arrivals: u64,
     /// Whether Wayland says the seat has gone without input for the idle time; None until it
     /// has said, or failed to.
@@ -218,19 +213,20 @@ struct Host {
     /// When the Host started: past PRESENCE_GRACE it sends without Wayland's word.
     started: Instant,
     /// True between logind's word that the PC is about to sleep and its word that it woke: the
-    /// Host keeps the apps that connect meanwhile, but sends them nothing. None until logind
-    /// has first said the PC is awake, once the Host listens for sleep, or failed to.
+    /// Host keeps no link meanwhile and dials none. None until logind has first said the PC is
+    /// awake, once the Host listens for sleep, or failed to.
     sleeping: Option<bool>,
     /// Something the app shows in Standby has changed since the last Snapshot. In Standby the
-    /// Host sends to every app only then, and to an app that just connected its first.
+    /// Host sends only then, and on a link it has just dialled its first.
     news: bool,
     judge: Judge,
     /// The alerts (source and tone) the apps last heard of: one that arises or clears is news.
     called: Vec<(String, Tone)>,
 }
 
-/// A connected app. A thread of its own writes its lines, so an app that reads slowly or not
-/// at all never holds up the Host: not its other apps, and not the PC that waits to sleep.
+/// The link to the app. A thread of its own writes its lines, so an app that reads slowly or
+/// not at all never holds up the Host, nor the PC that waits to sleep; another hears the link
+/// end, so the Host dials again at once, in Standby too.
 struct App {
     /// For shutting the link down, which also wakes a writer stuck in a write.
     stream: TcpStream,
@@ -255,20 +251,29 @@ struct Slot {
 }
 
 impl App {
-    /// Keeps `stream` as an app, with its writer started; an error when the stream cannot be
-    /// shared or the writer's thread cannot start (the stream is then dropped, closing it).
-    fn start(stream: TcpStream) -> std::io::Result<App> {
+    /// Keeps `stream` as the app's link, with its writer and its listener started, the
+    /// listener sending `Hangup` to `events` once the link ends; an error when the stream
+    /// cannot be shared or a thread cannot start (the link is then closed).
+    fn start(stream: TcpStream, events: Sender<Event>) -> std::io::Result<App> {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
         let writer = stream.try_clone()?;
         let outbox = Arc::new(Outbox::default());
         let shared = outbox.clone();
         thread::Builder::new().spawn(move || write_lines(writer, &shared))?;
-        Ok(App {
+        // From here, dropping the app closes the link and stops its writer.
+        let app = App {
             stream,
             outbox,
             fresh: true,
-        })
+        };
+        let listener = app.stream.try_clone()?;
+        let shared = app.outbox.clone();
+        thread::Builder::new().spawn(move || {
+            hear_hangup(listener, &shared);
+            let _ = events.send(Event::Hangup);
+        })?;
+        Ok(app)
     }
 
     /// Hands `line` to the writer; false once the writer has stopped.
@@ -304,7 +309,23 @@ impl Drop for App {
     }
 }
 
-/// An app's writer: writes each line it is handed until a write fails or times out, or the
+/// The link's listener: returns once the link has ended, from either side, and marks it closed.
+/// The app sends nothing; whatever it might send is read and dropped.
+fn hear_hangup(mut stream: TcpStream, outbox: &Outbox) {
+    let mut buffer = [0u8; 512];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    outbox.slot.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+    outbox.posted.notify_one();
+}
+
+/// The link's writer: writes each line it is handed until a write fails or times out, or the
 /// Host closes the link.
 fn write_lines(mut stream: TcpStream, outbox: &Outbox) {
     loop {
@@ -332,28 +353,24 @@ impl Host {
     /// Takes in one event. Nothing here blocks, so presence is always current.
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Client(stream) => {
-                if self.apps.len() >= MAX_APPS {
-                    eprintln!("cockpit-host: {MAX_APPS} apps connected; closing the oldest");
-                    self.apps.remove(0);
+            Event::Dialled { arrival, result } => self.dialled(arrival, result),
+            Event::Hangup => {
+                if self.app.as_ref().is_some_and(App::closed) {
+                    eprintln!("cockpit-host: the app's link ended; dialling again");
+                    self.app = None;
                 }
-                match App::start(stream) {
-                    Ok(app) => {
-                        self.apps.push(app);
-                        self.wake();
-                    }
-                    Err(e) => {
-                        eprintln!("cockpit-host: cannot serve a new app: {e}; closing its link")
-                    }
-                }
+                self.wake();
             }
             Event::Tablet(true) => {
-                eprintln!("cockpit-host: tablet ready; opening the tunnel and measuring");
+                eprintln!("cockpit-host: tablet ready; dialling the app and measuring");
                 self.arrivals += 1;
+                let now = Instant::now();
                 self.live = Some(Live {
                     meter: None,
-                    next: Instant::now(),
-                    tunnel: false,
+                    next: now,
+                    dialling: false,
+                    next_dial: now,
+                    failing: false,
                 });
                 self.news = true;
             }
@@ -406,9 +423,9 @@ impl Host {
             Event::Login(Login::Sleeping(delay)) => {
                 eprintln!("cockpit-host: the PC is going to sleep; closing the app's link");
                 self.sleeping = Some(true);
-                // Dropping an app shuts its link down at once, even while its writer is stuck
-                // writing to an app that does not read: nothing here waits on an app.
-                self.apps.clear();
+                // Dropping the app shuts its link down at once, even while its writer is stuck
+                // writing to an app that does not read: nothing here waits on the app.
+                self.app = None;
                 // Only now may the PC sleep.
                 drop(delay);
             }
@@ -425,7 +442,40 @@ impl Host {
                 if self.live.take().is_some() {
                     eprintln!("cockpit-host: tablet gone; measuring nothing until it returns");
                 }
+                // Its link went with the USB link; one the Host still holds is closed too.
+                self.app = None;
             }
+        }
+    }
+
+    /// Takes in the end of a dial: keeps the link it brought, unless the tablet has left since
+    /// the dial started, or the PC is going to sleep, which closes it.
+    fn dialled(&mut self, arrival: u64, result: Result<TcpStream, String>) {
+        let Some(live) = self.live.as_mut().filter(|_| arrival == self.arrivals) else {
+            return;
+        };
+        live.dialling = false;
+        let stream = match result {
+            Ok(stream) => stream,
+            Err(e) => {
+                if !live.failing {
+                    eprintln!("cockpit-host: cannot reach the app: {e}; trying each second");
+                    live.failing = true;
+                }
+                return;
+            }
+        };
+        if self.sleeping == Some(true) {
+            return;
+        }
+        live.failing = false;
+        match App::start(stream, self.events.clone()) {
+            Ok(app) => {
+                eprintln!("cockpit-host: linked to the app");
+                self.app = Some(app);
+                self.wake();
+            }
+            Err(e) => eprintln!("cockpit-host: cannot serve the app's link: {e}; dialling again"),
         }
     }
 
@@ -475,21 +525,10 @@ impl Host {
         }
     }
 
-    /// The tick's work: opens the tunnel if it is not up, then measures and sends: each second
-    /// while the PC is in use, only on news in Standby. adb can take a while, so events that
-    /// arrived meanwhile are taken in first, and nothing is measured or sent once the tablet
-    /// has gone.
-    fn tick(&mut self, inbox: &Receiver<Event>) {
-        let arrival = self.arrivals;
-        if let Some(live) = self.live.as_mut().filter(|live| !live.tunnel) {
-            live.tunnel = open_tunnel(&self.serial, self.port);
-        }
-        while let Ok(event) = inbox.try_recv() {
-            self.handle(event);
-        }
-        if self.arrivals != arrival {
-            return;
-        }
+    /// The tick's work: dials the app while there is no link, then measures and sends: each
+    /// second while the PC is in use, only on news in Standby. Nothing here waits on adb or the
+    /// app: a dial runs on a thread of its own and ends in `Event::Dialled`.
+    fn tick(&mut self) {
         let presence = self.presence();
         let standby = presence != Presence::Active;
         let ready = self.ready();
@@ -502,6 +541,20 @@ impl Host {
             return;
         }
         let now = Instant::now();
+        if self.app.is_none() && !live.dialling && now >= live.next_dial {
+            live.dialling = true;
+            live.next_dial = now + TICK;
+            let (events, serial, arrival) =
+                (self.events.clone(), self.serial.clone(), self.arrivals);
+            let dial = thread::Builder::new().spawn(move || {
+                let result = adb::dial(&serial, TABLET_PORT);
+                let _ = events.send(Event::Dialled { arrival, result });
+            });
+            if let Err(e) = dial {
+                eprintln!("cockpit-host: cannot start a dial: {e}; trying again in a second");
+                live.dialling = false;
+            }
+        }
         if !self.feed.running && self.feed.next.is_none_or(|next| now >= next) {
             self.feed.running = true;
             let (events, timeout) = (self.events.clone(), self.feed_timeout);
@@ -516,7 +569,7 @@ impl Host {
                 self.feed.next = Some(now + feed::INTERVAL);
             }
         }
-        let fresh = self.apps.iter().any(|app| app.fresh);
+        let fresh = self.app.as_ref().is_some_and(|app| app.fresh);
         match live.meter.as_mut() {
             None => live.meter = Some(Meter::start(&self.root, &self.gpu)),
             Some(_) if !ready => {}
@@ -527,10 +580,10 @@ impl Host {
                 if alerts::called(&alerts) != self.called {
                     self.news = true;
                 }
-                // In Standby only news goes to every app; an app that just connected gets its first.
-                let everyone = !standby || self.news;
-                if everyone || fresh {
-                    if everyone {
+                // In Standby only news is sent; a link just dialled gets its first.
+                let due = !standby || self.news;
+                if due || fresh {
+                    if due {
                         self.news = false;
                         self.called = alerts::called(&alerts);
                     }
@@ -549,7 +602,7 @@ impl Host {
                         alerts: &alerts,
                         thresholds: self.judge.thresholds(),
                     };
-                    send(&mut self.apps, &snapshot, everyone);
+                    send(&mut self.app, &snapshot);
                 }
             }
         }
@@ -565,9 +618,9 @@ impl Host {
                 next
             }
             .max(now)
-        } else if !standby || !live.tunnel || self.news {
-            // Each second while in use; in Standby, once more to open the tunnel or, with the
-            // first sample just taken, to send the first Snapshot.
+        } else if !standby || self.app.is_none() || self.news {
+            // Each second while in use; in Standby, each second to dial the app until it
+            // answers or, with the first sample just taken, once more to send the first Snapshot.
             (live.next + TICK).max(now)
         } else {
             // The feed's next run, or its end, which wakes the Host; and a look for alerts.
@@ -587,16 +640,6 @@ fn config_path() -> Result<PathBuf, String> {
         (None, _, _) => Config::default_path(),
         (Some(flag), Some(path), None) if flag == "--config" => Ok(PathBuf::from(path)),
         _ => Err("usage: cockpit-host [--config <path>]".into()),
-    }
-}
-
-fn open_tunnel(serial: &str, port: u16) -> bool {
-    match adb::reverse(serial, port) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("cockpit-host: {e}; trying again in a second");
-            false
-        }
     }
 }
 
@@ -630,17 +673,16 @@ fn rfc3339(now: jiff::Timestamp) -> String {
         .to_string()
 }
 
-/// Hands one line to every app's writer, or with `everyone` false only to those that have had
-/// none, dropping the ones whose link has gone. It never waits on an app.
-fn send(apps: &mut Vec<App>, snapshot: &Snapshot, everyone: bool) {
+/// Hands one line to the link's writer, dropping the link once it has gone. It never waits on
+/// the app.
+fn send(app: &mut Option<App>, snapshot: &Snapshot) {
+    let Some(link) = app.as_mut() else {
+        return;
+    };
     let mut line = serde_json::to_string(snapshot).expect("a Snapshot always serializes");
     line.push('\n');
-    let line: Arc<str> = line.into();
-    apps.retain_mut(|app| {
-        if !everyone && !app.fresh {
-            return !app.closed();
-        }
-        app.fresh = false;
-        app.post(&line)
-    });
+    link.fresh = false;
+    if !link.post(&line.into()) {
+        *app = None;
+    }
 }
