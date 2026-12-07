@@ -50,6 +50,16 @@
     "backlight_fraction": 0.42
   },
   "utc_offset_seconds": 19800,
+  "fans": {
+    "mode": "auto",
+    "cpu_rpm": 2650,
+    "gpu_rpm": 2900
+  },
+  "answer": {
+    "id": "c41",
+    "ok": false,
+    "error": "cannot write fan_speed"
+  },
   "track": {
     "title": "Song A",
     "artists": [

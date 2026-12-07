@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "id": "c2",
+  "command": "fan_mode",
+  "mode": "auto"
+}
