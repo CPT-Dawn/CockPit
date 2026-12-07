@@ -141,7 +141,7 @@ internal fun barFeed(barFeed: JsonObject): BarFeed? {
     var docket: Docket? = null
     for (raw in feed["sections"] as? JsonArray ?: JsonArray(emptyList())) {
         if (raw is JsonObject && raw.text("id") == "docket") {
-            docket = docket ?: docket(raw)
+            docket = docket ?: readDocket(raw)
             continue
         }
         val read = (raw as? JsonObject)?.let(::section)
@@ -161,7 +161,7 @@ internal fun barFeed(barFeed: JsonObject): BarFeed? {
     )
 }
 
-private fun docket(docket: JsonObject): Docket {
+private fun readDocket(docket: JsonObject): Docket {
     fun JsonObject.group(key: String): JsonObject? = this[key] as? JsonObject
     val counts = run {
         val yours = docket.group("yours") ?: return@run null
