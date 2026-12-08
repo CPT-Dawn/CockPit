@@ -90,7 +90,7 @@ fun StandbyView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = 
     val areas = remember(shown.size + more.coerceAtMost(1)) { tiles(shown.size + more.coerceAtMost(1)) }
     CompositionLocalProvider(LocalMotion provides motion) {
         DesignFrame(areas, accented = emptyList(), hostSeconds = readings.time.epochSecond, ambient = false) {
-            Status(readings.presence, fansMax = readings.fans?.mode == FanMode.MAX)
+            Status(readings.presence, fansMax = readings.fans?.mode == FanMode.MAX, micLive = readings.sound?.mic?.recording == true)
             StandbyClock(clockText(readings, zone), dateText(readings, zone))
             if (areas.isNotEmpty()) GlancesHeader(stale = readings.feed?.stale == true)
             shown.forEachIndexed { i, chip -> GlanceTile(chip, areas[i]) }
@@ -112,7 +112,7 @@ private fun Block(area: Area, alignment: Alignment = Alignment.TopStart, content
 
 /** Why the CockPit stands by, with a slow beacon so a dim screen still reads as alive. */
 @Composable
-private fun Status(presence: Presence, fansMax: Boolean) {
+private fun Status(presence: Presence, fansMax: Boolean, micLive: Boolean) {
     val motion = LocalMotion.current
     Block(StandbyGrid.status) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -132,6 +132,10 @@ private fun Status(presence: Presence, fansMax: Boolean) {
             if (fansMax) {
                 Spacer(Modifier.width(14.dp))
                 MaxFanIcon(Modifier.size(14.dp).semantics { contentDescription = "Fans on Max" })
+            }
+            if (micLive) {
+                Spacer(Modifier.width(14.dp))
+                LiveMicIcon(Modifier.size(14.dp).semantics { contentDescription = "Mic live" })
             }
         }
     }

@@ -320,7 +320,7 @@
       }
     },
     "sound": {
-      "description": "The PC's sound, from PipeWire, which the Host follows on change through one long-lived subscriber rather than polling at the beat. Absent when the PC has no default output or PipeWire cannot say. Hosts before it sent none.",
+      "description": "The PC's sound, from PipeWire, which the Host follows on change through one long-lived subscriber rather than polling at the beat. Absent when the PC has neither a default output nor a capture source, or PipeWire cannot say. Hosts before it sent none.",
       "type": "object",
       "properties": {
         "output": {
@@ -345,6 +345,24 @@
             },
             "muted": {
               "description": "True while the output is muted, whatever its volume.",
+              "type": "boolean"
+            }
+          }
+        },
+        "mic": {
+          "description": "Every capture source at once (the PC's inputs, not its outputs' monitors), which the app's mic switch mutes and unmutes through mic_mute Commands. Absent when the PC has no capture source or PipeWire cannot say.",
+          "type": "object",
+          "required": [
+            "muted",
+            "recording"
+          ],
+          "properties": {
+            "muted": {
+              "description": "True only while every capture source is muted, so nothing can hear the owner.",
+              "type": "boolean"
+            },
+            "recording": {
+              "description": "True while any app records from a capture source, muted or not: the mic switch reads LIVE.",
               "type": "boolean"
             }
           }
