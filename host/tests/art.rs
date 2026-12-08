@@ -240,6 +240,30 @@ fn art_that_is_missing_unreadable_or_oversized_falls_back_to_the_tracks_own_colo
     assert_eq!(colours_of(&mut app, "Song A", SOON), song_a);
 }
 
+#[test]
+fn art_that_never_finishes_opening_falls_back_to_the_tracks_own_colours() {
+    let dir = tempfile::tempdir().unwrap();
+    // A pipe with no writer: opening it to read waits for one forever.
+    let pipe = dir.path().join("art.png");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    let music = player(&bus, "Song A", None);
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    let song_a = colours_of(&mut app, "Song A", SOON);
+    play(&music, "Song B", None);
+    colours_of(&mut app, "Song B", SOON);
+
+    play(&music, "Song A", Some(file_url(&pipe)));
+    assert_eq!(colours_of(&mut app, "Song A", SOON), song_a);
+}
+
 /// A server that takes connections and never answers, counting them.
 fn silent_server() -> (String, Arc<AtomicU32>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

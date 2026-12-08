@@ -3,18 +3,21 @@
 //! a size cap and a time limit); else, without art or when it cannot be read, colours derived from
 //! the track itself, so the same track always gets the same ones.
 
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::Duration;
 
 use image::{ImageReader, Limits};
 
 /// The most art the Host reads, from a file or the web: album art is tens or hundreds of KiB.
 pub const ART_CAP: u64 = 4 * 1024 * 1024;
-/// How long art from the web may take, all told, before the Host derives the colours instead.
+/// How long reading and decoding art may take, all told, from a file or the web, before the Host
+/// derives the colours instead.
 const ART_TIMEOUT: Duration = Duration::from_secs(3);
 /// The largest picture the Host decodes, on each side.
 const ART_SIDE: u32 = 4096;
@@ -46,13 +49,25 @@ impl Identity {
 pub fn colours(track: &Identity) -> Vec<String> {
     let rgb = track
         .art_url
-        .as_deref()
-        .and_then(read_art)
-        .and_then(|bytes| dominant(&bytes))
+        .clone()
+        .and_then(art_colours)
         .unwrap_or_else(|| derived(track));
     rgb.iter()
         .map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
         .collect()
+}
+
+/// The dominant colours of the art at `url`, read and decoded within [ART_TIMEOUT]; None when it
+/// cannot be, or takes longer. The read runs on a thread of its own, which a file that never
+/// answers (a hung mount) leaves behind rather than holding up the colours.
+fn art_colours(url: String) -> Option<Vec<[u8; 3]>> {
+    let (done, result) = mpsc::channel();
+    thread::Builder::new()
+        .spawn(move || {
+            let _ = done.send(read_art(&url).and_then(|bytes| dominant(&bytes)));
+        })
+        .ok()?;
+    result.recv_timeout(ART_TIMEOUT).ok().flatten()
 }
 
 /// The art's bytes, from a file or https, within [ART_CAP]; None for any other scheme or failure.
@@ -64,12 +79,18 @@ fn read_art(url: &str) -> Option<Vec<u8>> {
             return None;
         }
         let path = PathBuf::from(std::ffi::OsString::from_vec(percent_decoded(path)?));
-        let mut bytes = Vec::new();
-        File::open(path)
-            .ok()?
-            .take(ART_CAP + 1)
-            .read_to_end(&mut bytes)
+        // Opened without waiting, and read only when it is a plain file: a pipe or a device could
+        // keep the read waiting forever.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
             .ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(ART_CAP + 1).read_to_end(&mut bytes).ok()?;
         return (bytes.len() as u64 <= ART_CAP).then_some(bytes);
     }
     if url.starts_with("https://") {
