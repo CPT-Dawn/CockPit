@@ -10,9 +10,10 @@
     "gate:host": "cd host && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --bins --test host --test commands --test sound --test camera --test feed --test track --test art --test presence --test alerts --test playback",
     "gate:contract": "cd host && cargo test --locked --test contract",
     "gate:app": "cd android && ./gradlew --console=plain :app:testDebugUnitTest",
-    "gate:scripts": "bun test scripts"
+    "gate:scripts": "oxlint scripts && bun test scripts"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "oxlint": "^1.97.0"
   }
 }
