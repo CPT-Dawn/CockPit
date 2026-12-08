@@ -65,6 +65,10 @@
       "name": "Headphones",
       "volume": 0.4,
       "muted": false
+    },
+    "mic": {
+      "muted": false,
+      "recording": true
     }
   },
   "track": {

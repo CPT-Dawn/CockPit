@@ -46,6 +46,7 @@ import dev.cptdawn.cockpit.AlbumGlow
 import dev.cptdawn.cockpit.Command
 import dev.cptdawn.cockpit.ControlState
 import dev.cptdawn.cockpit.LocalControls
+import dev.cptdawn.cockpit.Mic
 import dev.cptdawn.cockpit.OUTPUT_MUTE_CONTROL
 import dev.cptdawn.cockpit.Output
 import dev.cptdawn.cockpit.Telemetry
@@ -65,11 +66,12 @@ private const val VOLUME_THROTTLE_MILLIS = 100L
 /**
  * The sound deck along the foot of the full view (layout E): the playing track with its playback
  * bar, a divider, then the PC's default output: the speaker icon that mutes it, its name, its
- * volume and the slider that sets it, from 0 to 100 % and never louder (ADR 0002). With nothing
- * playing the track area says so and the Controls stay; a PC without a default output gets none.
+ * volume and the slider that sets it, from 0 to 100 % and never louder (ADR 0002), then the mic
+ * switch. With nothing playing the track area says so and the Controls stay; a PC without a
+ * default output gets no output Controls, and one without a capture source no mic switch.
  */
 @Composable
-fun SoundDeck(track: Track?, output: Output?, telemetry: Telemetry) {
+fun SoundDeck(track: Track?, output: Output?, mic: Mic?, telemetry: Telemetry) {
     val title = when {
         track == null -> "Nothing playing"
         track.playing -> "Now playing"
@@ -82,6 +84,10 @@ fun SoundDeck(track: Track?, output: Output?, telemetry: Telemetry) {
             TrackArea(track, telemetry, Modifier.width(TRACK_ROOM).fillMaxHeight())
             Box(Modifier.padding(horizontal = 18.dp).width(1.dp).fillMaxHeight().still { onDrawBehind { drawRect(Palette.faint) } })
             OutputArea(output, Modifier.weight(1f).fillMaxHeight())
+            if (mic != null) {
+                Spacer(Modifier.width(18.dp))
+                MicSwitch(mic)
+            }
         }
     }
 }
