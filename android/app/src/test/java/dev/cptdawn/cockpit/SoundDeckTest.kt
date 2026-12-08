@@ -122,6 +122,31 @@ class SoundDeckTest : AppOnLinkTest() {
     }
 
     @Test
+    fun aSnapshotFromBeforeTheLastCommandWasCarriedOutSettlesNothing() {
+        connect().use { host ->
+            host.send(with(0.4))
+            // Up to 70 %, then back to 40 % before the first is answered.
+            slider.performTouchInput { click(percentOffset(0.7f, 0.5f)) }
+            settle()
+            val up = host.command()
+            slider.performTouchInput { click(percentOffset(0.4f, 0.5f)) }
+            settle()
+            val back = host.command()
+            assertEquals(0.4, back.level, 0.011)
+
+            // A beat sent before either was carried out shows 40 %, but answers neither.
+            host.send(with(0.4))
+            slider.assert(state("pending"))
+            // Nor does the first's answer settle the last.
+            host.send(with(0.7, answer = """{"id":"${up.id}","ok":true}"""))
+            slider.assert(state("pending"))
+            // So the last one's failure still shows.
+            host.send(with(0.7, answer = """{"id":"${back.id}","ok":false,"error":"cannot set the volume"}"""))
+            slider.assert(state("flash"))
+        }
+    }
+
+    @Test
     fun tappingTheSpeakerMutesTheOutputAndShowsPendingUntilASnapshotShowsIt() {
         connect().use { host ->
             host.send(with(0.4, muted = false))

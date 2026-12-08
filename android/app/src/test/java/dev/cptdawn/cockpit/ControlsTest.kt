@@ -76,6 +76,22 @@ class ControlsTest : AppOnLinkTest() {
     }
 
     @Test
+    fun aSnapshotThatAnswersNoCommandYetSettlesNothingThoughItShowsTheChange() {
+        connect().use { host ->
+            host.send(with(full, "auto"))
+            bay("cpu").performClick()
+            settle()
+            val id = Json.parseToJsonElement(host.heard()!!).jsonObject["id"]!!.jsonPrimitive.content
+
+            // Max set elsewhere, measured before the Host carried the tap out.
+            host.send(with(full, "max"))
+            bay("cpu").assert(state("pending"))
+            host.send(with(full, "max", """{"id":"$id","ok":true}"""))
+            bay("cpu").assert(state("max"))
+        }
+    }
+
+    @Test
     fun aFailedAnswerFlashesTheBayBackToTheRealState() {
         connect().use { host ->
             host.send(with(full, "max"))
