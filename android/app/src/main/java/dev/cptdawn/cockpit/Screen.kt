@@ -92,8 +92,11 @@ enum class FanMode { AUTO, MAX }
 /** The PC's fans: [mode] is null for a custom speed set elsewhere, a speed null when the Host could not read it. */
 data class Fans(val mode: FanMode?, val cpuRpm: Int?, val gpuRpm: Int?)
 
-/** The PC's sound as the Host follows it: [output] is null without a default output. */
-data class Sound(val output: Output?)
+/** The PC's sound as the Host follows it: [output] is null without a default output, [mic] without a capture source. */
+data class Sound(val output: Output?, val mic: Mic? = null)
+
+/** Every capture source at once: [muted] only while each one is, and [recording] while any app records from one. */
+data class Mic(val muted: Boolean, val recording: Boolean)
 
 /** The PC's default output: its [name] ("Headphones"), its [volume] from 0 to 1, and whether it is [muted]. */
 data class Output(val name: String, val volume: Double, val muted: Boolean)
@@ -310,7 +313,10 @@ private fun read(line: String): Screen? {
     )
 }
 
-/** The sound the Host sent; an output without its name, a finite volume or its mute is none, and a volume past 1 shows as 1. */
+/**
+ * The sound the Host sent; an output without its name, a finite volume or its mute is none, and a
+ * volume past 1 shows as 1; a mic without its mute or its recording is none.
+ */
 private fun sound(sound: JsonObject): Sound {
     val output = (sound["output"] as? JsonObject)?.let { output ->
         val name = output.text("name")?.takeIf { it.isNotBlank() }
@@ -318,7 +324,12 @@ private fun sound(sound: JsonObject): Sound {
         val muted = output.number("muted")?.booleanOrNull
         if (name == null || volume == null || muted == null) null else Output(name, volume.coerceIn(0.0, 1.0), muted)
     }
-    return Sound(output)
+    val mic = (sound["mic"] as? JsonObject)?.let { mic ->
+        val muted = mic.number("muted")?.booleanOrNull
+        val recording = mic.number("recording")?.booleanOrNull
+        if (muted == null || recording == null) null else Mic(muted, recording)
+    }
+    return Sound(output, mic)
 }
 
 /** The fans the Host sent; a mode the app does not know reads as a custom speed. */

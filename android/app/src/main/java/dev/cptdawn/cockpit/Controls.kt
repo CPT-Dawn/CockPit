@@ -30,6 +30,9 @@ const val OUTPUT_MUTE_CONTROL = "output-mute"
 /** The sound deck's track area: a tap plays or pauses, a swipe skips. */
 const val PLAYBACK_CONTROL = "playback"
 
+/** The sound deck's mic switch, which mutes every capture source at once. */
+const val MIC_MUTE_CONTROL = "mic-mute"
+
 /**
  * One Command of contract/command.v1.schema.json, but for the id [Controls] gives it: [name] from
  * the fixed list, with its own [members].
@@ -51,6 +54,9 @@ data class Command(val name: String, val members: Map<String, JsonPrimitive> = e
         val next = Command("next")
 
         val previous = Command("previous")
+
+        /** Every capture source muted, or every one unmuted. */
+        fun micMute(muted: Boolean) = Command("mic_mute", mapOf("muted" to JsonPrimitive(muted)))
     }
 }
 
