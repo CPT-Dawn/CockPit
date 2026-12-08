@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Fake pactl for the Host's tests: only `pactl subscribe`, which prints each line written to
+# FAKE_SOUND_DIR/events, those written before it started included, until the Host that started it
+# ends. Each start is logged to `subscribers`.
+set -u
+dir="${FAKE_SOUND_DIR:?FAKE_SOUND_DIR is not set}"
+[ "$*" = subscribe ] || { echo "fake pactl: unsupported call: $*" >&2; exit 2; }
+echo "$(date +%s.%N)" >> "$dir/subscribers"
+touch "$dir/events"
+exec tail -n +1 --pid="$PPID" -F "$dir/events" 2>/dev/null

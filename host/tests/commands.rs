@@ -262,11 +262,12 @@ fn numbers_are_read_exactly_as_the_schema_compares_them() {
         let line = format!(r#"{{"version":{version},"id":"v","command":"fan_mode","mode":"max"}}"#);
         assert_eq!(answer(line)["error"], wanted, "version {version}");
     }
-    // The same for a value's range: the volume goes up to 1 and not a hair past it.
+    // The same for a value's range: the volume goes up to 1 and not a hair past it. A level taken
+    // is carried out, and fails only on this PC without a default output.
     for (level, wanted) in [
-        ("1", "not supported yet"),
-        ("1.000", "not supported yet"),
-        ("-0", "not supported yet"),
+        ("1", "cannot set the volume"),
+        ("1.000", "cannot set the volume"),
+        ("-0", "cannot set the volume"),
         ("1.0000000000000001", "value out of range"),
         ("-1e-400", "value out of range"),
     ] {

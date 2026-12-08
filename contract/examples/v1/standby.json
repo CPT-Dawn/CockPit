@@ -55,6 +55,13 @@
     "cpu_rpm": 5600,
     "gpu_rpm": 5800
   },
+  "sound": {
+    "output": {
+      "name": "Headphones",
+      "volume": 0.4,
+      "muted": true
+    }
+  },
   "track": {
     "title": "Song A",
     "artists": [

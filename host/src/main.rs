@@ -10,6 +10,7 @@ mod feed;
 mod gpu;
 mod measure;
 mod presence;
+mod sound;
 mod track;
 
 use std::collections::VecDeque;
@@ -70,6 +71,9 @@ struct Snapshot<'a> {
     /// The answer to the last Command the app sent on this link.
     #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<&'a Answer>,
+    /// The default output; absent when the PC has none, or PipeWire cannot say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound: Option<sound::Sound<'a>>,
 }
 
 /// Whether someone is at the PC, as the Snapshot names it.
@@ -125,6 +129,8 @@ enum Event {
         result: Result<Box<RawValue>, String>,
     },
     Track(Option<Track>),
+    /// The default output as PipeWire's subscriber read it on a change.
+    Sound(sound::Reading),
     /// Whether the seat has gone without input for the configured time.
     Idle(bool),
     Login(presence::Login),
@@ -160,6 +166,8 @@ fn run() -> Result<(), String> {
     });
     let login = events.clone();
     presence::watch_logind(move |news| login.send(Event::Login(news)).is_ok());
+    let outputs = events.clone();
+    sound::watch(move |output| outputs.send(Event::Sound(output)).is_ok());
     let mut host = Host {
         events,
         track: None,
@@ -185,6 +193,7 @@ fn run() -> Result<(), String> {
         commands: VecDeque::new(),
         unsent: false,
         fan_mode: None,
+        output: sound::Reading::default(),
     };
     loop {
         let event = match &host.live {
@@ -284,6 +293,9 @@ struct Host {
     unsent: bool,
     /// The Fan mode the app last heard of: a change, made here or elsewhere, is news.
     fan_mode: Option<fans::FanMode>,
+    /// The default output as last read, here for a Command or on PipeWire's subscriber's word: a
+    /// change is news. A read that ended before it, so knows less, is dropped.
+    output: sound::Reading,
 }
 
 /// The link to the app. A thread of its own writes its lines, so an app that reads slowly or
@@ -440,6 +452,14 @@ fn hear(stream: TcpStream, outbox: &Arc<Outbox>, events: &Sender<Event>) {
     outbox.posted.notify_one();
 }
 
+/// Whether `line` is a `volume` Command the Host would take.
+fn sets_volume(line: &Heard) -> bool {
+    line.as_deref().is_ok_and(|line| {
+        command::parse(line)
+            .is_ok_and(|command| matches!(command.action, command::Action::Volume(_)))
+    })
+}
+
 /// Reads through to the end of the line under way; false when the link ends first.
 fn skip_line(reader: &mut BufReader<TcpStream>) -> bool {
     loop {
@@ -501,6 +521,11 @@ impl Host {
             Event::Command { link, line } => {
                 // An app that sends faster than the Host answers loses what is past the queue's
                 // room: those Commands go unanswered, and their Controls flash back.
+                // The latest volume wins: one still waiting gives way, unanswered, to a newer one,
+                // as the drag that sent it has moved on.
+                if sets_volume(&line) {
+                    self.commands.retain(|(_, waiting)| !sets_volume(waiting));
+                }
                 if self.commands.len() < MAX_WAITING {
                     self.commands.push_back((link, line));
                 }
@@ -516,6 +541,7 @@ impl Host {
                     self.tell();
                 }
             }
+            Event::Sound(reading) => self.read_output(reading),
             Event::Idle(idle) => {
                 let was = self.presence();
                 self.idle = Some(idle);
@@ -630,10 +656,32 @@ impl Host {
         self.tell();
     }
 
-    fn carry_out(&self, action: &command::Action) -> Result<(), String> {
+    fn carry_out(&mut self, action: &command::Action) -> Result<(), String> {
         match action {
             command::Action::FanMode(mode) => fans::set(&self.root, *mode),
+            command::Action::Volume(level) => self.set_output(|| sound::set_volume(*level)),
+            command::Action::OutputMute(muted) => self.set_output(|| sound::set_muted(*muted)),
             _ => Err("not supported yet".into()),
+        }
+    }
+
+    /// Changes the default output with `set`, then reads it again, so the Snapshot that answers
+    /// shows the output as the Command left it.
+    fn set_output(&mut self, set: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let result = set();
+        self.read_output(sound::read());
+        result
+    }
+
+    /// Takes in a reading of the default output, unless a later one is in already.
+    fn read_output(&mut self, reading: sound::Reading) {
+        if !reading.later_than(&self.output) {
+            return;
+        }
+        let changed = reading.output != self.output.output;
+        self.output = reading;
+        if changed {
+            self.tell();
         }
     }
 
@@ -842,6 +890,11 @@ impl Host {
                         thresholds: self.judge.thresholds(),
                         fans,
                         answer: self.answer.as_ref(),
+                        sound: self
+                            .output
+                            .output
+                            .as_ref()
+                            .map(|output| sound::Sound { output }),
                     };
                     send(&mut self.app, &snapshot, self.unsent);
                     self.unsent = false;

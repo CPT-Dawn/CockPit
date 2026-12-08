@@ -60,6 +60,13 @@
     "ok": false,
     "error": "cannot write fan_speed"
   },
+  "sound": {
+    "output": {
+      "name": "Headphones",
+      "volume": 0.4,
+      "muted": false
+    }
+  },
   "track": {
     "title": "Song A",
     "artists": [
