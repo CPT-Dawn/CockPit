@@ -10,8 +10,8 @@ import kotlinx.serialization.json.doubleOrNull
 
 /**
  * The feed versions this app reads: 1, `factory bar`'s; 2, `factory cockpit`'s, which keeps 1's
- * shape; and 3, which drops 2's Host section, counts CI's green repos and adds the Docket (see
- * contract/README.md). CockPit owns the contract; the factory makes the feed.
+ * shape; and 3, which drops 2's Host section, counts CI's green repos, its jobs and its runners, and
+ * adds the Docket (see contract/README.md). CockPit owns the contract; the factory makes the feed.
  */
 val FEED_VERSIONS = setOf(1.0, 2.0, 3.0)
 
@@ -91,7 +91,20 @@ data class Section(
     val id: String = title.lowercase(Locale.ROOT),
     /** How many repos the feed v3's CI counts green, which it sends no row for; null in any other section or feed. */
     val green: Int? = null,
+    /** The feed v3's count of CI's jobs; null in any other section, or in a feed that counts none. */
+    val jobs: Jobs? = null,
+    /** The feed v3's count of the owner's runners; null in any other section, or when the owner runs none. */
+    val runners: Runners? = null,
 )
+
+/** CI's jobs in counts: those waiting for a runner, the longest-waiting since [queuedSince] (null when none waits or the feed gives no time), and those running. */
+data class Jobs(val queued: Int, val running: Int, val queuedSince: Instant? = null)
+
+/** The owner's runners as slots: [busy] and [idle] out of the [total] there should be; the rest are offline or not there. */
+data class Runners(val busy: Int, val idle: Int, val total: Int) {
+    /** The slots neither busy nor idle. */
+    val away: Int get() = total - busy - idle
+}
 
 sealed interface Row {
     val label: String
@@ -236,7 +249,23 @@ private fun section(section: JsonObject): Section? {
         staleSince = section.text("stale_since")?.let(::instantOrNull),
         id = section.text("id") ?: title.lowercase(Locale.ROOT),
         green = section.count("green"),
+        jobs = (section["jobs"] as? JsonObject)?.let(::jobs),
+        runners = (section["runners"] as? JsonObject)?.let(::runners),
     )
+}
+
+/** CI's jobs, or null when a count is missing or no count; a time it cannot read, or one with nothing queued, is left out. */
+private fun jobs(jobs: JsonObject): Jobs? {
+    val queued = jobs.count("queued") ?: return null
+    return Jobs(queued, jobs.count("running") ?: return null, jobs.text("queued_since")?.let(::instantOrNull).takeIf { queued > 0 })
+}
+
+/** The owner's runners, or null when a count is missing, no count, or there is no slot; more busy and idle ones than the total make the total. */
+private fun runners(runners: JsonObject): Runners? {
+    val busy = runners.count("busy") ?: return null
+    val idle = runners.count("idle") ?: return null
+    val total = runners.count("total")?.takeIf { it > 0 } ?: return null
+    return Runners(busy, idle, maxOf(total, busy + idle))
 }
 
 private fun row(row: JsonObject): Row? {

@@ -3,7 +3,6 @@ package dev.cptdawn.cockpit.panel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
@@ -56,6 +57,7 @@ import dev.cptdawn.cockpit.BarFeed
 import dev.cptdawn.cockpit.Docket
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.Readout
+import dev.cptdawn.cockpit.Runners
 import dev.cptdawn.cockpit.Row as FeedRow
 import dev.cptdawn.cockpit.Screen
 import dev.cptdawn.cockpit.TabletBattery
@@ -72,6 +74,7 @@ import dev.cptdawn.cockpit.diskTotals
 import dev.cptdawn.cockpit.gib
 import dev.cptdawn.cockpit.rate
 import dev.cptdawn.cockpit.uptime
+import dev.cptdawn.cockpit.waited
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -246,7 +249,8 @@ private fun BatteryIcon(battery: TabletBattery) {
 /**
  * The Docket: the owner's open issues and PRs in counts, from the feed v3. Yours (mint) against
  * Agents' (cyan), each with its parts and today's opened and closed counts; a split bar of the
- * parts; the busiest repos as chips, by name ([chipLabels]); Parked muted in the caption. Never amber or red for a
+ * parts; the busiest repos as tiles down the rest of the panel, by name ([chipLabels]), each with its
+ * share as a bar; Parked muted in the caption. Never amber or red for a
  * count, as a pile of work is no Alert: a stale Docket says why and since when in its note, and its
  * counts fade. A feed without a Docket (v1 or v2) leaves it waiting for the factory.
  */
@@ -296,10 +300,28 @@ private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
         Spacer(Modifier.height(8.dp))
         SplitBar(listOf(yours.triage, yours.build, yours.review), listOf(agents.waiting, agents.inProgress), fade)
         Spacer(Modifier.height(10.dp))
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for ((repo, label) in counts.repos.zip(chipLabels(counts.repos.map { it.repo }))) RepoChip(repo, label, fade)
+        // The tiles share the room the panel has left, so a Docket of short names fills it and one of long names still fits.
+        val most = counts.repos.maxOfOrNull { it.yours + it.agents } ?: 0
+        val countWidth = countWidth(counts.repos)
+        Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(TILE_GAP)) {
+            for ((repo, label) in counts.repos.zip(chipLabels(counts.repos.map { it.repo }))) {
+                RepoTile(repo, label, most, countWidth, fade, Modifier.weight(1f, fill = false).heightIn(max = TILE_MOST).fillMaxHeight())
+            }
         }
     }
+}
+
+/** The gap between two repo tiles, and the tallest a tile stands when the panel has room to spare. */
+private val TILE_GAP = 4.dp
+private val TILE_MOST = 48.dp
+
+/** The room the widest count among [repos] takes, so every tile's counts stand in two columns. */
+@Composable
+private fun countWidth(repos: List<Docket.Repo>): Dp {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val digits = repos.maxOfOrNull { maxOf(it.yours, it.agents).toString().length } ?: 1
+    return remember(digits, measurer, density) { with(density) { measurer.measure("0".repeat(digits), Type.small, maxLines = 1, softWrap = false).size.width.toDp() } }
 }
 
 /** The least room between Yours' side of the Docket and Agents'. */
@@ -376,18 +398,41 @@ private fun chipLabels(repos: List<String>): List<String> {
     return repos.map { if (shared.getValue(name(it)) > 1) it else it.substringAfter('/') }
 }
 
-/** One of the busiest repos: its [label] ([chipLabels]), then its Yours and Agents' counts. A long label wraps rather than being cut. */
+/**
+ * One of the busiest repos, as wide as the panel: its [label] ([chipLabels]), then its Yours and
+ * Agents' counts, each [countWidth] wide. The tile fills from its start like a bar, Yours' share in
+ * mint then Agents' in cyan, as far as its counts are of [most], the busiest repo's; the fill takes
+ * no room of its own, so a long label still wraps rather than being cut.
+ */
 @Composable
-private fun RepoChip(repo: Docket.Repo, label: String, fade: Float) {
+private fun RepoTile(repo: Docket.Repo, label: String, most: Int, countWidth: Dp, fade: Float, modifier: Modifier) {
     Row(
-        Modifier.drawBehind { drawRoundRect(Palette.faint.copy(alpha = 0.6f), cornerRadius = CornerRadius(4.dp.toPx())) }.padding(horizontal = 8.dp, vertical = 3.dp),
+        modifier.fillMaxWidth().then(auditedMark("docket:repo:" + repo.repo + ":" + repo.yours + ":" + repo.agents)).still {
+            val corner = CornerRadius(4.dp.toPx())
+            val edge = 2.dp.toPx()
+            val shape = Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, size.height, corner)) }
+            onDrawBehind {
+                drawRoundRect(Palette.faint.copy(alpha = 0.6f), cornerRadius = corner)
+                if (most <= 0) return@onDrawBehind
+                val yours = size.width * repo.yours / most
+                val agents = size.width * repo.agents / most
+                // Inside the tile's rounded corners: a faint wash under the words, and a bright line along its foot.
+                clipPath(shape) {
+                    for ((from, width, color) in listOf(Triple(0f, yours, Palette.mint), Triple(yours, agents, Palette.cyan))) {
+                        if (width <= 0f) continue
+                        drawRect(color.copy(alpha = 0.10f * fade), topLeft = Offset(from, 0f), size = Size(width, size.height))
+                        drawRect(color.copy(alpha = 0.75f * fade), topLeft = Offset(from, size.height - edge), size = Size(width, edge))
+                    }
+                }
+            }
+        }.padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Txt(label, Type.small.copy(color = Palette.dim.copy(alpha = fade)), Modifier.weight(1f, fill = false), lines = 3)
+        Txt(label, Type.small.copy(color = Palette.dim.copy(alpha = fade)), Modifier.weight(1f), lines = 3)
         Spacer(Modifier.width(10.dp))
-        Txt(repo.yours.toString(), Type.small.copy(color = Palette.mint.copy(alpha = fade)))
+        Txt(repo.yours.toString(), Type.small.copy(color = Palette.mint.copy(alpha = fade), textAlign = TextAlign.End), Modifier.width(countWidth))
         Spacer(Modifier.width(10.dp))
-        Txt(repo.agents.toString(), Type.small.copy(color = Palette.cyan.copy(alpha = fade)))
+        Txt(repo.agents.toString(), Type.small.copy(color = Palette.cyan.copy(alpha = fade), textAlign = TextAlign.End), Modifier.width(countWidth))
     }
 }
 
@@ -813,8 +858,13 @@ private fun FeedPanels(feed: BarFeed?, lights: Lights, now: State<Instant>, zone
 private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<IndexedValue<Section>>, lights: Lights, now: State<Instant>, zone: ZoneId, telemetry: Telemetry, turn: Long) {
     val stale = feed?.stale == true
     val area = Grid.of(spot)
-    val fit = rememberFeedFit(area.width - 2 * 14f)
-    val pages = remember(sections, stale, fit) { feedPages(sections, stale, fit) }
+    val tight = rememberFeedFit(area.width - 2 * 14f, tallMeters = false)
+    val roomy = rememberFeedFit(area.width - 2 * 14f, tallMeters = true)
+    // The harnesses' meters stand tall, each bar as wide as the panel, while that fits one page; with more to show they close up again.
+    val (fit, pages) = remember(spot, sections, stale, tight, roomy) {
+        val tall = if (spot == Spot.HARNESSES) feedPages(sections, stale, roomy) else null
+        if (tall != null && tall.size <= 1) roomy to tall else tight to feedPages(sections, stale, tight)
+    }
     Panel(area, title = null) {
         if (sections.isEmpty()) {
             Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) { Caption(name, Palette.muted) }
@@ -829,6 +879,7 @@ private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<I
         pages.getOrNull(page)?.forEachIndexed { k, block ->
             if (k > 0) Spacer(Modifier.height(SECTION_GAP))
             SectionHeader(block, stale, zone, lights.sections[block.index], fit)
+            if (!block.continued) CiCounts(block.section, now, stale)
             // Changes only when a reset time changes its form, not each minute.
             val resets by remember(block.section, now) { derivedStateOf { resetRoom(block.section, now.value) } }
             val labels = meterLabelWidth(block.section)
@@ -890,10 +941,13 @@ data class Lines(val label: Int, val value: Int) {
 
 private val ONE_LINE = Lines(1, 0)
 
+/** A meter standing tall: its label, value and reset time over its bar. */
+private val TWO_LINES = Lines(1, 1)
+
 /**
  * The most lines a wrapped label, value and header note take: a row at its most (twelve) under a
  * continued header fills the thirteen lines of a stale feed's paged panel, and a header at its
- * most (ten) fits one too. GitHub's longest repository name, in its widest letters, takes eight.
+ * most (ten) fits one too. CI's counts stand only under the feed v3's notes, which are fixed and take a line each. GitHub's longest repository name, in its widest letters, takes eight.
  */
 private const val LABEL_LINES = 10
 private const val VALUE_LINES = 2
@@ -914,11 +968,17 @@ private fun staleTemplate(at: Instant) = "stale since 00:00"
 
 /**
  * The rows a block's header takes: its title's, and the lines of the section's error, stale time
- * and note, each on its own, as a narrow panel has no room for them side by side. A continued
- * block says only "continued", on its title's line.
+ * and note, each on its own, as a narrow panel has no room for them side by side, and under them
+ * CI's counts ([countRows]). A continued block says only "continued", on its title's line.
  */
 private fun headerRows(section: Section, continued: Boolean, fit: FeedFit): Int =
-    if (continued) 1 else 1 + notes(section, ::staleTemplate).sumOf { fit.note(it) }
+    if (continued) 1 else 1 + notes(section, ::staleTemplate).sumOf { fit.note(it) } + countRows(section)
+
+/** The rows CI's counts take under its header: two for the runners' slots, three for the jobs. */
+private fun countRows(section: Section): Int = (if (section.runners != null) RUNNER_ROWS else 0) + (if (section.jobs != null) JOB_ROWS else 0)
+
+private const val RUNNER_ROWS = 2
+private const val JOB_ROWS = 3
 
 /** How tall [blocks] stand in a panel: each header and row, and the gaps between the blocks. */
 private fun heightOf(blocks: List<FeedBlock>, fit: FeedFit): Float =
@@ -991,8 +1051,11 @@ internal class Recent<K, V>(private val most: Int) {
     fun getOrPut(key: K, make: () -> V): V = values.getOrPut(key, make)
 }
 
-/** Measures a feed panel's texts at its [width] (in dp, less its padding), each row once while it is among the last [FIT_ROWS]. */
-private class TextFit(private val measurer: TextMeasurer, density: Density, width: Float) : FeedFit() {
+/**
+ * Measures a feed panel's texts at its [width] (in dp, less its padding), each row once while it is
+ * among the last [FIT_ROWS]. With [tallMeters] a meter takes two lines, its bar under its label.
+ */
+private class TextFit(private val measurer: TextMeasurer, density: Density, width: Float, private val tallMeters: Boolean) : FeedFit() {
     private val room = with(density) { width.dp.roundToPx() }
     private val gap = with(density) { VALUE_GAP.roundToPx() }
     private val noteRoom = with(density) { (width.dp - NOTE_INDENT).roundToPx() }
@@ -1004,10 +1067,10 @@ private class TextFit(private val measurer: TextMeasurer, density: Density, widt
         measurer.measure(withGlyphs(text), style, softWrap = true, constraints = Constraints(maxWidth = room)).lineCount.coerceIn(1, most)
 
     override fun row(row: FeedRow): Lines =
-        if (row !is FeedRow.Text) {
-            ONE_LINE
-        } else {
-            rows.getOrPut(row) {
+        when {
+            row is FeedRow.Meter && tallMeters -> TWO_LINES
+            row !is FeedRow.Text -> ONE_LINE
+            else -> rows.getOrPut(row) {
                 if (width(row.label, Type.feed) + gap + width(row.text, Type.feed) <= room) ONE_LINE else Lines(lines(row.label, Type.feed, room, LABEL_LINES), lines(row.text, Type.feed, room, VALUE_LINES))
             }
         }
@@ -1015,12 +1078,12 @@ private class TextFit(private val measurer: TextMeasurer, density: Density, widt
     override fun note(text: String): Int = if (width(text, Type.small) <= noteRoom) 1 else lines(text, Type.small, noteRoom, NOTE_LINES)
 }
 
-/** How a feed panel [width] dp wide inside its padding fits its texts. */
+/** How a feed panel [width] dp wide inside its padding fits its texts, its meters tall or not. */
 @Composable
-private fun rememberFeedFit(width: Float): FeedFit {
+private fun rememberFeedFit(width: Float, tallMeters: Boolean): FeedFit {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    return remember(width, measurer, density) { TextFit(measurer, density, width) }
+    return remember(width, tallMeters, measurer, density) { TextFit(measurer, density, width, tallMeters) }
 }
 
 private val hourMinute = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
@@ -1053,6 +1116,105 @@ private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId, li
             }
         }
     }
+}
+
+/**
+ * CI's counts under its header (the feed v3's): the owner's runners as a strip of slots, and the
+ * jobs as two figures, those queued with how long the oldest has waited and those running. No
+ * count is an Alert, so none is ever amber or red; last known ones fade, as the Docket's do.
+ */
+@Composable
+private fun CiCounts(section: Section, now: State<Instant>, feedStale: Boolean) {
+    val fade = if (section.error != null || section.staleSince != null || feedStale) STALE_FADE else 1f
+    val runners = section.runners
+    if (runners != null) {
+        Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
+            Caption("Runners", Palette.dim.copy(alpha = fade))
+            Spacer(Modifier.weight(1f))
+            Txt("${runners.busy}/${runners.total} busy", Type.feedValue.copy(color = (if (runners.busy > 0) Palette.cyan else Palette.muted).copy(alpha = fade)))
+        }
+        Slots(runners, fade)
+    }
+    val jobs = section.jobs ?: return
+    Row(Modifier.fillMaxWidth().height(14.dp), verticalAlignment = Alignment.Bottom) {
+        Caption("Queued", Palette.dim.copy(alpha = fade))
+        Spacer(Modifier.weight(1f))
+        Caption("Running", Palette.dim.copy(alpha = fade))
+    }
+    Row(Modifier.fillMaxWidth().height(ROW * JOB_ROWS - 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Txt(jobs.queued.toString(), jobCount.copy(color = (if (jobs.queued > 0) Palette.text else Palette.muted).copy(alpha = fade)))
+        val since = jobs.queuedSince
+        if (since != null) {
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Txt("oldest", Type.small.copy(color = Palette.muted.copy(alpha = fade)))
+                Waited(since, now, fade)
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Txt(jobs.running.toString(), jobCount.copy(color = (if (jobs.running > 0) Palette.cyan else Palette.muted).copy(alpha = fade)))
+    }
+}
+
+/**
+ * How long the oldest queued job has waited, ticking with the Host's clock once a minute: with the
+ * countdowns, the only part of the feed that reads the clock. It takes the room its own form takes.
+ */
+@Composable
+private fun Waited(since: Instant, now: State<Instant>, fade: Float) {
+    val wait = waited(since, now.value)
+    LiveText(wait, Type.small.copy(color = Palette.dim.copy(alpha = fade)), template = wait.replace(Regex("[0-9]"), "0"))
+}
+
+private val jobCount = Type.hero.copy(fontSize = 26.sp)
+
+/** The most runners the strip draws one by one; more show as one bar in three parts. */
+private const val SLOT_PIPS = 20
+
+/**
+ * The owner's runners as slots, in order: the busy ones filled in cyan, the idle ones outlined in
+ * mint, the ones away (offline or not there) faint. Past [SLOT_PIPS] they are one bar, each part as
+ * wide as its share.
+ */
+@Composable
+private fun Slots(runners: Runners, fade: Float) {
+    Spacer(
+        Modifier.fillMaxWidth().height(ROW).then(auditedMark("ci:slots:" + runners.busy + ":" + runners.idle + ":" + runners.away)).still {
+            val tall = 8.dp.toPx()
+            val gap = 3.dp.toPx()
+            val hair = 1.dp.toPx()
+            val corner = CornerRadius(2.dp.toPx())
+            val parts = listOf(runners.busy, runners.idle, runners.away)
+            onDrawBehind {
+                val top = (size.height - tall) / 2
+                fun slot(x: Float, width: Float, part: Int) {
+                    val at = Offset(x, top)
+                    val room = Size(width, tall)
+                    when (part) {
+                        0 -> drawRoundRect(Palette.cyan.copy(alpha = fade), topLeft = at, size = room, cornerRadius = corner)
+                        1 -> {
+                            drawRoundRect(Palette.mint.copy(alpha = 0.18f * fade), topLeft = at, size = room, cornerRadius = corner)
+                            drawRoundRect(Palette.mint.copy(alpha = 0.75f * fade), topLeft = at + Offset(hair / 2, hair / 2), size = Size(width - hair, tall - hair), cornerRadius = corner, style = Stroke(hair))
+                        }
+                        else -> drawRoundRect(Palette.faint.copy(alpha = fade), topLeft = at, size = room, cornerRadius = corner)
+                    }
+                }
+                if (runners.total <= SLOT_PIPS) {
+                    val width = (size.width - gap * (runners.total - 1)) / runners.total
+                    for (i in 0 until runners.total) slot(i * (width + gap), width, if (i < runners.busy) 0 else if (i < runners.busy + runners.idle) 1 else 2)
+                } else {
+                    val shown = parts.withIndex().filter { it.value > 0 }
+                    val room = size.width - gap * (shown.size - 1)
+                    var x = 0f
+                    for ((part, count) in shown) {
+                        val width = room * count / runners.total
+                        slot(x, width, part)
+                        x += width + gap
+                    }
+                }
+            }
+        },
+    )
 }
 
 /** The width of [section]'s meter labels: its widest label's and a gap, or 52 dp when that is wider, so its bars start together. */
@@ -1089,6 +1251,20 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
         Column(Modifier.fillMaxWidth().height(ROW * lines.total).then(glow), verticalArrangement = Arrangement.SpaceEvenly) {
             Txt(withGlyphs(row.label), Type.feed, Modifier.fillMaxWidth(), lines = lines.label)
             Txt(withGlyphs(countingText(row.text)), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.fillMaxWidth(), lines = lines.value)
+        }
+        return
+    }
+    if (row is FeedRow.Meter && lines.total > 1) {
+        // Standing tall: the label, value and reset time over a bar as wide as the panel.
+        Column(Modifier.fillMaxWidth().height(ROW * lines.total).then(glow)) {
+            Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
+                Txt(withGlyphs(row.label), Type.feed, Modifier.weight(1f), shrink = true)
+                Txt(withGlyphs(countingText(row.text)), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = VALUE_GAP), shrink = true)
+                val until = row.until
+                if (until != null) Countdown(until, now, resets) else if (resets != null) ResetRoom(resets)
+            }
+            val color = row.tone.color()
+            if (bar != null) MeterBar(bar, { color }, Modifier.fillMaxWidth().padding(top = 2.dp).height(6.dp), sheen = false)
         }
         return
     }

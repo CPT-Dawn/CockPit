@@ -441,12 +441,12 @@ class FullViewTest {
     }
 
     @Test
-    fun aRepoChipNamesItsOwnerOnlyWhenAnotherShownRepoSharesItsName() {
+    fun aRepoTileNamesItsOwnerOnlyWhenAnotherShownRepoSharesItsName() {
         val json = File(contract, "examples/v1/cockpit-feed-v3.json").readText()
         val shared = json.replace(""""repo": "OWNER/THIRD-REPO"""", """"repo": "ANOTHER-OWNER/repo"""")
         assertTrue(shared != json)
         val docket = docketTexts(laidOut(Screen.LinkLost.after(LinkEvent.Line(shared)) as Screen.Readings)).map { it.text }
-        // GitHub's names ignore case, so REPO and repo are one name: both chips name their owner.
+        // GitHub's names ignore case, so REPO and repo are one name: both tiles name their owner.
         assertEquals(emptyList<String>(), listOf("OWNER/REPO", "ANOTHER-OWNER/repo", "OTHER-REPO").filterNot { it in docket })
         assertEquals(emptyList<String>(), docket.filter { it == "REPO" || it == "repo" || it == "OWNER/OTHER-REPO" })
     }
@@ -457,6 +457,34 @@ class FullViewTest {
         // Yours' triage, build and review, then Agents' waiting and in progress.
         assertTrue(audit.marks().toString(), "docket:bar:4,2,3:6,2" in audit.marks())
         assertTrue("the split bar sits in the Docket", E.docket.holds(audit.markBounds("docket:bar:4,2,3:6,2")!!))
+    }
+
+    @Test
+    fun theBusiestReposStandAsTilesDownTheRestOfTheDocketEachFilledAsFarAsItsShare() {
+        val audit = laidOut(readings("v1/cockpit-feed-v3.json"))
+        val tiles = listOf("docket:repo:OWNER/REPO:4:5", "docket:repo:OWNER/OTHER-REPO:3:2", "docket:repo:OWNER/THIRD-REPO:2:1").map { audit.markBounds(it) ?: error("no $it in ${audit.marks()}") }
+        // Each as wide as the panel inside its padding, one under another, the last at the panel's foot.
+        for (tile in tiles) {
+            assertTrue("$tile in the Docket", E.docket.holds(tile))
+            assertEquals(E.docket.width - 2 * 14f, tile.width, 1f)
+        }
+        assertTrue("one under another: $tiles", tiles.zipWithNext().all { (a, b) -> b.top >= a.bottom })
+        assertEquals("the tiles reach the panel's foot", E.docket.bottom - 10f, tiles.last().bottom, 4f)
+        // The split bar stands over them, and their counts in two columns.
+        assertTrue(audit.markBounds("docket:bar:4,2,3:6,2")!!.bottom <= tiles.first().top)
+        val counts = docketTexts(audit).filter { shown -> tiles.any { it.contains(shown.bounds!!.center) } && shown.text.all(Char::isDigit) }
+        assertEquals(listOf("4", "5", "3", "2", "2", "1"), counts.map { it.text })
+        assertEquals("two columns: $counts", 2, counts.map { Math.round(it.bounds!!.right) }.distinct().size)
+    }
+
+    @Test
+    fun aLoneBusyRepoKeepsATilesHeightRatherThanFillingThePanel() {
+        val base = readings("v1/cockpit-feed-v3.json")
+        val docket = base.feed!!.docket!!
+        val lone = base.copy(feed = base.feed!!.copy(docket = docket.copy(counts = docket.counts!!.copy(repos = docket.counts!!.repos.take(1)))))
+        val audit = laidOut(lone)
+        assertEquals(1, audit.marks().count { it.startsWith("docket:repo:") })
+        assertEquals(48f, audit.markBounds("docket:repo:OWNER/REPO:4:5")!!.height, 1f)
     }
 
     @Test
@@ -487,9 +515,76 @@ class FullViewTest {
 
     @Test
     fun theCiPanelsLongestFormsShowWhole() {
-        val longest = shownOverTurns(withFeedV3("docket-longest.json"), 3).flatten()
+        val turns = overTurns(withFeedV3("docket-longest.json"), 3) { it.texts() to it.marks() }
+        val longest = turns.flatMap { it.first }
         val label = { c: Char -> "W".repeat(39) + "/" + c + "W".repeat(99) }
         assertEquals(emptyList<String>(), listOf(label('D'), "unknown", label('E'), "red", "9999 others green").filterNot { it in longest })
+        // Its counts at their longest, on its first page: every runner busy, and a wait that keeps to four digits of hours.
+        assertEquals(emptyList<String>(), listOf("RUNNERS", "9999/9999 busy", "QUEUED", "oldest", "9999h 59m", "RUNNING").filterNot { it in turns[0].first })
+        assertTrue(turns[0].second.toString(), "ci:slots:9999:0:0" in turns[0].second)
+    }
+
+    /** Every text CI's panel shows, with where it sits and its colour. */
+    private fun ciTexts(audit: LayoutAudit): List<LayoutAudit.Shown> = audit.shown().filter { shown -> shown.bounds?.let { E.ci.holds(it) } == true }
+
+    @Test
+    fun ciShowsItsRunnersAsSlotsAndItsJobsAsFiguresAboveItsRows() {
+        // Eighty-three minutes and a half after the oldest queued job was queued.
+        val audit = laidOut(readings("v1/cockpit-feed-v3.json").copy(time = Instant.parse("2026-12-07T18:31:30Z")))
+        val ci = ciTexts(audit).map { it.text }
+        assertEquals(emptyList<String>(), listOf("RUNNERS", "2/4 busy", "QUEUED", "3", "oldest", "1h 23m", "RUNNING", "2").filterNot { it in ci })
+        // Two busy, one idle, one away.
+        assertTrue(audit.marks().toString(), "ci:slots:2:1:1" in audit.marks())
+        val slots = audit.markBounds("ci:slots:2:1:1")!!
+        assertTrue("the slots sit in CI", E.ci.holds(slots))
+        // Under the section's notes, over its rows.
+        fun top(text: String) = ciTexts(audit).first { it.text == text }.bounds!!.top
+        assertTrue(top("stale since 23:20") < top("RUNNERS") && top("RUNNERS") < slots.top && slots.top < top("QUEUED") && top("QUEUED") < top("OWNER/REPO"))
+        // No count is an Alert: none is amber or red, though the panel is lit for its red repo.
+        fun rgb(shown: LayoutAudit.Shown) = shown.color.copy(alpha = 1f)
+        val counts = ciTexts(audit).filter { it.text in listOf("RUNNERS", "2/4 busy", "QUEUED", "3", "oldest", "RUNNING", "2") }
+        assertEquals(emptyList<String>(), counts.filter { rgb(it) == Palette.amber || rgb(it) == Palette.crit }.map { it.text })
+    }
+
+    @Test
+    fun ciWithoutCountsShowsNoneAndOneWithoutRunnersOnlyItsJobs() {
+        val base = readings("v1/cockpit-feed-v3.json")
+        fun ci(jobs: Jobs?, runners: Runners?) = base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("CI", listOf(Row.Text("OWNER/REPO", "red", Tone.CRITICAL)), id = "ci", green = 3, jobs = jobs, runners = runners))))
+        val (none, jobsOnly, idle) = each(ci(null, null), ci(Jobs(queued = 0, running = 1), null), ci(Jobs(queued = 0, running = 0), Runners(busy = 0, idle = 2, total = 2))) { audit -> ciTexts(audit).map { it.text } to audit.marks() }
+        assertEquals(emptyList<String>(), none.first.filter { it in listOf("RUNNERS", "QUEUED", "RUNNING", "oldest") })
+        assertEquals(emptyList<String>(), listOf("QUEUED", "0", "RUNNING", "1", "OWNER/REPO", "3 others green").filterNot { it in jobsOnly.first })
+        // Nothing waits, so nothing is the oldest; and an owner without runners has no slots.
+        assertEquals(emptyList<String>(), jobsOnly.first.filter { it == "RUNNERS" || it == "oldest" })
+        assertEquals(emptyList<String>(), jobsOnly.second.filter { it.startsWith("ci:slots:") })
+        assertTrue(idle.toString(), "0/2 busy" in idle.first && "ci:slots:0:2:0" in idle.second)
+    }
+
+    @Test
+    fun ciWithMoreRedReposThanFitUnderItsCountsShowsEveryOneInTurn() {
+        val base = readings("v1/cockpit-feed-v3.json")
+        val red = List(14) { Row.Text("OWNER/REPO-$it", "red", Tone.CRITICAL) }
+        val ci = Section("CI", red, id = "ci", green = 2, jobs = Jobs(queued = 8, running = 3, queuedSince = base.time.minusSeconds(630)), runners = Runners(busy = 3, idle = 2, total = 10))
+        val turns = overTurns(base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(ci))), 3) { audit -> ciTexts(audit).map { it.text } }
+        assertEquals(emptyList<String>(), (red.map { it.label } + "2 others green").filterNot { label -> turns.any { label in it } })
+        // The counts open the section, so they show on its first page only.
+        assertTrue(turns[0].toString(), "3/10 busy" in turns[0] && "0h 10m" in turns[0])
+        assertTrue(turns[1].toString(), "RUNNERS" !in turns[1] && "continued" in turns[1])
+    }
+
+    @Test
+    fun theHarnessesMetersStandTallWhileTheyFitOnePageAndCloseUpWhenTheyDoNot() {
+        val base = readings("v1/cockpit-feed-v3.json")
+        // Fourteen meters fit one page only a row each.
+        val many = Section("Harnesses", List(14) { Row.Meter("harness $it", 0.5, "50%", Tone.OK, until = null) }, id = "harnesses")
+        val (tall, close) = each(base, base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(many)))) { audit -> audit.shown() }
+        fun tops(shown: List<LayoutAudit.Shown>, labels: List<String>) = labels.map { label -> shown.first { it.text == label }.bounds!!.top }
+        // Two rows each: the label, value and reset time over the bar.
+        val steps = tops(tall, listOf("claude 5h", "claude weekly", "codex 5h", "codex weekly", "agy 5h", "agy weekly")).zipWithNext { a, b -> b - a }
+        assertEquals(List(5) { 34f }, steps.map { Math.round(it).toFloat() })
+        // The value still stands at its row's end, in the Harnesses panel.
+        assertTrue(E.harnesses.holds(tall.first { it.text == "81%" }.bounds!!))
+        assertEquals(List(13) { 17f }, tops(close, List(14) { "harness $it" }).zipWithNext { a, b -> Math.round(b - a).toFloat() })
+        assertEquals(emptyList<String>(), close.map { it.text }.filter { it == "1/2" })
     }
 
     @Test

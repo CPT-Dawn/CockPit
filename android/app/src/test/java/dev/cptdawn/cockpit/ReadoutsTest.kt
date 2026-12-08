@@ -8,6 +8,20 @@ import org.junit.Test
 
 class ReadoutsTest {
     @Test
+    fun aWaitReadsInHoursAndMinutesRoundedDownAndNeverPastItsPlace() {
+        val since = Instant.parse("2026-12-08T08:59:54Z")
+        assertEquals("0h 00m", waited(since, since))
+        assertEquals("0h 00m", waited(since, since.plusSeconds(59)))
+        assertEquals("0h 01m", waited(since, since.plusSeconds(60)))
+        assertEquals("1h 23m", waited(since, since.plusSeconds(83 * 60 + 59)))
+        assertEquals("62h 14m", waited(since, since.plusSeconds(62 * 3_600 + 14 * 60)))
+        // A job queued after the Snapshot was made (the clocks of two machines) has not waited yet.
+        assertEquals("0h 00m", waited(since, since.minusSeconds(90)))
+        // However long ago, the wait keeps to four digits of hours, so it fits its place.
+        assertEquals("9999h 59m", waited(Instant.parse("2020-01-01T00:00:00Z"), since))
+    }
+
+    @Test
     fun ratesReadInDecimalUnitsWithTheUnitApart() {
         assertEquals(Readout("--", "B/s"), rate(null))
         assertEquals(Readout("0", "B/s"), rate(0.0))
