@@ -278,8 +278,8 @@ class FeedTest {
         val sections = Json.parseToJsonElement(
             """
             [
-              {"id": "agy", "rows": [{"kind": "text", "label": "weekly", "text": "1%", "tone": "ok"}]},
-              {"id": "agy", "title": "agy", "rows": [
+              {"id": "lab", "rows": [{"kind": "text", "label": "weekly", "text": "1%", "tone": "ok"}]},
+              {"id": "lab", "title": "lab", "rows": [
                 {"kind": "gauge", "label": "weekly", "text": "?", "tone": "ok"},
                 {"kind": "text", "label": "weekly", "text": "41%", "tone": "ok"},
                 "not a row",
@@ -294,9 +294,9 @@ class FeedTest {
         val readings = Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings
 
         assertEquals(listOf(listOf("41%", "99%")), readings.feed!!.sections.map { section -> section.rows.map { it.text } })
-        // feed:agy:weekly is the untitled section's, :2 the gauge's: the 99% row is the fourth "weekly" the Host named.
-        val critical = lights(listOf(Alert(Tone.CRITICAL, "agy weekly 99%", "feed:agy:weekly:4")), readings.feed)
+        // feed:lab:weekly is the untitled section's, :2 the gauge's: the 99% row is the fourth "weekly" the Host named.
+        val critical = lights(listOf(Alert(Tone.CRITICAL, "lab weekly 99%", "feed:lab:weekly:4")), readings.feed)
         assertEquals(mapOf((0 to 1) to Tone.CRITICAL), critical.rows)
-        assertEquals(mapOf((0 to 0) to Tone.WARN), lights(listOf(Alert(Tone.WARN, "agy weekly 41%", "feed:agy:weekly:3")), readings.feed).rows)
+        assertEquals(mapOf((0 to 0) to Tone.WARN), lights(listOf(Alert(Tone.WARN, "lab weekly 41%", "feed:lab:weekly:3")), readings.feed).rows)
     }
 }

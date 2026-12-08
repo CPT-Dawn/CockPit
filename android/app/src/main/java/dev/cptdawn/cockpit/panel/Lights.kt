@@ -48,7 +48,8 @@ data class Lights(val panels: Map<Spot, Tone>, val sections: Map<Int, Tone>, val
  * Where each Alert's source points (see the Snapshot schema): cpu, gpu, ram and disk:<mount> light
  * their panels, tablet:… the clock's, beside the tablet's battery; glance:<id> lights the section
  * with that id and its panel; feed:<section id>:<row label> lights its row (by the Host's name for
- * it, see [BarFeed.sources]), its section and its panel. A tone the app does not know lights as a warning.
+ * it, see [BarFeed.sources]), its section and its panel. A harness's Alert lights none of these: its
+ * percentage alone turns (see [meterBarTone]). A tone the app does not know lights as a warning.
  */
 fun lights(alerts: List<Alert>, feed: BarFeed?): Lights {
     val sections = feed?.sections.orEmpty()
@@ -58,6 +59,7 @@ fun lights(alerts: List<Alert>, feed: BarFeed?): Lights {
     val rows = HashMap<Pair<Int, Int>, Tone>()
     fun <K> HashMap<K, Tone>.light(key: K, tone: Tone) = merge(key, tone) { a, b -> if (a == Tone.CRITICAL || b == Tone.CRITICAL) Tone.CRITICAL else Tone.WARN }
     fun section(id: String, tone: Tone) {
+        if (feedSpot(id) == Spot.HARNESSES) return
         panels.light(feedSpot(id), tone)
         sections.forEachIndexed { s, section -> if (section.id == id) lit.light(s, tone) }
     }
@@ -73,7 +75,7 @@ fun lights(alerts: List<Alert>, feed: BarFeed?): Lights {
             source.startsWith("glance:") -> section(firstPart(source.removePrefix("glance:")), tone)
             source.startsWith("feed:") -> {
                 val place = rowNamed[source]
-                if (place == null) {
+                if (place == null || feedSpot(sections[place.first].id) == Spot.HARNESSES) {
                     // A row this feed no longer has: its section still lights.
                     section(firstPart(source.removePrefix("feed:")), tone)
                 } else {
