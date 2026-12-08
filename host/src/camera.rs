@@ -54,14 +54,16 @@ pub struct Camera {
 
 /// The owner's choice, and the chosen camera as the keeper saw it at its last look, by the number
 /// its bus gave it as it was plugged: a camera it did not see, at the Host's start, after an
-/// unplug or under another number (a replug faster than a look), has just appeared.
+/// unplug or under another number (a replug faster than a look), has just appeared. A camera
+/// counts as seen only once it holds the owner's choice, so a write it refuses is tried again.
 struct Kept {
     choice: Option<Choice>,
     seen: Option<String>,
 }
 
 impl Camera {
-    /// Reads the owner's last choice and keeps the camera to it from now on, on a thread of its own.
+    /// Reads the owner's last choice and, on a thread of its own, reapplies it now and whenever
+    /// the camera reappears.
     pub fn start(root: PathBuf) -> Arc<Camera> {
         let memory = memory_path();
         let choice = memory.as_deref().and_then(recall);
@@ -139,13 +141,14 @@ impl Camera {
         let device = devices(&self.root).find(|device| device.id == chosen.device);
         let now = device.as_ref().map(|device| plugged(&device.path));
         let appeared = now.is_some() && now != kept.seen;
-        kept.seen = now;
-        match device {
-            Some(device) if appeared && authorized(&device.path) != Some(chosen.on) => {
-                authorize(&device.path, chosen.on)
-            }
-            _ => Ok(()),
+        if let Some(device) = device.as_ref().filter(|_| appeared)
+            && authorized(&device.path) != Some(chosen.on)
+        {
+            // Not seen until the write lands: a refusal (udev not yet done) is tried next look.
+            authorize(&device.path, chosen.on)?;
         }
+        kept.seen = now;
+        Ok(())
     }
 }
 
