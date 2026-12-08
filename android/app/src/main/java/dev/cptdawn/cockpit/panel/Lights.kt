@@ -50,8 +50,10 @@ fun lights(alerts: List<Alert>, feed: BarFeed?): Lights {
     val lit = HashMap<Int, Tone>()
     val rows = HashMap<Pair<Int, Int>, Tone>()
     fun <K> HashMap<K, Tone>.light(key: K, tone: Tone) = merge(key, tone) { a, b -> if (a == Tone.CRITICAL || b == Tone.CRITICAL) Tone.CRITICAL else Tone.WARN }
+    // A harness's Alert shows only in its row's own tone, so the Harnesses panel stays calm.
+    fun calm(id: String) = feedSpot(id) == Spot.HARNESSES
     fun section(id: String, tone: Tone) {
-        if (feedSpot(id) == Spot.HARNESSES) return
+        if (calm(id)) return
         panels.light(feedSpot(id), tone)
         sections.forEachIndexed { s, section -> if (section.id == id) lit.light(s, tone) }
     }
@@ -67,10 +69,10 @@ fun lights(alerts: List<Alert>, feed: BarFeed?): Lights {
             source.startsWith("glance:") -> section(firstPart(source.removePrefix("glance:")), tone)
             source.startsWith("feed:") -> {
                 val place = rowNamed[source]
-                if (place == null || feedSpot(sections[place.first].id) == Spot.HARNESSES) {
+                if (place == null) {
                     // A row this feed no longer has: its section still lights.
                     section(firstPart(source.removePrefix("feed:")), tone)
-                } else {
+                } else if (!calm(sections[place.first].id)) {
                     rows.light(place, tone)
                     lit.light(place.first, tone)
                     panels.light(feedSpot(sections[place.first].id), tone)
