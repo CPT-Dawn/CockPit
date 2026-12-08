@@ -1,5 +1,6 @@
 package dev.cptdawn.cockpit.panel
 
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
@@ -173,6 +174,41 @@ fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, 
     val autoSize = if (shrink && lines == 1) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
     val hidden = if (LocalPass.current == Pass.LIVE) Modifier.drawWithContent { } else Modifier
     BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = lines, softWrap = lines > 1, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
+}
+
+/**
+ * One line of a name of any length, such as a track's title or an output's: whole when it fits its
+ * room, stepping down to 80 % of its size as [Txt] does; longer, it is cut on purpose to the longest
+ * start that fits at that size, ending in an ellipsis, so it never runs past its room.
+ */
+@Composable
+fun NameTxt(name: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val room = constraints.maxWidth
+        val smallest = style.copy(fontSize = style.fontSize * 0.8f)
+        val shown = remember(name, style, room) {
+            fitted(name, room) { measurer.measure(withGlyphs(it), smallest, maxLines = 1, softWrap = false).size.width }
+        }
+        Txt(withGlyphs(shown), style, shrink = true)
+    }
+}
+
+/** [name] whole when [width] says it fits [room], else its longest start that fits with an ellipsis after it. */
+internal fun fitted(name: String, room: Int, width: (String) -> Int): String {
+    if (width(name) <= room) return name
+    fun cut(length: Int): String {
+        // Never between the halves of a surrogate pair.
+        val end = if (length > 0 && name[length - 1].isHighSurrogate()) length - 1 else length
+        return name.take(end).trimEnd() + "…"
+    }
+    var fits = 0
+    var tooLong = name.length
+    while (tooLong - fits > 1) {
+        val mid = (fits + tooLong) / 2
+        if (width(cut(mid)) <= room) fits = mid else tooLong = mid
+    }
+    return cut(fits)
 }
 
 /** A Nerd Font glyph's ink at [fontSizePx], from its pen position: its advance does not hold it. */

@@ -319,6 +319,38 @@
         }
       }
     },
+    "sound": {
+      "description": "The PC's sound, from PipeWire, which the Host follows on change through one long-lived subscriber rather than polling at the beat. Absent when the PC has no default output or PipeWire cannot say. Hosts before it sent none.",
+      "type": "object",
+      "properties": {
+        "output": {
+          "description": "The default output, which the app's volume slider and speaker icon set through volume and output_mute Commands.",
+          "type": "object",
+          "required": [
+            "name",
+            "volume",
+            "muted"
+          ],
+          "properties": {
+            "name": {
+              "description": "The output's short name, ready to show, such as \"Headphones\": its node.nick, else its node.description, else its node.name.",
+              "type": "string",
+              "minLength": 1
+            },
+            "volume": {
+              "description": "Its volume from 0 to 1 (1 is 100 %), as wpctl reports it; a level above 1 set on the PC shows as 1.",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "muted": {
+              "description": "True while the output is muted, whatever its volume.",
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
     "answer": {
       "description": "The Host's answer to the last Command it read on this link, carried by the Snapshot it sent at once after carrying it out and by every Snapshot after until the next Command, so the app can end a pending Control or flash it. Absent on a link that has sent no Command.",
       "type": "object",

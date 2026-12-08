@@ -117,8 +117,12 @@ impl Rig {
             )
             .unwrap();
         }
-        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake-adb");
-        fs::copy(fake, rig.bin().join("adb")).unwrap();
+        let support = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support");
+        fs::copy(support.join("fake-adb"), rig.bin().join("adb")).unwrap();
+        // Never the PC's own PipeWire: the fakes give it no default output until a test does.
+        fs::create_dir_all(rig.sound_dir()).unwrap();
+        fs::copy(support.join("fake-wpctl"), rig.bin().join("wpctl")).unwrap();
+        fs::copy(support.join("fake-pactl"), rig.bin().join("pactl")).unwrap();
         rig.set_devices(&[]);
         rig.write_config(&rig.base_config());
         rig
@@ -136,6 +140,81 @@ impl Rig {
     pub fn config(&self) -> PathBuf {
         self.dir.path().join("host.toml")
     }
+    /// Where the fake `wpctl` keeps the default output, and logs its calls.
+    pub fn sound_dir(&self) -> PathBuf {
+        self.dir.path().join("sound")
+    }
+
+    /// Gives the PC a default output named `name` at `volume` (as wpctl writes it, such as
+    /// "0.40"), muted or not, without telling the subscriber.
+    pub fn write_output(&self, name: &str, volume: &str, muted: bool) {
+        let dir = self.sound_dir();
+        fs::write(dir.join("name"), name).unwrap();
+        fs::write(dir.join("volume"), volume).unwrap();
+        if muted {
+            fs::write(dir.join("muted"), "").unwrap();
+        } else {
+            let _ = fs::remove_file(dir.join("muted"));
+        }
+    }
+
+    /// Changes the default output as a change made on the PC does: PipeWire tells its subscribers.
+    pub fn change_output(&self, name: &str, volume: &str, muted: bool) {
+        self.write_output(name, volume, muted);
+        let mut events = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(self.sound_dir().join("events"))
+            .unwrap();
+        writeln!(events, "Event 'change' on sink #59").unwrap();
+    }
+
+    /// Turns one of the fake `wpctl`'s flag files on or off: "fail" fails every set, "unreadable"
+    /// every read.
+    pub fn set_sound_flag(&self, name: &str, on: bool) {
+        let path = self.sound_dir().join(name);
+        if on {
+            fs::write(path, "").unwrap();
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    /// Makes each new subscriber start hearing PipeWire only `seconds` after it starts.
+    pub fn delay_subscribing(&self, seconds: f64) {
+        fs::write(self.sound_dir().join("register-delay"), seconds.to_string()).unwrap();
+    }
+
+    /// Makes each set the fake `wpctl` is asked for take `seconds` first.
+    pub fn delay_sound_sets(&self, seconds: f64) {
+        fs::write(self.sound_dir().join("delay"), seconds.to_string()).unwrap();
+    }
+
+    /// Every `wpctl` call so far, as its arguments.
+    pub fn wpctl_calls(&self) -> Vec<String> {
+        fs::read_to_string(self.sound_dir().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// How many times the Host has run `pactl info`, asking whether its subscriber hears yet.
+    pub fn pactl_probes(&self) -> usize {
+        fs::read_to_string(self.sound_dir().join("infos"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    /// How many `pactl subscribe` children the Host has started.
+    pub fn subscribers(&self) -> usize {
+        fs::read_to_string(self.sound_dir().join("subscribers"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
     pub fn factory_dir(&self) -> PathBuf {
         self.dir.path().join("factory")
     }
@@ -444,6 +523,7 @@ impl Rig {
             .env("FAKE_ADB_DIR", self.adb_dir())
             .env("ANDROID_ADB_SERVER_PORT", self.adb_server.port.to_string())
             .env("FAKE_FACTORY_DIR", self.factory_dir())
+            .env("FAKE_SOUND_DIR", self.sound_dir())
             // Never the PC's own system bus: its logind would lock and sleep with the PC.
             .env(
                 "DBUS_SYSTEM_BUS_ADDRESS",

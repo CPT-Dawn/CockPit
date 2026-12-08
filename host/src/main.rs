@@ -10,6 +10,7 @@ mod feed;
 mod gpu;
 mod measure;
 mod presence;
+mod sound;
 mod track;
 
 use std::collections::VecDeque;
@@ -107,6 +108,9 @@ struct Snapshot<'a> {
     /// The answer to the last Command the app sent on this link.
     #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<&'a Answer>,
+    /// The default output; absent when the PC has none, or PipeWire cannot say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound: Option<sound::Sound<'a>>,
 }
 
 /// Whether someone is at the PC, as the Snapshot names it.
@@ -150,6 +154,14 @@ enum Event {
     },
     /// A link to the app has ended, from either side.
     Hangup,
+    /// A Command from the link whose outbox is `link`, carried out on a thread of its own, has
+    /// ended: how, and the default output as it left it.
+    Carried {
+        link: Arc<Outbox>,
+        id: String,
+        result: Result<(), String>,
+        reading: sound::Reading,
+    },
     /// A link's writer has taken the Snapshot that answers the last Command: the next may go
     /// ahead.
     AnswerTaken,
@@ -161,6 +173,8 @@ enum Event {
         result: Result<Box<RawValue>, String>,
     },
     Track(Option<Track>),
+    /// The default output as PipeWire's subscriber read it on a change.
+    Sound(sound::Reading),
     /// Whether the seat has gone without input for the configured time.
     Idle(bool),
     Login(presence::Login),
@@ -196,6 +210,8 @@ fn run() -> Result<(), String> {
     });
     let login = events.clone();
     presence::watch_logind(move |news| login.send(Event::Login(news)).is_ok());
+    let outputs = events.clone();
+    sound::watch(move |output| outputs.send(Event::Sound(output)).is_ok());
     let mut host = Host {
         events,
         track: None,
@@ -222,6 +238,8 @@ fn run() -> Result<(), String> {
         waiting: Arc::default(),
         unsent: false,
         fan_mode: None,
+        output: sound::Reading::default(),
+        carrying: false,
     };
     loop {
         let event = match &host.live {
@@ -325,6 +343,11 @@ struct Host {
     unsent: bool,
     /// The Fan mode the app last heard of: a change, made here or elsewhere, is news.
     fan_mode: Option<fans::FanMode>,
+    /// The default output as last read, here for a Command or on PipeWire's subscriber's word: a
+    /// change is news. A read that ended before it, so knows less, is dropped.
+    output: sound::Reading,
+    /// A Command runs on a thread of its own: the next waits for it to end.
+    carrying: bool,
 }
 
 /// The link to the app. A thread of its own writes its lines, so an app that reads slowly or
@@ -522,6 +545,26 @@ fn hear(stream: TcpStream, outbox: &Arc<Outbox>, events: &Sender<Event>, waiting
     outbox.posted.notify_one();
 }
 
+/// Queues `waiter` to wait its turn. A `volume` Command still waiting from the same link gives
+/// way, unanswered, to a newer one, as the drag that sent it has moved on; its place in the
+/// waiting room is free again.
+fn wait_turn(commands: &mut VecDeque<Waiter>, waiter: Waiter) {
+    if sets_volume(&waiter.line) {
+        commands.retain(|waiting| {
+            !(Arc::ptr_eq(&waiting.link, &waiter.link) && sets_volume(&waiting.line))
+        });
+    }
+    commands.push_back(waiter);
+}
+
+/// Whether `line` is a `volume` Command the Host would take.
+fn sets_volume(line: &Heard) -> bool {
+    line.as_deref().is_ok_and(|line| {
+        command::parse(line)
+            .is_ok_and(|command| matches!(command.action, command::Action::Volume(_)))
+    })
+}
+
 /// Reads through to the end of the line under way; false when the link ends first.
 fn skip_line(reader: &mut BufReader<TcpStream>) -> bool {
     loop {
@@ -588,7 +631,7 @@ impl Host {
             Event::Command(waiter) => {
                 // A line from a link that may no longer ask gives its place back at once.
                 if self.hears(&waiter.link) {
-                    self.commands.push_back(waiter);
+                    wait_turn(&mut self.commands, waiter);
                 }
                 self.next_command();
             }
@@ -601,6 +644,30 @@ impl Host {
                 if news {
                     self.tell();
                 }
+            }
+            Event::Sound(reading) => self.read_output(reading),
+            Event::Carried {
+                link,
+                id,
+                result,
+                reading,
+            } => {
+                self.carrying = false;
+                self.read_output(reading);
+                // Ok only when the read after the set worked, and in a Snapshot that shows the
+                // output: when a later read found none, the Command cannot be seen done either.
+                let result = result.and_then(|()| match self.output.output {
+                    Some(_) => Ok(()),
+                    None => Err("cannot read the output".to_string()),
+                });
+                // Its answer goes only to the link that asked; a link dialled since starts with none.
+                if self.hears(&link) {
+                    self.answer_with(match result {
+                        Ok(()) => Answer::ok(id),
+                        Err(e) => Answer::failed(Some(id), e),
+                    });
+                }
+                self.next_command();
             }
             Event::Idle(idle) => {
                 let was = self.presence();
@@ -681,6 +748,7 @@ impl Host {
     /// dialed may ask.
     fn next_command(&mut self) {
         while !self.unsent
+            && !self.carrying
             && !self
                 .app
                 .as_ref()
@@ -697,7 +765,7 @@ impl Host {
             // Its turn has come: it waits no more, and its place is free for the next.
             drop(place);
             if self.hears(&link) {
-                self.carry_out_line(line);
+                self.carry_out_line(link, line);
             }
         }
     }
@@ -708,21 +776,53 @@ impl Host {
         self.app.as_ref().is_some_and(|app| app.hears(link))
     }
 
-    /// Carries out one Command line and makes its answer the next Snapshot's.
-    fn carry_out_line(&mut self, line: Heard) {
+    /// Carries out one Command line from `link` and makes its answer the next Snapshot's. One that
+    /// runs a process (the sound's) runs on a thread of its own, so the Host keeps taking events
+    /// meanwhile, and answers when it ends (`Event::Carried`).
+    fn carry_out_line(&mut self, link: Arc<Outbox>, line: Heard) {
         let heard = line
             .map_err(|()| Refused {
                 id: None,
                 error: "line too long",
             })
             .and_then(|line| command::parse(&line));
-        let answer = match heard {
-            Ok(command) => match self.carry_out(&command.action) {
-                Ok(()) => Answer::ok(command.id),
-                Err(e) => Answer::failed(Some(command.id), e),
-            },
-            Err(refused) => Answer::failed(refused.id, refused.error),
+        let command = match heard {
+            Ok(command) => command,
+            Err(refused) => return self.answer_with(Answer::failed(refused.id, refused.error)),
         };
+        let set: Box<dyn FnOnce() -> Result<(), String> + Send> = match command.action {
+            command::Action::FanMode(mode) => {
+                let answer = match fans::set(&self.root, mode) {
+                    Ok(()) => Answer::ok(command.id),
+                    Err(e) => Answer::failed(Some(command.id), e),
+                };
+                return self.answer_with(answer);
+            }
+            command::Action::Volume(level) => Box::new(move || sound::set_volume(level)),
+            command::Action::OutputMute(muted) => Box::new(move || sound::set_muted(muted)),
+            _ => return self.answer_with(Answer::failed(Some(command.id), "not supported yet")),
+        };
+        let (events, id) = (self.events.clone(), command.id.clone());
+        let run = thread::Builder::new().spawn(move || {
+            let (result, reading) = sound::set_and_read(set);
+            let _ = events.send(Event::Carried {
+                link,
+                id,
+                result,
+                reading,
+            });
+        });
+        match run {
+            Ok(_) => self.carrying = true,
+            Err(e) => self.answer_with(Answer::failed(
+                Some(command.id),
+                format!("cannot start: {e}"),
+            )),
+        }
+    }
+
+    /// Makes `answer` the next Snapshot's, sent at once.
+    fn answer_with(&mut self, answer: Answer) {
         if let Some(error) = &answer.error {
             eprintln!("cockpit-host: a Command failed: {error}");
         }
@@ -731,10 +831,15 @@ impl Host {
         self.tell();
     }
 
-    fn carry_out(&self, action: &command::Action) -> Result<(), String> {
-        match action {
-            command::Action::FanMode(mode) => fans::set(&self.root, *mode),
-            _ => Err("not supported yet".into()),
+    /// Takes in a reading of the default output, unless a later one is in already.
+    fn read_output(&mut self, reading: sound::Reading) {
+        if !reading.later_than(&self.output) {
+            return;
+        }
+        let changed = reading.output != self.output.output;
+        self.output = reading;
+        if changed {
+            self.tell();
         }
     }
 
@@ -945,6 +1050,11 @@ impl Host {
                         thresholds: self.judge.thresholds(),
                         fans,
                         answer: self.answer.as_ref(),
+                        sound: self
+                            .output
+                            .output
+                            .as_ref()
+                            .map(|output| sound::Sound { output }),
                     };
                     send(&mut self.app, &snapshot, self.unsent);
                     self.unsent = false;
@@ -1118,5 +1228,42 @@ mod tests {
             Ok(Event::Hangup)
         ));
         assert!(!app.hears(&app.outbox));
+    }
+
+    #[test]
+    fn a_volume_command_waiting_gives_way_only_to_a_newer_one_from_its_own_link() {
+        let room = Arc::new(Waiting::default());
+        let waiter = |link: &Arc<Outbox>, line: &str| Waiter {
+            link: link.clone(),
+            line: Ok(line.as_bytes().to_vec()),
+            _place: room.enter().unwrap(),
+        };
+        let volume =
+            |id: &str| format!(r#"{{"version":1,"id":"{id}","command":"volume","level":0.5}}"#);
+        let (current, other) = (Arc::new(Outbox::default()), Arc::new(Outbox::default()));
+        let mut commands = VecDeque::new();
+        wait_turn(&mut commands, waiter(&current, &volume("a")));
+        wait_turn(
+            &mut commands,
+            waiter(
+                &current,
+                r#"{"version":1,"id":"m","command":"output_mute","muted":true}"#,
+            ),
+        );
+        wait_turn(&mut commands, waiter(&other, &volume("o")));
+        wait_turn(&mut commands, waiter(&current, &volume("b")));
+        let waiting: Vec<(bool, String)> = commands
+            .iter()
+            .map(|w| {
+                let id = command::parse(w.line.as_ref().unwrap()).unwrap().id;
+                (Arc::ptr_eq(&w.link, &current), id)
+            })
+            .collect();
+        assert_eq!(
+            waiting,
+            [(true, "m".into()), (false, "o".into()), (true, "b".into())]
+        );
+        // The volume that gave way gave its place back too.
+        assert_eq!(room.0.load(Ordering::SeqCst), 3);
     }
 }

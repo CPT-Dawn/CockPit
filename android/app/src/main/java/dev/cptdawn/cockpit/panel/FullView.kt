@@ -63,7 +63,6 @@ import dev.cptdawn.cockpit.Section
 import dev.cptdawn.cockpit.Telemetry
 import dev.cptdawn.cockpit.Thresholds
 import dev.cptdawn.cockpit.Tone
-import dev.cptdawn.cockpit.Track
 import dev.cptdawn.cockpit.celsius
 import dev.cptdawn.cockpit.clockText
 import dev.cptdawn.cockpit.countText
@@ -150,8 +149,7 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             DocketPanel(feed?.docket, feed?.stale == true, readings.utcOffset ?: zone)
             FeedPanels(feed, lights, now, readings.utcOffset ?: zone, telemetry, turn)
             ClockPanel(clockText(readings, zone), dateText(readings, zone), readings.uptimeSeconds, readings.tabletBattery)
-            // Until the deck's Controls land, the sound deck's slot holds the track.
-            PlayingPanel(readings.track, telemetry)
+            SoundDeck(readings.track, readings.sound?.output, telemetry)
             if (lights.edge) EdgeLight()
         }
     }
@@ -243,30 +241,6 @@ private fun BatteryIcon(battery: TabletBattery) {
             }
         },
     )
-}
-
-@Composable
-private fun PlayingPanel(track: Track?, telemetry: Telemetry) {
-    val title = when {
-        track == null -> "Nothing playing"
-        track.playing -> "Now playing"
-        else -> "Paused"
-    }
-    Panel(Grid.deck, title = title, accent = if (track?.playing == true) Palette.mint else Palette.muted) {
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Equaliser(track?.playing == true, Modifier.size(20.dp, 18.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Txt(withGlyphs(track?.title ?: "—"), Type.title.copy(color = if (track == null) Palette.muted else Palette.text), shrink = true)
-                Spacer(Modifier.height(4.dp))
-                val by = listOfNotNull(track?.artists?.joinToString(", ")?.ifEmpty { null }, track?.album).joinToString("  ·  ")
-                Txt(withGlyphs(by.ifEmpty { if (track == null) "The PC's players are quiet" else "Unknown artist" }), Type.body, shrink = true)
-            }
-        }
-        Spacer(Modifier.weight(1f))
-        PlaybackBar(telemetry.playback, Modifier.fillMaxWidth().height(14.dp))
-    }
 }
 
 /**

@@ -1,11 +1,8 @@
 package dev.cptdawn.cockpit
 
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -14,121 +11,28 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.percentOffset
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.snapshots.Snapshot
-import java.io.File
-import java.io.IOException
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketTimeoutException
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/**
- * The fan Control from the app's socket: a stand-in Host dials the app, sends Snapshots, and reads
- * the Command lines the drawn view writes back when it is touched.
- */
+/** The fan Control from the app's socket (see [AppOnLinkTest]). */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w1280dp-h800dp-land-mdpi")
-class ControlsTest {
-    @get:Rule
-    val compose = createComposeRule()
-
-    private val contract = File(System.getProperty("cockpit.contract") ?: "../../contract")
-    private val full = File(contract, "examples/v1/full.json").readText().replace("\n", "")
-    private val standby = File(contract, "examples/v1/standby.json").readText().replace("\n", "")
-    private val noFans = File(contract, "examples/v1/readings-missing.json").readText().replace("\n", "")
-
-    private val loopback = InetAddress.getByName("127.0.0.1")
-    private val port = ServerSocket(0, 1, loopback).use { it.localPort }
-    private val events = LinkedBlockingQueue<LinkEvent>()
-    private val link = Link(port = port, backoff = Backoff(firstMillis = 20, maxMillis = 200)) { events.put(it) }
-    private val controls = Controls(send = link::send)
-    private lateinit var screen: MutableState<Screen>
-    private val telemetry = Telemetry()
-
-    @After
-    fun stopLink() = link.stop()
-
-    /** Shows the CockPit as the activity does, with the link's events read on the test's (the UI) thread. */
-    private fun show() {
-        compose.mainClock.autoAdvance = false
-        screen = mutableStateOf(Screen.LinkLost)
-        compose.setContent { CockPit(screen.value, telemetry, controls = controls) }
-        link.start()
-    }
-
-    /** Takes in the link's next event as the activity does. */
-    private fun next(): LinkEvent {
-        val event = events.poll(5, TimeUnit.SECONDS) ?: error("no link event within 5 s")
-        screen.value = screen.value.after(event)
-        (screen.value as? Screen.Readings)?.let { telemetry.heard(it, nanos = 0) }
-        controls.after(event, screen.value)
-        settle()
-        return event
-    }
-
-    private fun settle(millis: Long = 100) {
-        Snapshot.sendApplyNotifications()
-        compose.mainClock.advanceTimeBy(millis)
-        compose.waitForIdle()
-    }
-
-    private fun dial(): Socket {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        while (true) {
-            val socket = Socket()
-            try {
-                socket.connect(InetSocketAddress(loopback, port), 1_000)
-                return socket
-            } catch (e: IOException) {
-                socket.close()
-                if (System.nanoTime() > deadline) throw e
-                Thread.sleep(20)
-            }
-        }
-    }
-
-    private fun Socket.send(line: String) {
-        getOutputStream().write("$line\n".toByteArray())
-        getOutputStream().flush()
-        next()
-    }
-
-    /** The next line the app writes up the link within [millis], or null. */
-    private fun Socket.heard(millis: Int = 2_000): String? {
-        soTimeout = millis
-        val bytes = StringBuilder()
-        return try {
-            while (true) {
-                val b = getInputStream().read()
-                if (b == -1) return null
-                if (b == '\n'.code) return bytes.toString()
-                bytes.append(b.toChar())
-            }
-            @Suppress("UNREACHABLE_CODE") null
-        } catch (_: SocketTimeoutException) {
-            null
-        }
-    }
+class ControlsTest : AppOnLinkTest() {
+    private val full = example("v1/full.json")
+    private val standby = example("v1/standby.json")
+    private val noFans = example("v1/readings-missing.json")
 
     /** The Snapshot [line] with its fans' mode and its answer set as given. */
     private fun with(line: String, mode: String, answer: String? = null): String {
@@ -142,15 +46,6 @@ class ControlsTest {
     }
 
     private fun bay(name: String) = compose.onNodeWithTag("fan-bay:$name")
-
-    private fun state(value: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, value)
-
-    private fun connect(): Socket {
-        show()
-        val host = dial()
-        assertEquals(LinkEvent.Connected, next())
-        return host
-    }
 
     @Test
     fun tappingAFanBaySendsOneFanModeCommandAndShowsPendingUntilASnapshotConfirmsIt() {
@@ -177,6 +72,22 @@ class ControlsTest {
             host.send(with(full, "max", """{"id":"$id","ok":true}"""))
             bay("cpu").assert(state("max"))
             bay("gpu").assert(state("max"))
+        }
+    }
+
+    @Test
+    fun aSnapshotThatAnswersNoCommandYetSettlesNothingThoughItShowsTheChange() {
+        connect().use { host ->
+            host.send(with(full, "auto"))
+            bay("cpu").performClick()
+            settle()
+            val id = Json.parseToJsonElement(host.heard()!!).jsonObject["id"]!!.jsonPrimitive.content
+
+            // Max set elsewhere, measured before the Host carried the tap out.
+            host.send(with(full, "max"))
+            bay("cpu").assert(state("pending"))
+            host.send(with(full, "max", """{"id":"$id","ok":true}"""))
+            bay("cpu").assert(state("max"))
         }
     }
 
