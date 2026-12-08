@@ -201,8 +201,8 @@ fn name_of(details: &str) -> Option<String> {
         .find_map(property)
 }
 
-/// Runs `wpctl` with `args` and returns what it printed; Err when it fails or takes longer than
-/// CALL_TIMEOUT, which ends it.
+/// Runs `wpctl` with `args` and returns what it printed; Err when it fails, or has not ended
+/// within CALL_TIMEOUT, which ends it.
 fn wpctl(args: &[&str]) -> Result<String, ()> {
     let mut child = Command::new("wpctl")
         .args(args)
@@ -211,27 +211,30 @@ fn wpctl(args: &[&str]) -> Result<String, ()> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| ())?;
+    let pid = libc::pid_t::try_from(child.id()).expect("pids fit in pid_t");
     let mut stdout = child.stdout.take().expect("stdout is piped");
-    let (done, output) = mpsc::channel();
-    let reader = thread::Builder::new().spawn(move || {
+    let (done, ended) = mpsc::channel();
+    let watcher = thread::Builder::new().spawn(move || {
         let mut text = String::new();
-        let read = stdout.read_to_string(&mut text);
-        let _ = done.send(read.map(|_| text));
+        let read = stdout.read_to_string(&mut text).is_ok();
+        let succeeded = child.wait().is_ok_and(|status| status.success());
+        let _ = done.send((read && succeeded).then_some(text));
     });
-    let text = match reader {
-        Ok(_) => output.recv_timeout(CALL_TIMEOUT).ok().and_then(Result::ok),
-        Err(_) => None,
-    };
-    let status = match text {
-        Some(_) => child.wait().ok(),
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            None
+    if watcher.is_err() {
+        // SAFETY: kill and waitpid have no memory effects; the child is ours and not yet reaped.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
         }
-    };
-    match (status, text) {
-        (Some(status), Some(text)) if status.success() => Ok(text),
-        _ => Err(()),
+        return Err(());
+    }
+    match ended.recv_timeout(CALL_TIMEOUT) {
+        Ok(text) => text.ok_or(()),
+        Err(_) => {
+            // The watcher reaps it once it has ended, so the pid is still the child's.
+            // SAFETY: kill has no memory effects.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            Err(())
+        }
     }
 }
