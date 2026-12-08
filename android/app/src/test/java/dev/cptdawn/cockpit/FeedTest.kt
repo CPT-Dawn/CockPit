@@ -217,7 +217,8 @@ class FeedTest {
     fun aFullSnapshotCarriesThePlayingTrackAndThePcsZone() {
         val screen = readings("v1/full.json")
 
-        assertEquals(Track("Song A", listOf("Artist One", "Artist Two"), "Album A", playing = true, positionMs = 61_250, lengthMs = 215_000, rate = 1.0), screen.track)
+        assertEquals(Track("Song A", listOf("Artist One", "Artist Two"), "Album A", playing = true, positionMs = 61_250, lengthMs = 215_000, rate = 1.0,
+            colours = listOf(0xFFE0A030.toInt(), 0xFF2A3F8C.toInt(), 0xFFC04870.toInt())), screen.track)
         assertEquals(ZoneOffset.ofHoursMinutes(5, 30), screen.utcOffset)
     }
 
