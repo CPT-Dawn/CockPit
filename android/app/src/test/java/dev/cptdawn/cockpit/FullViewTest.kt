@@ -285,6 +285,42 @@ class FullViewTest {
     }
 
     @Test
+    fun theSoundDeckShowsWholeWithNothingPlayingAndWithTheLongestNames() {
+        val full = readings("v1/full.json")
+        val longest = "W".repeat(300)
+        val track = Track(longest, listOf(longest, longest), longest, playing = true, positionMs = 1_000, lengthMs = 36_000_000)
+        val decks = each(
+            full,
+            full.copy(track = null),
+            full.copy(track = track, sound = Sound(Output(longest, volume = 1.0, muted = true))),
+        ) { audit ->
+            val texts = audit.shown().filter { shown -> shown.bounds?.let { E.deck.holds(it) } == true }.map { it.text }
+            val speaker = audit.marks().filter { it.startsWith("speaker:") }
+            assertTrue("the speaker icon lies in the deck", speaker.all { mark -> audit.markBounds(mark)?.let { E.deck.holds(it) } == true })
+            Triple(texts, speaker, audit)
+        }
+
+        val (playing, playingSpeaker, _) = decks[0]
+        assertEquals(emptyList<String>(), listOf("NOW PLAYING", "Song A", "Headphones", "40%").filterNot { it in playing })
+        assertEquals(listOf("speaker:on"), playingSpeaker)
+
+        val (quiet, quietSpeaker, _) = decks[1]
+        assertEquals(emptyList<String>(), listOf("NOTHING PLAYING", "Headphones", "40%").filterNot { it in quiet })
+        assertEquals(listOf("speaker:on"), quietSpeaker)
+
+        // The longest names are cut short on purpose, each to its room, and the Controls keep theirs.
+        val (long, longSpeaker, audit) = decks[2]
+        val cut = long.filter { it.startsWith("WWW") }
+        assertEquals("the title, its byline and the output's name: $long", 3, cut.size)
+        assertTrue(cut.toString(), cut.all { it.endsWith("…") && it.length < longest.length })
+        assertTrue("100%" in long)
+        assertEquals(listOf("speaker:muted"), longSpeaker)
+        val title = audit.bounds(cut.first())!!
+        val icon = audit.markBounds("speaker:muted")!!
+        assertTrue("the track keeps to its side of the divider: $title, $icon", title.right < icon.left)
+    }
+
+    @Test
     fun aRecordingShowsItsElapsedAndRemainingTimesBeneathTheTrack() {
         val base = readings("v1/full.json")
         // 1:01 into 3:35: 2:34 to go, with a true minus sign.

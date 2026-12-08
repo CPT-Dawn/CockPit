@@ -34,6 +34,22 @@ class ScreenTest {
     }
 
     @Test
+    fun aSnapshotCarriesTheDefaultOutput() {
+        fun read(path: String) = Screen.LinkLost.after(LinkEvent.Line(example(path))) as Screen.Readings
+        fun withSound(sound: String) = Screen.LinkLost.after(LinkEvent.Line(example("v1/readings-missing.json").trimEnd().removeSuffix("}") + ""","sound":$sound}""")) as Screen.Readings
+
+        assertEquals(Sound(output = Output(name = "Headphones", volume = 0.4, muted = false)), read("v1/full.json").sound)
+        assertEquals(true, read("v1/standby.json").sound?.output?.muted)
+        // A PC without a default output, or a Host before it.
+        assertEquals(null, read("v1/readings-missing.json").sound)
+        assertEquals(Sound(output = null), withSound("""{}""").sound)
+        // An output without its name, volume or mute is none; a volume past 1 shows as 1.
+        assertEquals(Sound(output = null), withSound("""{"output":{"volume":0.5,"muted":false}}""").sound)
+        assertEquals(Sound(output = null), withSound("""{"output":{"name":"Speakers","volume":"0.5","muted":false}}""").sound)
+        assertEquals(Output("Speakers", 1.0, true), withSound("""{"output":{"name":"Speakers","volume":1.5,"muted":true}}""").sound?.output)
+    }
+
+    @Test
     fun aFullV1SnapshotShowsEverySystemReading() {
         val screen = Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings
 

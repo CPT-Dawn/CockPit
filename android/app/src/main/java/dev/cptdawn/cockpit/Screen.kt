@@ -61,6 +61,8 @@ sealed interface Screen {
         val fans: Fans? = null,
         /** The Host's answer to the last Command on this link; null before the first. */
         val answer: Answer? = null,
+        /** The PC's sound; null when the Host sent none (no default output, or an older Host). */
+        val sound: Sound? = null,
     ) : Screen {
         /** Everything called out, the Host's and the tablet's own: critical first, else in order. */
         val called: List<Alert>
@@ -89,6 +91,12 @@ enum class FanMode { AUTO, MAX }
 
 /** The PC's fans: [mode] is null for a custom speed set elsewhere, a speed null when the Host could not read it. */
 data class Fans(val mode: FanMode?, val cpuRpm: Int?, val gpuRpm: Int?)
+
+/** The PC's sound as the Host follows it: [output] is null without a default output. */
+data class Sound(val output: Output?)
+
+/** The PC's default output: its [name] ("Headphones"), its [volume] from 0 to 1, and whether it is [muted]. */
+data class Output(val name: String, val volume: Double, val muted: Boolean)
 
 /** The Host's answer to a Command: [id] is the Command's, null when its line carried none; [error] says why it failed. */
 data class Answer(val id: String?, val ok: Boolean, val error: String?)
@@ -298,7 +306,19 @@ private fun read(line: String): Screen? {
         pcBacklight = system.number("backlight_fraction")?.doubleOrNull?.takeIf { it.isFinite() },
         fans = (snapshot["fans"] as? JsonObject)?.let(::fans),
         answer = (snapshot["answer"] as? JsonObject)?.let(::answer),
+        sound = (snapshot["sound"] as? JsonObject)?.let(::sound),
     )
+}
+
+/** The sound the Host sent; an output without its name, a finite volume or its mute is none, and a volume past 1 shows as 1. */
+private fun sound(sound: JsonObject): Sound {
+    val output = (sound["output"] as? JsonObject)?.let { output ->
+        val name = output.text("name")?.takeIf { it.isNotBlank() }
+        val volume = output.number("volume")?.doubleOrNull?.takeIf { it.isFinite() }
+        val muted = output.number("muted")?.booleanOrNull
+        if (name == null || volume == null || muted == null) null else Output(name, volume.coerceIn(0.0, 1.0), muted)
+    }
+    return Sound(output)
 }
 
 /** The fans the Host sent; a mode the app does not know reads as a custom speed. */

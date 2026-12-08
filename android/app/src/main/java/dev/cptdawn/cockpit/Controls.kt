@@ -18,6 +18,12 @@ const val FLASH_MILLIS = 700L
 /** The fan bays' Control: both bays set the one Fan mode, so they share it. */
 const val FAN_CONTROL = "fans"
 
+/** The sound deck's volume slider, for the PC's default output. */
+const val VOLUME_CONTROL = "volume"
+
+/** The sound deck's speaker icon, which mutes the PC's default output. */
+const val OUTPUT_MUTE_CONTROL = "output-mute"
+
 /**
  * One Command of contract/command.v1.schema.json, but for the id [Controls] gives it: [name] from
  * the fixed list, with its own [members].
@@ -28,6 +34,11 @@ data class Command(val name: String, val members: Map<String, JsonPrimitive> = e
 
     companion object {
         fun fanMode(mode: FanMode) = Command("fan_mode", mapOf("mode" to JsonPrimitive(mode.name.lowercase())))
+
+        /** The default output's volume at [percent] of full, which is the loudest: 100 is a level of 1. */
+        fun volume(percent: Int) = Command("volume", mapOf("level" to JsonPrimitive(percent.coerceIn(0, 100) / 100.0)))
+
+        fun outputMute(muted: Boolean) = Command("output_mute", mapOf("muted" to JsonPrimitive(muted)))
     }
 }
 
@@ -65,6 +76,15 @@ class Controls(private val send: (String) -> Boolean) {
      */
     fun touch(control: String, command: Command, done: (Screen.Readings) -> Boolean) {
         if (state(control) is ControlState.Pending) return
+        steer(control, command, done)
+    }
+
+    /**
+     * Sends [command] for [control] even while it is pending, as a drag does: the newest Command
+     * takes over the wait, and only a Snapshot that shows it done, or its own failed answer,
+     * settles the Control. Without a link it flashes at once.
+     */
+    fun steer(control: String, command: Command, done: (Screen.Readings) -> Boolean) {
         sent += 1
         val id = "c" + sent
         if (!send(command.line(id))) {
