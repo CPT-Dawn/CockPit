@@ -554,6 +554,16 @@ class FullViewTest {
     }
 
     @Test
+    fun theDeckGlowsInTheTracksColoursOnlyWhenTheHostSendsThem() {
+        val base = readings("v1/full.json")
+        val plain = base.copy(track = base.track!!.copy(colours = emptyList()))
+        val (lit, unlit, again) = each(base, plain, base) { it.marks() }
+        assertTrue("albumglow" in lit)
+        assertFalse("albumglow" in unlit)
+        assertTrue("albumglow" in again)
+    }
+
+    @Test
     fun warningsLightTheirPanelsButNeverTheScreenEdge() {
         val base = readings("v1/full.json")
         val warned = base.copy(alerts = listOf(Alert(Tone.WARN, "CPU 92 °C", "cpu"), Alert(Tone.WARN, "Disk /home 93 % full", "disk:/home")))
