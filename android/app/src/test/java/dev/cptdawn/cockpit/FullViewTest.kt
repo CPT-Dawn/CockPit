@@ -330,7 +330,8 @@ class FullViewTest {
         val track = Track(longest, listOf(longest, longest), longest, playing = true, positionMs = 1_000, lengthMs = 36_000_000)
         val states = listOf(
             Mic(muted = false, recording = true) to "LIVE",
-            Mic(muted = true, recording = true) to "LIVE",
+            // Muted while an app still records: OFF, crossed, in the red recording glow.
+            Mic(muted = true, recording = true) to "OFF",
             Mic(muted = false, recording = false) to "ON",
             Mic(muted = true, recording = false) to "OFF",
         )
@@ -343,10 +344,11 @@ class FullViewTest {
             val marks = audit.marks().filter { it.startsWith("mic:") }
             Triple(inDeck, marks, marks.map { audit.markBounds(it) })
         }
+        val looks = listOf("mic:live", "mic:off:live", "mic:on", "mic:off", "mic:live")
         for ((i, wanted) in (states.map { it.second } + "LIVE").withIndex()) {
             val (texts, marks, bounds) = shown[i]
             assertTrue("state $i reads $wanted whole in the deck: $texts", wanted in texts)
-            assertEquals(listOf("mic:" + wanted.lowercase()), marks)
+            assertEquals(listOf(looks[i]), marks)
             val icon = bounds.single()!!
             assertTrue("the switch lies in the deck: $icon", E.deck.holds(icon))
             // At the deck's end, right of the slider's readout.
@@ -436,6 +438,17 @@ class FullViewTest {
             assertTrue("'$text' sits in the Docket", first.any { it.text == text && it.bounds?.let { b -> E.docket.holds(b) } == true })
         }
         assertTrue("the green count sits in CI", turns.flatten().any { it.text == "31 others green" && it.bounds?.let { b -> E.ci.holds(b) } == true })
+    }
+
+    @Test
+    fun aRepoChipNamesItsOwnerOnlyWhenAnotherShownRepoSharesItsName() {
+        val json = File(contract, "examples/v1/cockpit-feed-v3.json").readText()
+        val shared = json.replace(""""repo": "OWNER/THIRD-REPO"""", """"repo": "ANOTHER-OWNER/repo"""")
+        assertTrue(shared != json)
+        val docket = docketTexts(laidOut(Screen.LinkLost.after(LinkEvent.Line(shared)) as Screen.Readings)).map { it.text }
+        // GitHub's names ignore case, so REPO and repo are one name: both chips name their owner.
+        assertEquals(emptyList<String>(), listOf("OWNER/REPO", "ANOTHER-OWNER/repo", "OTHER-REPO").filterNot { it in docket })
+        assertEquals(emptyList<String>(), docket.filter { it == "REPO" || it == "repo" || it == "OWNER/OTHER-REPO" })
     }
 
     @Test

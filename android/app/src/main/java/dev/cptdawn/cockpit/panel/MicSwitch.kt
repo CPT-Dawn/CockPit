@@ -38,9 +38,11 @@ internal val SWITCH_WIDTH = 62.dp
 
 /**
  * The mic switch at the deck's end: one tap mutes every capture source, or unmutes them all (ADR
- * 0002). ON in mint; OFF dashed and muted; LIVE in red, breathing, whenever any app records,
- * whoever unmuted the mic. It stands on an opaque plate, so its LIVE reads over any glow behind
- * the deck. Muted and breathing while pending, red while it flashes.
+ * 0002). ON in mint; OFF dashed and muted; LIVE in red, breathing, whenever an app records from
+ * an unmuted mic, whoever unmuted it. Muted while an app still records, it has its own look: OFF
+ * and crossed, in the same red breathing glow, so a tap reads as "already muted". It stands on an
+ * opaque plate, so its LIVE reads over any glow behind the deck. Muted and breathing while
+ * pending, red while it flashes.
  */
 @Composable
 fun MicSwitch(mic: Mic, modifier: Modifier = Modifier) {
@@ -48,11 +50,12 @@ fun MicSwitch(mic: Mic, modifier: Modifier = Modifier) {
     val state = controls?.state(MIC_MUTE_CONTROL) ?: ControlState.Idle
     val motion = LocalMotion.current
     val reading = when {
-        mic.recording -> "LIVE"
         mic.muted -> "OFF"
+        mic.recording -> "LIVE"
         else -> "ON"
     }
-    val described = state.described { reading.lowercase() }
+    val look = if (mic.muted && mic.recording) "off, live" else reading.lowercase()
+    val described = state.described { look }
     // Only the pass on top takes touch, so one tap sends one Command.
     val touch = if (controls != null && LocalPass.current != Pass.STILL) {
         Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
@@ -115,8 +118,8 @@ fun MicSwitch(mic: Mic, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
-            Modifier.size(28.dp).then(auditedMark("mic:" + reading.lowercase())).still {
-                onDrawBehind { drawMic(color, crossed = mic.muted && !live) }
+            Modifier.size(28.dp).then(auditedMark("mic:" + look.replace(", ", ":"))).still {
+                onDrawBehind { drawMic(color, crossed = mic.muted) }
             },
         )
         Spacer(Modifier.height(6.dp))

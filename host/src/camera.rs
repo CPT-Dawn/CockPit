@@ -1,8 +1,9 @@
 //! The PC's USB camera (spec #52's sound deck): the Host turns it off or on for real through the
 //! USB device's `authorized` file, so no app can open it while it is off. It remembers the owner's
-//! last choice under the XDG state dir and keeps the camera to it from its start, so a camera that
-//! reappears after a reboot or a replug, which the kernel lets work again, is turned off again. A
-//! process holding a video device open makes the camera in use.
+//! last choice under the XDG state dir and reapplies it at its start and whenever the camera
+//! reappears after a reboot or a replug, which the kernel lets work again. Between those it leaves
+//! a write from outside the CockPit alone (#77). A process holding a video device open makes the
+//! camera in use.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,8 +22,8 @@ const VIDEO_CLASS: &str = "0e";
 /// What a video device's path starts with, as a process's open file links to it.
 const VIDEO_DEVICE: &str = "/dev/video";
 
-/// How often the Host looks whether the camera still matches the owner's choice: once it
-/// reappears working after a replug, it is turned off again within this.
+/// How often the Host looks whether the camera has reappeared: once it does, working after a
+/// replug, it is brought back to the owner's choice within this.
 const KEEP_EVERY: Duration = Duration::from_secs(1);
 
 /// The camera as a Snapshot carries it.
@@ -48,18 +49,28 @@ struct Choice {
 pub struct Camera {
     root: PathBuf,
     memory: Option<PathBuf>,
-    choice: Mutex<Option<Choice>>,
+    kept: Mutex<Kept>,
+}
+
+/// The owner's choice, and the chosen camera as the keeper saw it at its last look, by the number
+/// its bus gave it as it was plugged: a camera it did not see, at the Host's start, after an
+/// unplug or under another number (a replug faster than a look), has just appeared. A camera
+/// counts as seen only once it holds the owner's choice, so a write it refuses is tried again.
+struct Kept {
+    choice: Option<Choice>,
+    seen: Option<String>,
 }
 
 impl Camera {
-    /// Reads the owner's last choice and keeps the camera to it from now on, on a thread of its own.
+    /// Reads the owner's last choice and, on a thread of its own, reapplies it now and whenever
+    /// the camera reappears.
     pub fn start(root: PathBuf) -> Arc<Camera> {
         let memory = memory_path();
         let choice = memory.as_deref().and_then(recall);
         let camera = Arc::new(Camera {
             root,
             memory,
-            choice: Mutex::new(choice),
+            kept: Mutex::new(Kept { choice, seen: None }),
         });
         let keeper = camera.clone();
         let started = thread::Builder::new().name("camera".into()).spawn(move || {
@@ -86,8 +97,8 @@ impl Camera {
 
     /// Turns the camera on or off, and remembers that choice once it is done.
     pub fn set(&self, on: bool) -> Result<(), String> {
-        let mut choice = self.choice.lock().unwrap_or_else(|e| e.into_inner());
-        let device = find(&self.root, choice.as_ref()).ok_or("no camera")?;
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let device = find(&self.root, kept.choice.as_ref()).ok_or("no camera")?;
         authorize(&device.path, on)?;
         let chosen = Choice {
             on,
@@ -98,16 +109,19 @@ impl Camera {
         {
             eprintln!("cockpit-host: cannot remember the camera's choice: {e}");
         }
-        *choice = Some(chosen);
+        // The camera written to is one the keeper has seen, so it reapplies nothing until a replug.
+        kept.choice = Some(chosen);
+        kept.seen = Some(plugged(&device.path));
         Ok(())
     }
 
     /// Whether the camera is on now; None without one. `in_use` is false here: see [`in_use`].
     pub fn read(&self) -> Option<State> {
         let choice = self
-            .choice
+            .kept
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .choice
             .clone();
         let device = find(&self.root, choice.as_ref())?;
         Some(State {
@@ -116,19 +130,25 @@ impl Camera {
         })
     }
 
-    /// Brings the remembered camera back to the owner's choice when it has left it, as a camera
-    /// replugged or plugged in at boot has: the kernel lets each work.
+    /// Brings the remembered camera back to the owner's choice as it appears, at the Host's start
+    /// or after a replug or a reboot, when the kernel lets it work again. A camera that stays has
+    /// its `authorized` file left as it is, whoever wrote it last.
     fn keep(&self) -> Result<(), String> {
-        let choice = self.choice.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(chosen) = choice.as_ref() else {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(chosen) = kept.choice.clone() else {
             return Ok(());
         };
-        match devices(&self.root).find(|device| device.id == chosen.device) {
-            Some(device) if authorized(&device.path) != Some(chosen.on) => {
-                authorize(&device.path, chosen.on)
-            }
-            _ => Ok(()),
+        let device = devices(&self.root).find(|device| device.id == chosen.device);
+        let now = device.as_ref().map(|device| plugged(&device.path));
+        let appeared = now.is_some() && now != kept.seen;
+        if let Some(device) = device.as_ref().filter(|_| appeared)
+            && authorized(&device.path) != Some(chosen.on)
+        {
+            // Not seen until the write lands: a refusal (udev not yet done) is tried next look.
+            authorize(&device.path, chosen.on)?;
         }
+        kept.seen = now;
+        Ok(())
     }
 }
 
@@ -207,6 +227,14 @@ fn has_video(path: &Path) -> bool {
             fs::read_to_string(interface.path().join("bInterfaceClass"))
                 .is_ok_and(|class| class.trim() == VIDEO_CLASS)
         })
+}
+
+/// The number the device's bus gave it as it was plugged (`devnum`), new at each plug; empty
+/// when unreadable, and the camera then appears only after a look without it.
+fn plugged(path: &Path) -> String {
+    fs::read_to_string(path.join("devnum"))
+        .map(|n| n.trim().to_string())
+        .unwrap_or_default()
 }
 
 /// What the device's `authorized` file says: true when it may work; None when unreadable.

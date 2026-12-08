@@ -113,13 +113,31 @@ class MicSwitchTest : AppOnLinkTest() {
             switch.assert(state("live"))
             compose.onAllNodesWithText("LIVE").assertCountEquals(1)
 
-            // Muted, a mic something records from still reads LIVE: the stream is open.
+            // Muted, a mic something still records from has its own look: OFF and crossed, in the red
+            // recording glow, so a tap reads as "already muted".
             host.send(with(full, muted = true, recording = true))
-            switch.assert(state("live"))
+            switch.assert(state("off, live"))
+            compose.onAllNodesWithText("LIVE").assertCountEquals(0)
+            compose.onAllNodesWithText("OFF").assertCountEquals(1)
 
             host.send(with(full, muted = true, recording = false))
             switch.assert(state("off"))
             compose.onAllNodesWithText("OFF").assertCountEquals(1)
+        }
+    }
+
+    @Test
+    fun tappingAMutedMicThatAnAppRecordsFromUnmutesIt() {
+        connect().use { host ->
+            host.send(with(full, muted = true, recording = true))
+            switch.assert(state("off, live"))
+
+            switch.performClick()
+            settle()
+            val unmute = host.command()
+            assertEquals(JsonPrimitive(false), unmute["muted"])
+            host.send(with(full, muted = false, recording = true, answer = """{"id":"${unmute.id}","ok":true}"""))
+            switch.assert(state("live"))
         }
     }
 

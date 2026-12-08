@@ -213,7 +213,7 @@
           "type": "number"
         },
         "colours": {
-          "description": "The track's colours for the sound deck's glow, most dominant first: from its album art (the player's mpris:artUrl, a local file or https, read once per track), else, without art or when it cannot be read, derived from the track's title, artists and album, so the same track always gets the same colours. Absent until the Host has them for this track; the deck then draws no glow.",
+          "description": "The track's colours for the sound deck's glow, most dominant first: from its album art (the player's mpris:artUrl, a local file or https, read once per track), else, without art or when it cannot be read, derived from the track's title, artists and album, so the same track always gets the same colours. Absent until the Host has them for this track; the deck then keeps the last track's glow, if it has one, until they arrive, and draws none otherwise.",
           "type": "array",
           "minItems": 2,
           "maxItems": 3,
@@ -372,7 +372,7 @@
               "type": "boolean"
             },
             "recording": {
-              "description": "True while any app records from a capture source, muted or not: the mic switch reads LIVE.",
+              "description": "True while any app records from a capture source, muted or not: the mic switch glows red, reading LIVE, or OFF and crossed while muted.",
               "type": "boolean"
             }
           }
