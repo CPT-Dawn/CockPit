@@ -1791,8 +1791,7 @@ fn a_position_read_before_its_player_stopped_being_followed_is_dropped() {
 }
 
 #[test]
-fn a_position_read_before_its_player_stopped_being_followed_is_dropped_though_its_answer_wins_it_back()
- {
+fn a_position_read_before_its_player_stopped_being_followed_is_dropped_though_it_plays_again() {
     let rig = Rig::new();
     let bus = Bus::start(&rig);
     // Song A is paused at 30 s, then says it plays when its track is asked again; that read's
@@ -1815,7 +1814,8 @@ fn a_position_read_before_its_player_stopped_being_followed_is_dropped_though_it
         .expect("the new track asked nothing");
 
     // While it is asked, a player later by name plays, and its track is the one sent; then Song
-    // A's answer says it plays, which makes its track the one sent again, at 200 s.
+    // A's answer from before comes in, at 200 s, and is dropped. Asked again, Song A says it
+    // plays, which makes its track the one sent again.
     let _last = player(
         &bus,
         "zzz_last",
@@ -1838,4 +1838,50 @@ fn a_position_read_before_its_player_stopped_being_followed_is_dropped_though_it
     );
     held.recv_timeout(SOON)
         .expect("the player followed again was not asked where it is");
+}
+
+#[test]
+fn a_stale_answer_that_says_its_player_plays_never_takes_the_follow_back() {
+    let rig = Rig::new();
+    let bus = Bus::start(&rig);
+    // Song A is paused at 30 s. Asked again about its track, it says it plays, and that read's
+    // position is held back; asked after that, it says it is paused, as it is.
+    let (music, held) = scripted_player(&bus, |property, n| match property {
+        "PlaybackStatus" if n == 2 => Some(Variant::from("Playing")),
+        "PlaybackStatus" => Some(Variant::from("Paused")),
+        "Metadata" => Some(metadata_titled("Song A")),
+        "Rate" => Some(Variant::from(1.0)),
+        "Position" if n == 1 => Some(Variant::from(30_000_000i64)),
+        _ => None,
+    });
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(30_000));
+    invalidate(&music);
+    let track = held
+        .recv_timeout(SOON)
+        .expect("the new track asked nothing");
+
+    // While it is asked, a player later by name plays, and its track is the one sent; then Song
+    // A's answer comes in, saying it plays, from before it stopped being followed.
+    let _last = player(
+        &bus,
+        "zzz_last",
+        Player {
+            title: "Last Song",
+            ..song_a()
+        },
+    );
+    app.snapshot_where(SOON, |s| title(s) == Some("Last Song"));
+    music
+        .reply(&track.header(), &Variant::from(200_000_000i64))
+        .unwrap();
+
+    // The whole answer is dropped: Song A never takes the follow back.
+    let deadline = Instant::now() + Duration::from_millis(1_500);
+    while let Some(line) = app.next_line(deadline.saturating_duration_since(Instant::now())) {
+        let snapshot = check_snapshot(&line);
+        assert_eq!(title(&snapshot), Some("Last Song"), "{snapshot}");
+    }
 }
