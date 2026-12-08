@@ -305,7 +305,7 @@ private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
         val countWidth = countWidth(counts.repos)
         Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(TILE_GAP)) {
             for ((repo, label) in counts.repos.zip(chipLabels(counts.repos.map { it.repo }))) {
-                RepoTile(repo, label, most, countWidth, fade, Modifier.weight(1f).heightIn(max = TILE_MOST))
+                RepoTile(repo, label, most, countWidth, fade, Modifier.weight(1f, fill = false).heightIn(max = TILE_MOST).fillMaxHeight())
             }
         }
     }
@@ -313,7 +313,7 @@ private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
 
 /** The gap between two repo tiles, and the tallest a tile stands when the panel has room to spare. */
 private val TILE_GAP = 4.dp
-private val TILE_MOST = 40.dp
+private val TILE_MOST = 48.dp
 
 /** The room the widest count among [repos] takes, so every tile's counts stand in two columns. */
 @Composable
@@ -947,7 +947,7 @@ private val TWO_LINES = Lines(1, 1)
 /**
  * The most lines a wrapped label, value and header note take: a row at its most (twelve) under a
  * continued header fills the thirteen lines of a stale feed's paged panel, and a header at its
- * most (ten) fits one too. GitHub's longest repository name, in its widest letters, takes eight.
+ * most (ten) fits one too. CI's counts stand only under the feed v3's notes, which are fixed and take a line each. GitHub's longest repository name, in its widest letters, takes eight.
  */
 private const val LABEL_LINES = 10
 private const val VALUE_LINES = 2
@@ -1148,14 +1148,22 @@ private fun CiCounts(section: Section, now: State<Instant>, feedStale: Boolean) 
             Spacer(Modifier.width(10.dp))
             Column {
                 Txt("oldest", Type.small.copy(color = Palette.muted.copy(alpha = fade)))
-                // Ticks with the Host's clock, once a minute, in the room its own form takes.
-                val wait = waited(since, now.value)
-                LiveText(wait, Type.small.copy(color = Palette.dim.copy(alpha = fade)), template = wait.replace(Regex("[0-9]"), "0"))
+                Waited(since, now, fade)
             }
         }
         Spacer(Modifier.weight(1f))
         Txt(jobs.running.toString(), jobCount.copy(color = (if (jobs.running > 0) Palette.cyan else Palette.muted).copy(alpha = fade)))
     }
+}
+
+/**
+ * How long the oldest queued job has waited, ticking with the Host's clock once a minute: with the
+ * countdowns, the only part of the feed that reads the clock. It takes the room its own form takes.
+ */
+@Composable
+private fun Waited(since: Instant, now: State<Instant>, fade: Float) {
+    val wait = waited(since, now.value)
+    LiveText(wait, Type.small.copy(color = Palette.dim.copy(alpha = fade)), template = wait.replace(Regex("[0-9]"), "0"))
 }
 
 private val jobCount = Type.hero.copy(fontSize = 26.sp)

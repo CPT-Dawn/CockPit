@@ -478,6 +478,16 @@ class FullViewTest {
     }
 
     @Test
+    fun aLoneBusyRepoKeepsATilesHeightRatherThanFillingThePanel() {
+        val base = readings("v1/cockpit-feed-v3.json")
+        val docket = base.feed!!.docket!!
+        val lone = base.copy(feed = base.feed!!.copy(docket = docket.copy(counts = docket.counts!!.copy(repos = docket.counts!!.repos.take(1)))))
+        val audit = laidOut(lone)
+        assertEquals(1, audit.marks().count { it.startsWith("docket:repo:") })
+        assertEquals(48f, audit.markBounds("docket:repo:OWNER/REPO:4:5")!!.height, 1f)
+    }
+
+    @Test
     fun aDocketAtItsLongestShowsWhole() {
         val docket = docketTexts(laidOut(withFeedV3("docket-longest.json"))).map { it.text }
         val name = { c: Char -> c + "W".repeat(99) }
