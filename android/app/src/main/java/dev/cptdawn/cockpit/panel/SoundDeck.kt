@@ -49,6 +49,7 @@ import dev.cptdawn.cockpit.Camera
 import dev.cptdawn.cockpit.AlbumGlow
 import dev.cptdawn.cockpit.Command
 import dev.cptdawn.cockpit.ControlState
+import dev.cptdawn.cockpit.described
 import dev.cptdawn.cockpit.LocalControls
 import dev.cptdawn.cockpit.Mic
 import dev.cptdawn.cockpit.OUTPUT_MUTE_CONTROL
@@ -122,7 +123,7 @@ private const val REACH_STOPS = 12
 private fun TrackGlow(glow: AlbumGlow, lit: Boolean) {
     val motion = LocalMotion.current
     Spacer(
-        Modifier.at(Grid.deck).then(if (lit) auditedMark("albumglow") else Modifier).live {
+        Modifier.at(Grid.deck).testTag("albumglow").then(if (lit) auditedMark("albumglow") else Modifier).live {
             val edge = Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(12.dp.toPx()))) }
             val stops = List(REACH_STOPS + 1) { i -> i.toFloat() / REACH_STOPS to Color.White.copy(alpha = AlbumGlow.reach(i.toFloat() / REACH_STOPS)) }
             val reach = Brush.horizontalGradient(*stops.toTypedArray(), endX = size.width)
@@ -185,21 +186,14 @@ private fun TrackArea(track: Track?, telemetry: Telemetry, modifier: Modifier) {
     } else {
         Modifier
     }
-    val described = when (state) {
-        is ControlState.Pending -> "pending"
-        is ControlState.Flash -> "flash"
-        ControlState.Idle -> when {
+    val described = state.described {
+        when {
             track == null -> "nothing"
             track.playing -> "playing"
             else -> "paused"
         }
     }
-    val titleColor = when {
-        track == null -> Palette.muted
-        state is ControlState.Flash -> Palette.crit
-        state is ControlState.Pending -> Palette.dim
-        else -> Palette.text
-    }
+    val titleColor = if (track == null) Palette.muted else state.tint(Palette.dim) { Palette.text }
     Column(modifier.testTag("track").semantics { stateDescription = described }.then(touch)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Equaliser(track?.playing == true, Modifier.size(20.dp, 18.dp))
@@ -289,11 +283,7 @@ private fun OutputArea(output: Output?, modifier: Modifier) {
         } else {
             Modifier
         }
-        val described = when (volume) {
-            is ControlState.Pending -> "pending"
-            is ControlState.Flash -> "flash"
-            ControlState.Idle -> "$shown%"
-        }
+        val described = volume.described { "$shown%" }
         Slider(
             shown / 100f,
             muted = output.muted,
@@ -310,11 +300,7 @@ private fun OutputArea(output: Output?, modifier: Modifier) {
 @Composable
 private fun Slider(level: Float, muted: Boolean, state: ControlState, modifier: Modifier) {
     val motion = LocalMotion.current
-    val color = when (state) {
-        is ControlState.Flash -> Palette.crit
-        is ControlState.Pending -> Palette.dim
-        ControlState.Idle -> if (muted) Palette.muted else Palette.mint
-    }
+    val color = state.tint(Palette.dim) { if (muted) Palette.muted else Palette.mint }
     val pending = state is ControlState.Pending
     Box(
         modifier
@@ -345,11 +331,7 @@ private fun Slider(level: Float, muted: Boolean, state: ControlState, modifier: 
 private fun Speaker(muted: Boolean) {
     val controls = LocalControls.current
     val state = controls?.state(OUTPUT_MUTE_CONTROL) ?: ControlState.Idle
-    val described = when (state) {
-        is ControlState.Pending -> "pending"
-        is ControlState.Flash -> "flash"
-        ControlState.Idle -> if (muted) "muted" else "on"
-    }
+    val described = state.described { if (muted) "muted" else "on" }
     val touch = if (controls != null && LocalPass.current != Pass.STILL) {
         Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
             controls.touch(OUTPUT_MUTE_CONTROL, Command.outputMute(!muted)) { it.sound?.output?.muted == !muted }
@@ -357,11 +339,7 @@ private fun Speaker(muted: Boolean) {
     } else {
         Modifier
     }
-    val color = when (state) {
-        is ControlState.Flash -> Palette.crit
-        is ControlState.Pending -> Palette.muted
-        ControlState.Idle -> if (muted) Palette.amber else Palette.dim
-    }
+    val color = state.tint(Palette.muted) { if (muted) Palette.amber else Palette.dim }
     Box(
         Modifier
             .size(TOUCH)
@@ -410,11 +388,7 @@ private fun CameraSwitch(camera: Camera, modifier: Modifier) {
     val motion = LocalMotion.current
     val state = controls?.state(CAMERA_CONTROL) ?: ControlState.Idle
     val live = camera.on && camera.inUse
-    val described = when (state) {
-        is ControlState.Pending -> "pending"
-        is ControlState.Flash -> "flash"
-        ControlState.Idle -> if (live) "live" else if (camera.on) "on" else "off"
-    }
+    val described = state.described { if (live) "live" else if (camera.on) "on" else "off" }
     val touch = if (controls != null && LocalPass.current != Pass.STILL) {
         Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
             controls.touch(CAMERA_CONTROL, Command.camera(!camera.on)) { it.sound?.camera?.on == !camera.on }
@@ -422,11 +396,7 @@ private fun CameraSwitch(camera: Camera, modifier: Modifier) {
     } else {
         Modifier
     }
-    val color = when (state) {
-        is ControlState.Flash -> Palette.crit
-        is ControlState.Pending -> Palette.muted
-        ControlState.Idle -> if (live) Palette.crit else if (camera.on) Palette.dim else Palette.muted
-    }
+    val color = state.tint(Palette.muted) { if (live) Palette.crit else if (camera.on) Palette.dim else Palette.muted }
     val pending = state is ControlState.Pending
     Column(
         modifier

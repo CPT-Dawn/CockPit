@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Command
 import dev.cptdawn.cockpit.ControlState
+import dev.cptdawn.cockpit.described
 import dev.cptdawn.cockpit.FAN_CONTROL
 import dev.cptdawn.cockpit.FanMode
 import dev.cptdawn.cockpit.Fans
@@ -66,11 +67,7 @@ fun FanBay(name: String, rpm: Int?, fans: Fans, accent: Color) {
     val controls = LocalControls.current
     val state = controls?.state(FAN_CONTROL) ?: ControlState.Idle
     val mode = fans.mode
-    val shown = when (state) {
-        is ControlState.Pending -> "pending"
-        is ControlState.Flash -> "flash"
-        ControlState.Idle -> mode?.name?.lowercase(Locale.ROOT) ?: "custom"
-    }
+    val shown = state.described { mode?.name?.lowercase(Locale.ROOT) ?: "custom" }
     // Only the pass on top takes touch, so one tap sends one Command.
     val touch = if (controls != null && LocalPass.current != Pass.STILL) {
         Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
@@ -100,11 +97,7 @@ fun FanBay(name: String, rpm: Int?, fans: Fans, accent: Color) {
 private fun ModePill(mode: FanMode?, state: ControlState) {
     val motion = LocalMotion.current
     val max = mode == FanMode.MAX
-    val color = when (state) {
-        is ControlState.Flash -> Palette.crit
-        is ControlState.Pending -> Palette.muted
-        ControlState.Idle -> if (max) Palette.amber else Palette.mint
-    }
+    val color = state.tint(Palette.muted) { if (max) Palette.amber else Palette.mint }
     val pending = state is ControlState.Pending
     Box(
         Modifier

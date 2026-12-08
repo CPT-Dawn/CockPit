@@ -11,9 +11,9 @@ A desk display on a spare Android tablet: a Rust **Host** on the PC pushes **Sna
 Work is done when the gate passes. `bun run gate` runs it, and `.github/workflows/gate.yml` runs the same scripts on every pull request:
 
 - `gate:host`: in `host/`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and the Host's tests, which drive the built binary with a fake `/proc` and a fake `adb` on PATH.
-- `gate:contract`: the contract checks. Every example in `contract/examples/v1` passes the v1 schema, and every one in `contract/examples/future` fails it; every example in `contract/examples/cockpit-feed-v2` passes the cockpit feed's v2 schema and every one in `contract/examples/cockpit-feed-v3` its v3 schema, which refuses every one in `contract/examples/cockpit-feed-v3-refused`; both schemas refuse every member, label and text that could name a holder, slot owner or waiter.
+- `gate:contract`: the contract checks. Every example in `contract/examples/v1` passes the v1 schema, and every one in `contract/examples/future` fails it; every example in `contract/examples/cockpit-feed-v2` passes the cockpit feed's v2 schema and every one in `contract/examples/cockpit-feed-v3` its v3 schema, which refuses every one in `contract/examples/cockpit-feed-v3-refused`; both schemas refuse every member, label and text that could name a holder, slot owner or waiter. Every example in `contract/examples/command-v1` passes the Command's v1 schema, and every one in `contract/examples/command-refused` fails it.
 - `gate:app`: the app's JVM unit tests (`./gradlew :app:testDebugUnitTest` in `android/`).
-- `gate:scripts`: `bun test scripts`, the deploy script against a fake Gradle and a fake adb.
+- `gate:scripts`: `bun test scripts`: the deploy and provision scripts against a fake Gradle and a fake adb, the Host's install script (its camera udev rule) against a fake cargo, systemctl, `sudo` and `id`, and the release key script.
 
 The gate never touches a device. What only the tablet can show (`bun run deploy`, the live demo) is checked by hand once the tablet is plugged in, inside the rules of ADR 0001.
 

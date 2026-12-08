@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Command
 import dev.cptdawn.cockpit.ControlState
+import dev.cptdawn.cockpit.described
 import dev.cptdawn.cockpit.LocalControls
 import dev.cptdawn.cockpit.MIC_MUTE_CONTROL
 import dev.cptdawn.cockpit.Mic
@@ -51,11 +52,7 @@ fun MicSwitch(mic: Mic, modifier: Modifier = Modifier) {
         mic.muted -> "OFF"
         else -> "ON"
     }
-    val described = when (state) {
-        is ControlState.Pending -> "pending"
-        is ControlState.Flash -> "flash"
-        ControlState.Idle -> reading.lowercase()
-    }
+    val described = state.described { reading.lowercase() }
     // Only the pass on top takes touch, so one tap sends one Command.
     val touch = if (controls != null && LocalPass.current != Pass.STILL) {
         Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
@@ -66,10 +63,8 @@ fun MicSwitch(mic: Mic, modifier: Modifier = Modifier) {
         Modifier
     }
     val live = mic.recording
-    val color = when (state) {
-        is ControlState.Flash -> Palette.crit
-        is ControlState.Pending -> Palette.muted
-        ControlState.Idle -> when {
+    val color = state.tint(Palette.muted) {
+        when {
             live -> Palette.crit
             mic.muted -> Palette.muted
             else -> Palette.mint

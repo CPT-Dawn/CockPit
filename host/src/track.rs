@@ -181,8 +181,9 @@ pub struct Remote {
 
 impl Remote {
     /// Calls `button`'s method on the followed player, waiting for its answer at most as long as
-    /// the watcher waits on a player, or says in a few words why not. With no player followed it
-    /// calls nothing.
+    /// the watcher waits on a player, or says in a few words why not: it did not answer in time,
+    /// it answered with an error, or the bus could not reach it. With no player followed it calls
+    /// nothing.
     pub fn press(&self, button: Button) -> Result<(), String> {
         let bus = self.bus.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let (Some(bus), Some(owner)) = (bus, self.following.get()) else {
@@ -201,7 +202,24 @@ impl Remote {
                 "cockpit-host: {owner} did not take {}: {e}",
                 button.method()
             );
-            "the player did not answer".to_string()
+            match e {
+                zbus::Error::InputOutput(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    "the player did not answer"
+                }
+                // The bus's own word that the player let the call time out.
+                zbus::Error::MethodError(name, _, _)
+                    if matches!(
+                        name.as_str(),
+                        "org.freedesktop.DBus.Error.NoReply"
+                            | "org.freedesktop.DBus.Error.TimedOut"
+                    ) =>
+                {
+                    "the player did not answer"
+                }
+                zbus::Error::MethodError(..) => "the player refused",
+                _ => "cannot reach the player",
+            }
+            .to_string()
         })
     }
 }

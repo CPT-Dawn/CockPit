@@ -24,10 +24,8 @@ pub struct Command {
     pub action: Action,
 }
 
-/// What a Command asks for. The Host carries out the Fan mode so far; the values of the others
-/// are read and checked now, and carried out once the Host learns them.
+/// What a Command asks for, its values read and checked.
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum Action {
     FanMode(FanMode),
     Volume(f64),

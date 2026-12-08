@@ -488,16 +488,25 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
         Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, dial, room = with(density) { room.radius.toDp() }) { free ->
             // The GPU's readout at the GPU's size, with its temperature trace, set where it sits widest in the free circle.
             val shift = remember(room, free, density) { with(density) { room.shift(free.toPx()).toDp() } }
-            Column(Modifier.offset(y = shift), horizontalAlignment = Alignment.CenterHorizontally) {
-                HeroNumber(telemetry.cpu.glide, 100f, percentText(loadPercent))
-                Caption("Load", Palette.muted)
-                Spacer(Modifier.height(READOUT_GAP))
-                Temperature(telemetry.cpuTemperature, temperatureCelsius, heatTone)
-                Spacer(Modifier.height(TRACE_GAP))
-                TemperatureTrace(telemetry.cpuTemperature, "cpu-temperature")
-            }
+            LoadReadout(telemetry.cpu, loadPercent, telemetry.cpuTemperature, temperatureCelsius, heatTone, "cpu-temperature", Modifier.offset(y = shift))
         }
         if (fans != null) FanBay("cpu", fans.cpuRpm, fans, Palette.mint)
+    }
+}
+
+/**
+ * The CPU's and the GPU's readout alike: the [load] large over its caption, then the [temperature]
+ * in its [tone] and its trace, marked [trace] for a test's audit. [ReadoutRoom] measures the same rows.
+ */
+@Composable
+private fun LoadReadout(load: dev.cptdawn.cockpit.Reading, loadPercent: Double?, temperature: dev.cptdawn.cockpit.Reading, celsiusNow: Double?, tone: Tone, trace: String, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        HeroNumber(load.glide, 100f, percentText(loadPercent))
+        Caption("Load", Palette.muted)
+        Spacer(Modifier.height(READOUT_GAP))
+        Temperature(temperature, celsiusNow, tone)
+        Spacer(Modifier.height(TRACE_GAP))
+        TemperatureTrace(temperature, trace)
     }
 }
 
@@ -603,14 +612,7 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry, fans: 
     Panel(Grid.gpu, title = "GPU", accent = Palette.violet, trailing = if (gpu == null) "none" else null) {
         Box(Modifier.fillMaxWidth().height(GAUGE), contentAlignment = Alignment.Center) {
             ArcGauge(telemetry.gpu.glide, Palette.violet, Modifier.fillMaxSize())
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                HeroNumber(telemetry.gpu.glide, 100f, percentText(gpu?.loadPercent))
-                Caption("Load", Palette.muted)
-                Spacer(Modifier.height(4.dp))
-                Temperature(telemetry.gpuTemperature, gpu?.temperatureCelsius, heatTone)
-                Spacer(Modifier.height(TRACE_GAP))
-                TemperatureTrace(telemetry.gpuTemperature, "gpu-temperature")
-            }
+            LoadReadout(telemetry.gpu, gpu?.loadPercent, telemetry.gpuTemperature, gpu?.temperatureCelsius, heatTone, "gpu-temperature")
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Caption("VRAM", modifier = Modifier.padding(bottom = 2.dp))
@@ -965,12 +967,26 @@ private fun flow(sections: List<IndexedValue<Section>>, room: Float, fit: FeedFi
 private val VALUE_GAP: Dp = 10.dp
 private val NOTE_INDENT: Dp = 13.dp
 
-/** Measures a feed panel's texts at its [width] (in dp, less its padding), each row once. */
+/** How many rows' lines a feed panel keeps: more than a feed shows at once, so each is measured once while it stays. */
+internal const val FIT_ROWS = 256
+
+/** The last [most] values by key; once full, the one used longest ago goes. */
+internal class Recent<K, V>(private val most: Int) {
+    private val values = object : LinkedHashMap<K, V>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>): Boolean = size > most
+    }
+
+    val size: Int get() = values.size
+
+    fun getOrPut(key: K, make: () -> V): V = values.getOrPut(key, make)
+}
+
+/** Measures a feed panel's texts at its [width] (in dp, less its padding), each row once while it is among the last [FIT_ROWS]. */
 private class TextFit(private val measurer: TextMeasurer, density: Density, width: Float) : FeedFit() {
     private val room = with(density) { width.dp.roundToPx() }
     private val gap = with(density) { VALUE_GAP.roundToPx() }
     private val noteRoom = with(density) { (width.dp - NOTE_INDENT).roundToPx() }
-    private val rows = HashMap<FeedRow, Lines>()
+    private val rows = Recent<FeedRow, Lines>(FIT_ROWS)
 
     private fun width(text: String, style: TextStyle) = measurer.measure(withGlyphs(text), style, maxLines = 1, softWrap = false).size.width
 

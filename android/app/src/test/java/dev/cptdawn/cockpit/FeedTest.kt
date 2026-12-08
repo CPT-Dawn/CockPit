@@ -138,14 +138,6 @@ class FeedTest {
         assertNull((Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings).feed)
     }
 
-    /** The v3 Snapshot example with its feed swapped for the cockpit feed v3 example [name]. */
-    private fun withFeedV3(name: String): Screen.Readings {
-        val snapshot = Json.parseToJsonElement(File(contract, "examples/v1/cockpit-feed-v3.json").readText()).jsonObject
-        val feed = Json.parseToJsonElement(File(contract, "examples/cockpit-feed-v3/$name").readText())
-        val barFeed = JsonObject(snapshot.getValue("bar_feed").jsonObject + ("feed" to feed))
-        return Screen.LinkLost.after(LinkEvent.Line(JsonObject(snapshot + ("bar_feed" to barFeed)).toString())) as Screen.Readings
-    }
-
     @Test
     fun aSnapshotCarryingTheCockpitFeedV3ReadsItsDocketAndCountsCisGreenRepos() {
         val feed = readings("v1/cockpit-feed-v3.json").feed!!

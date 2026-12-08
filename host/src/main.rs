@@ -585,6 +585,12 @@ fn hear(stream: TcpStream, outbox: &Arc<Outbox>, events: &Sender<Event>, waiting
     outbox.posted.notify_one();
 }
 
+/// Drops the Commands waiting from a link other than `app`'s, or from `app`'s once it has ended:
+/// none of them will be carried out, so each gives its place in the waiting room back at once.
+fn forget_unheard(commands: &mut VecDeque<Waiter>, app: Option<&App>) {
+    commands.retain(|waiter| app.is_some_and(|app| app.hears(&waiter.link)));
+}
+
 /// Queues `waiter` to wait its turn. A `volume` Command still waiting from the same link gives
 /// way, unanswered, to a newer one, as the drag that sent it has moved on; its place in the
 /// waiting room is free again.
@@ -652,6 +658,7 @@ impl Host {
                     eprintln!("cockpit-host: the app's link ended; dialling again");
                     self.app = None;
                 }
+                forget_unheard(&mut self.commands, self.app.as_ref());
                 self.wake();
             }
             Event::AnswerTaken => self.next_command(),
@@ -702,31 +709,13 @@ impl Host {
                 result,
                 reading,
             } => {
-                self.carrying = false;
                 self.read_output(reading);
                 // Ok only when the read after the set worked, and in a Snapshot that shows what
                 // it set: when a later read found none, the Command cannot be seen done either.
                 let result = result.and_then(|()| part.shown_in(&self.output));
-                // Its answer goes only to the link that asked; a link dialled since starts with none.
-                if self.hears(&link) {
-                    self.answer_with(match result {
-                        Ok(()) => Answer::ok(id),
-                        Err(e) => Answer::failed(Some(id), e),
-                    });
-                }
-                self.next_command();
+                self.carried(&link, id, result);
             }
-            Event::Pressed { link, id, result } => {
-                self.carrying = false;
-                // Its answer goes only to the link that asked; a link dialled since starts with none.
-                if self.hears(&link) {
-                    self.answer_with(match result {
-                        Ok(()) => Answer::ok(id),
-                        Err(e) => Answer::failed(Some(id), e),
-                    });
-                }
-                self.next_command();
-            }
+            Event::Pressed { link, id, result } => self.carried(&link, id, result),
             Event::Idle(idle) => {
                 let was = self.presence();
                 self.idle = Some(idle);
@@ -744,6 +733,7 @@ impl Host {
                 // writing to an app that does not read: nothing here waits on the app. A dial
                 // under way is called off, so no link opens once the PC may sleep.
                 self.app = None;
+                forget_unheard(&mut self.commands, None);
                 self.call_off_dial();
                 // Only now may the PC sleep.
                 drop(delay);
@@ -764,6 +754,7 @@ impl Host {
                 }
                 // Its link went with the USB link; one the Host still holds is closed too.
                 self.app = None;
+                forget_unheard(&mut self.commands, None);
             }
         }
     }
@@ -805,6 +796,9 @@ impl Host {
     /// Standby too. A line from a link the Host no longer holds is dropped: only the link it
     /// dialed may ask.
     fn next_command(&mut self) {
+        // A link that has ended, a writer's failed write say, takes its Commands with it, whatever
+        // holds the next one back.
+        forget_unheard(&mut self.commands, self.app.as_ref());
         while !self.unsent
             && !self.carrying
             && !self
@@ -884,42 +878,54 @@ impl Host {
                 return self.press(link, command.id, track::Button::Previous);
             }
         };
-        let (events, id) = (self.events.clone(), command.id.clone());
-        let run = thread::Builder::new().spawn(move || {
+        let id = command.id.clone();
+        self.carry_aside(command.id, move || {
             let (result, reading) = sound::set_and_read(part, set);
-            let _ = events.send(Event::Carried {
+            Event::Carried {
                 link,
                 id,
                 part,
                 result,
                 reading,
-            });
+            }
         });
-        match run {
-            Ok(_) => self.carrying = true,
-            Err(e) => self.answer_with(Answer::failed(
-                Some(command.id),
-                format!("cannot start: {e}"),
-            )),
-        }
     }
 
     /// Presses `button` on the track's player for the Command `id` from `link`, on a thread of its
     /// own, since a player may be slow to answer, and answers when it ends (`Event::Pressed`).
     fn press(&mut self, link: Arc<Outbox>, id: String, button: track::Button) {
-        let (events, remote, pressed) = (self.events.clone(), self.remote.clone(), id.clone());
-        let run = thread::Builder::new().spawn(move || {
-            let result = remote.press(button);
-            let _ = events.send(Event::Pressed {
-                link,
-                id: pressed,
-                result,
-            });
+        let (remote, pressed) = (self.remote.clone(), id.clone());
+        self.carry_aside(id, move || Event::Pressed {
+            link,
+            id: pressed,
+            result: remote.press(button),
         });
-        match run {
+    }
+
+    /// Carries out the Command `id` on a thread of its own, which ends in the event `run` returns;
+    /// the next Command waits for it. One whose thread cannot start is answered at once.
+    fn carry_aside(&mut self, id: String, run: impl FnOnce() -> Event + Send + 'static) {
+        let events = self.events.clone();
+        match thread::Builder::new().spawn(move || {
+            let _ = events.send(run());
+        }) {
             Ok(_) => self.carrying = true,
             Err(e) => self.answer_with(Answer::failed(Some(id), format!("cannot start: {e}"))),
         }
+    }
+
+    /// Takes in the end of the Command `id` from `link`, carried out on a thread of its own, and
+    /// lets the next go ahead. Its answer goes only to the link that asked; a link dialled since
+    /// starts with none.
+    fn carried(&mut self, link: &Arc<Outbox>, id: String, result: Result<(), String>) {
+        self.carrying = false;
+        if self.hears(link) {
+            self.answer_with(match result {
+                Ok(()) => Answer::ok(id),
+                Err(e) => Answer::failed(Some(id), e),
+            });
+        }
+        self.next_command();
     }
 
     /// Makes `answer` the next Snapshot's, sent at once.
@@ -1025,8 +1031,6 @@ impl Host {
             && (self.idle.is_some() || self.started.elapsed() >= PRESENCE_GRACE)
     }
 
-    /// Notes news for the app and wakes the Host, so the app hears it at once, in Standby too,
-    /// where nothing else would send it.
     /// Reads the colours of the track sent, once per track: a new track, or new art for it, is read
     /// on a thread of its own, since art from the web may take seconds. Until its read is in, a
     /// new song has no colours, and new art for the same song keeps the colours it had.
@@ -1056,6 +1060,8 @@ impl Host {
         }
     }
 
+    /// Notes news for the app and wakes the Host, so the app hears it at once, in Standby too,
+    /// where nothing else would send it.
     fn tell(&mut self) {
         self.news = true;
         self.wake();
@@ -1370,6 +1376,52 @@ mod tests {
             Ok(Event::Hangup)
         ));
         assert!(!app.hears(&app.outbox));
+    }
+
+    #[test]
+    fn the_commands_waiting_from_a_link_that_ended_give_their_places_back_at_once() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let ours = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (theirs, _) = listener.accept().unwrap();
+        let (events, inbox) = mpsc::channel();
+        let room = Arc::new(Waiting::default());
+        let app = App::start(ours, events, room.clone()).unwrap();
+        let mut commands = VecDeque::new();
+        for id in ["a", "b"] {
+            commands.push_back(Waiter {
+                link: app.outbox.clone(),
+                line: Ok(format!(r#"{{"version":1,"id":"{id}","command":"next"}}"#).into_bytes()),
+                _place: room.enter().unwrap(),
+            });
+        }
+
+        // While the link is open, its Commands wait their turn.
+        forget_unheard(&mut commands, Some(&app));
+        assert_eq!(commands.len(), 2);
+        assert_eq!(room.0.load(Ordering::SeqCst), 2);
+
+        // The app hangs up: once the Host hears of it, they will never be carried out.
+        drop(theirs);
+        assert!(matches!(
+            inbox.recv_timeout(Duration::from_secs(5)),
+            Ok(Event::Hangup)
+        ));
+        forget_unheard(&mut commands, Some(&app));
+        assert!(commands.is_empty());
+        assert_eq!(room.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn with_no_link_no_command_waits() {
+        let room = Arc::new(Waiting::default());
+        let mut commands = VecDeque::from([Waiter {
+            link: Arc::default(),
+            line: Ok(br#"{"version":1,"id":"a","command":"next"}"#.to_vec()),
+            _place: room.enter().unwrap(),
+        }]);
+        forget_unheard(&mut commands, None);
+        assert!(commands.is_empty());
+        assert_eq!(room.0.load(Ordering::SeqCst), 0);
     }
 
     #[test]

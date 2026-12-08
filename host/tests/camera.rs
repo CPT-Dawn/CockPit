@@ -141,7 +141,6 @@ fn the_choice_is_reapplied_whenever_the_camera_reappears() {
 
     // Replugged, the camera comes back working, and the Host turns it off again.
     rig.unplug_camera();
-    std::thread::sleep(Duration::from_millis(300));
     rig.plug_camera();
     rig.wait_camera_authorized("0", Duration::from_secs(3));
     assert_eq!(rig.keyboard_authorized(), "1");
@@ -150,6 +149,8 @@ fn the_choice_is_reapplied_whenever_the_camera_reappears() {
     camera(&mut app, "k2", true);
     rig.unplug_camera();
     rig.plug_camera();
+    // Nothing to wait for: past the keeper's next look (once a second) with the camera still on
+    // proves it leaves it on.
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(rig.camera_authorized(), "1");
 }

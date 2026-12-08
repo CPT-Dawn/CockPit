@@ -129,6 +129,7 @@ impl Subscriber {
         let mut command = Command::new("pactl");
         command
             .arg("subscribe")
+            .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
