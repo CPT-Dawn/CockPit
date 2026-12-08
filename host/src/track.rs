@@ -53,6 +53,19 @@ pub struct Position {
     pub rate: f64,
 }
 
+impl Position {
+    /// Where it has got to at `now`, in µs: run on at its rate while it plays, never before the
+    /// start. The one projection of a position, for the Host's own players and its Snapshots.
+    fn run_on(&self, now: Instant, playing: bool) -> f64 {
+        let ran = if playing {
+            now.saturating_duration_since(self.at).as_secs_f64() * 1e6 * self.rate
+        } else {
+            0.0
+        };
+        (self.us as f64 + ran).max(0.0)
+    }
+}
+
 /// The track as one Snapshot carries it, its position true at the Snapshot's time.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Shown<'a> {
@@ -77,13 +90,7 @@ impl Track {
     /// Where the track is at `now`, in µs: the last position the player gave, run on at its rate
     /// while it plays, within the track.
     pub fn position_us(&self, now: Instant) -> Option<i64> {
-        let position = self.position?;
-        let ran = if self.playing {
-            now.saturating_duration_since(position.at).as_secs_f64() * 1e6 * position.rate
-        } else {
-            0.0
-        };
-        let us = (position.us as f64 + ran).max(0.0);
+        let us = self.position?.run_on(now, self.playing);
         let us = self.length_us.map_or(us, |length| us.min(length as f64));
         Some(us as i64)
     }
@@ -276,8 +283,9 @@ impl Player {
             return;
         };
         if self.playing() {
-            let ran = now.saturating_duration_since(at).as_secs_f64() * 1e6 * rate(self.rate);
-            self.position = Some(((us as f64 + ran).max(0.0) as i64, now));
+            let rate = rate(self.rate);
+            let us = Position { us, at, rate }.run_on(now, true);
+            self.position = Some((us as i64, now));
             self.position_at = clock;
         }
     }
@@ -328,6 +336,8 @@ enum Heard {
         owner: String,
         /// The watcher's clock when the player was asked.
         asked_at: u64,
+        /// Whether it was asked as the player followed: where it is, not only what it plays.
+        asked_as_followed: bool,
         /// Its status and metadata, when the question asked for them.
         listing: Option<(Option<String>, HashMap<String, OwnedValue>)>,
         /// Its rate, when the question asked for it.
@@ -560,18 +570,25 @@ impl Watcher {
             Heard::Answer {
                 owner,
                 asked_at,
+                asked_as_followed,
                 listing,
                 rate,
                 position,
             } => {
                 let again = self.questions.remove(&owner).flatten();
-                // Where it is counts only from the player followed when the answer comes, and
-                // still once it is taken in: one that has stopped being since it was asked keeps
-                // what it had, even if what it plays wins it back, and is asked again then.
-                let ours = |players: &BTreeMap<String, Player>| {
+                let is_owner_followed = |players: &BTreeMap<String, Player>| {
                     followed(players).is_some_and(|(followed, _)| followed == owner)
                 };
-                let ours_when_it_came = ours(players);
+                // An answer from a player that has stopped being followed since it was asked is
+                // dropped whole: what it plays as well as where it is, so it cannot take the
+                // follow back with what it said before. It is asked again what it plays.
+                if asked_as_followed && !is_owner_followed(players) {
+                    if players.contains_key(&owner) {
+                        let ask = again.map_or(Ask::LISTING, |again| again.and(Ask::LISTING));
+                        self.want(owner, ask);
+                    }
+                    return Ok(false);
+                }
                 let Some(player) = players.get_mut(&owner) else {
                     return Ok(false);
                 };
@@ -593,8 +610,10 @@ impl Watcher {
                         changed = true;
                     }
                 }
-                let ours = ours_when_it_came && ours(players);
-                if let Some(player) = players.get_mut(&owner).filter(|_| ours) {
+                // Where it is counts only while it is still the player followed once what it
+                // plays is taken in.
+                let accept_playback = asked_as_followed && is_owner_followed(players);
+                if let Some(player) = players.get_mut(&owner).filter(|_| accept_playback) {
                     if let Some(rate) = rate
                         && player.rate_at <= asked_at
                     {
@@ -808,6 +827,7 @@ impl Watcher {
             let _ = inbox.send(Heard::Answer {
                 owner,
                 asked_at,
+                asked_as_followed: ask.rate || ask.position,
                 listing,
                 rate,
                 position,
