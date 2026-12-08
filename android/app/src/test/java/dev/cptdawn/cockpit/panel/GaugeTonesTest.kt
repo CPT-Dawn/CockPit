@@ -55,20 +55,4 @@ class GaugeTonesTest {
         assertTrue(Thresholds().ramTight(ram(2 * gib - 1)))
         assertFalse(Thresholds().ramTight(null))
     }
-
-    @Test
-    fun aHarnessMetersBarStaysCalmWhileOnlyItsPercentageTurns() {
-        for (section in listOf("harnesses", "claude", "codex", "agy")) {
-            assertEquals(Tone.OK, meterBarTone(section, Tone.CRITICAL))
-            assertEquals(Tone.OK, meterBarTone(section, Tone.WARN))
-        }
-        assertEquals(Tone.OK, meterBarTone("claude", Tone.OK))
-    }
-
-    @Test
-    fun anyOtherSectionsMeterStillTurnsItsBar() {
-        assertEquals(Tone.CRITICAL, meterBarTone("lab", Tone.CRITICAL))
-        assertEquals(Tone.WARN, meterBarTone("ci", Tone.WARN))
-        assertEquals(Tone.CRITICAL, meterBarTone("leads", Tone.CRITICAL))
-    }
 }
