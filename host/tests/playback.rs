@@ -18,11 +18,25 @@ const PLAYER_PATH: &str = "/org/mpris/MediaPlayer2";
 /// A cadence long enough that a Snapshot within a second of a Command was sent for it.
 const SLOW: &str = "cadence_ms = 60000\n";
 
-/// A media player that notes each PlayPause, Next and Previous it is asked for.
+/// A media player that notes each PlayPause, Next and Previous it is asked for, and refuses
+/// each with an error reply while `refuses` is set, as a player that cannot skip does.
 struct Player {
     status: &'static str,
     title: &'static str,
     calls: Arc<Mutex<Vec<&'static str>>>,
+    refuses: bool,
+}
+
+impl Player {
+    fn take(&self, method: &'static str) -> zbus::fdo::Result<()> {
+        self.calls.lock().unwrap().push(method);
+        if self.refuses {
+            return Err(zbus::fdo::Error::NotSupported(format!(
+                "{method} is not supported"
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
@@ -37,16 +51,16 @@ impl Player {
         HashMap::from([("xesam:title".to_string(), Variant::from(self.title))])
     }
 
-    fn play_pause(&self) {
-        self.calls.lock().unwrap().push("PlayPause");
+    fn play_pause(&self) -> zbus::fdo::Result<()> {
+        self.take("PlayPause")
     }
 
-    fn next(&self) {
-        self.calls.lock().unwrap().push("Next");
+    fn next(&self) -> zbus::fdo::Result<()> {
+        self.take("Next")
     }
 
-    fn previous(&self) {
-        self.calls.lock().unwrap().push("Previous");
+    fn previous(&self) -> zbus::fdo::Result<()> {
+        self.take("Previous")
     }
 }
 
@@ -56,6 +70,17 @@ fn player(
     name: &str,
     status: &'static str,
     title: &'static str,
+) -> (Connection, Arc<Mutex<Vec<&'static str>>>) {
+    serve_player(bus, name, status, title, false)
+}
+
+/// A player as `player` makes one, which refuses every call with an error reply when `refuses`.
+fn serve_player(
+    bus: &Bus,
+    name: &str,
+    status: &'static str,
+    title: &'static str,
+    refuses: bool,
 ) -> (Connection, Arc<Mutex<Vec<&'static str>>>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let connection = zbus::blocking::connection::Builder::address(bus.address.as_str())
@@ -68,6 +93,7 @@ fn player(
                 status,
                 title,
                 calls: calls.clone(),
+                refuses,
             },
         )
         .unwrap()
@@ -164,8 +190,29 @@ fn with_no_player_followed_the_answer_is_not_ok_and_nothing_is_called() {
         assert_eq!(answer["ok"], false, "{name} got {answer}");
         assert_eq!(answer["error"], "nothing playing", "{name} got {answer}");
     }
+    // Nothing to wait for: a while with no call proves none comes, late or not.
     std::thread::sleep(Duration::from_millis(200));
     assert!(calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_player_that_answers_with_an_error_is_said_to_refuse_not_to_be_silent() {
+    let rig = Rig::new();
+    rig.write_config(&(rig.base_config() + SLOW));
+    let bus = Bus::start(&rig);
+    let (_playing, calls) = serve_player(&bus, "fake", "Playing", "Song A", true);
+    let host = rig.start_on(&bus);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(Duration::from_secs(5), |s| s.get("track").is_some());
+    app.catch_up();
+
+    app.send(&command("n1", "next"));
+    assert_eq!(
+        sent_at_once(&mut app)["answer"],
+        serde_json::json!({ "id": "n1", "ok": false, "error": "the player refused" })
+    );
+    assert_eq!(*calls.lock().unwrap(), ["Next"]);
 }
 
 #[test]
