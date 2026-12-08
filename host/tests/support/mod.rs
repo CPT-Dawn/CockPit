@@ -199,6 +199,14 @@ impl Rig {
             .collect()
     }
 
+    /// How many times the Host has run `pactl info`, asking whether its subscriber hears yet.
+    pub fn pactl_probes(&self) -> usize {
+        fs::read_to_string(self.sound_dir().join("infos"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
     /// How many `pactl subscribe` children the Host has started.
     pub fn subscribers(&self) -> usize {
         fs::read_to_string(self.sound_dir().join("subscribers"))

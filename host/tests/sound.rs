@@ -143,14 +143,9 @@ fn a_change_made_on_the_pc_shows_in_the_next_snapshot_with_no_process_run_at_the
     // No catching up at this beat: a Snapshot comes faster than the app could wait for the last.
     app.snapshot_where(Duration::from_secs(5), |s| s.get("sound").is_some());
 
-    // Past the subscriber's first second, which ends with one more read.
-    let settled = Instant::now() + Duration::from_millis(1500);
-    while Instant::now() < settled {
-        app.next_line(Duration::from_millis(500));
-    }
-
-    // Twenty beats and more with nothing changed: no wpctl, and still one subscriber.
+    // Twenty beats and more with nothing changed: no wpctl, no pactl, and still one subscriber.
     let calls = rig.wpctl_calls().len();
+    let probes = rig.pactl_probes();
     let watched = Instant::now() + Duration::from_secs(2);
     let mut beats = 0;
     while Instant::now() < watched {
@@ -161,6 +156,7 @@ fn a_change_made_on_the_pc_shows_in_the_next_snapshot_with_no_process_run_at_the
     }
     assert!(beats >= 10, "only {beats} beats in 2 s");
     assert_eq!(rig.wpctl_calls().len(), calls, "{:?}", rig.wpctl_calls());
+    assert_eq!(rig.pactl_probes(), probes);
     assert_eq!(rig.subscribers(), 1);
 
     rig.change_output("Speakers", "0.25", true);
@@ -285,28 +281,28 @@ fn a_pc_without_a_default_output_sends_no_sound_and_refuses_to_set_one() {
 }
 
 #[test]
-fn a_change_made_before_a_new_subscriber_hears_is_read_once_it_has_had_time_to() {
+fn a_change_made_before_a_new_subscriber_hears_is_read_once_it_does_however_long_that_takes() {
     let rig = rig_with_output();
-    rig.delay_subscribing(0.5);
-    let _host = rig.start();
-    // Once the Host has read the output, and before its subscriber hears PipeWire, the PC mutes it.
+    // Longer than a second, the most any fixed grace might allow.
+    rig.delay_subscribing(1.5);
+    let host = rig.start();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !rig
-        .wpctl_calls()
-        .iter()
-        .any(|call| call.starts_with("get-volume"))
-    {
-        assert!(Instant::now() < deadline, "the Host never read the output");
+    while rig.subscribers() == 0 {
+        assert!(Instant::now() < deadline, "the Host started no subscriber");
         std::thread::sleep(Duration::from_millis(5));
     }
+    // The PC mutes the output while the subscriber cannot hear it yet.
+    std::thread::sleep(Duration::from_millis(500));
     rig.change_output("Headphones", "0.40", true);
 
-    let mut app = _host.app();
+    let mut app = host.app();
     rig.tablet_present();
-    let muted = app.snapshot_where(Duration::from_secs(3), |s| {
-        s["sound"]["output"]["muted"] == true
-    });
-    assert_eq!(muted["sound"]["output"]["volume"], 0.4);
+    let first = app.snapshot_where(Duration::from_secs(5), |s| s.get("sound").is_some());
+    assert_eq!(
+        first["sound"]["output"],
+        json!({ "name": "Headphones", "volume": 0.4, "muted": true })
+    );
+    assert_eq!(rig.subscribers(), 1);
 }
 
 #[test]

@@ -4,7 +4,7 @@
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -18,15 +18,17 @@ const DEFAULT_OUTPUT: &str = "@DEFAULT_AUDIO_SINK@";
 /// The loudest the Host ever sets the output: 1 is 100 %.
 const LOUDEST: f64 = 1.0;
 
-/// How long one `wpctl` call may take before the Host gives up on it.
+/// How long one `wpctl` or `pactl info` call may take before the Host gives up on it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How often the Host looks whether a `wpctl` call has ended.
+/// How often the Host looks whether such a call has ended.
 const CALL_POLL: Duration = Duration::from_millis(5);
 
-/// How long a new subscriber may take to start hearing PipeWire, which it does not announce: the
-/// Host reads the output again once this has passed, so a change made meanwhile is not missed.
-const SUBSCRIBE_GRACE: Duration = Duration::from_secs(1);
+/// How often the Host asks a new subscriber whether it hears PipeWire yet.
+const PROBE_EVERY: Duration = Duration::from_millis(250);
+
+/// How long a new subscriber may take to hear PipeWire before the Host gives up on it.
+const HEAR_WITHIN: Duration = Duration::from_secs(5);
 
 /// How long the Host waits before starting a subscriber again after one ended.
 const RESUBSCRIBE: Duration = Duration::from_secs(5);
@@ -64,81 +66,105 @@ pub struct Sound<'a> {
     pub output: &'a Output,
 }
 
-/// Follows the default output on a thread of its own: reports a reading at once, and again each
-/// time PipeWire says something about outputs changed, until `report` returns false. A burst of
-/// changes, such as a drag on the PC's own slider, is read once it has been heard out.
+/// Follows the default output on a thread of its own: reports a reading once its subscriber
+/// hears PipeWire, and again each time PipeWire says something about outputs changed, until
+/// `report` returns false. A burst of changes, such as a drag on the PC's own slider, is read once
+/// it has been heard out.
 pub fn watch(report: impl Fn(Reading) -> bool + Send + 'static) {
     thread::spawn(move || {
-        let tell = &report;
         loop {
-            let (heard, changes) = mpsc::channel();
-            let subscriber = subscribe(heard);
-            if !tell(read()) {
-                return;
-            }
-            if subscriber.is_ok() {
-                // Until it has heard something, or its grace has passed, the subscriber may not hear
-                // PipeWire yet: the end of the grace brings one more read.
-                let mut hearing = false;
-                loop {
-                    let heard = if hearing {
-                        changes.recv().map_err(|_| RecvTimeoutError::Disconnected)
-                    } else {
-                        changes.recv_timeout(SUBSCRIBE_GRACE)
-                    };
-                    match heard {
-                        Ok(()) => while changes.try_recv().is_ok() {},
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => break,
-                    }
-                    hearing = true;
-                    if !tell(read()) {
-                        return;
-                    }
-                }
-                // The subscriber ended (PipeWire restarted, say): what it missed is read now.
-                if !tell(read()) {
+            if let Ok(mut subscriber) = Subscriber::start() {
+                let heard = subscriber.follow(&report);
+                let _ = subscriber.child.kill();
+                let _ = subscriber.child.wait();
+                if heard.is_err() {
                     return;
                 }
+            }
+            // No subscriber, or it ended (PipeWire restarted, say): what it missed is read now.
+            if !report(read()) {
+                return;
             }
             thread::sleep(RESUBSCRIBE);
         }
     });
 }
 
-/// Starts `pactl subscribe` and hands `heard` a note for each event about an output or the
-/// server (where the default output is chosen), on a thread of its own that ends with it.
-fn subscribe(heard: mpsc::Sender<()>) -> io::Result<()> {
-    let mut command = Command::new("pactl");
-    command
-        .arg("subscribe")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    // The subscriber must not outlive the Host, however the Host ends: the kernel stops it.
-    // SAFETY: the closure runs in the forked child before exec and only calls prctl, which is
-    // async-signal-safe.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command.spawn()?;
-    let stdout = child.stdout.take().expect("stdout is piped");
-    thread::Builder::new()
-        .spawn(move || {
+/// A running `pactl subscribe`, owned and reaped by the watcher's thread.
+struct Subscriber {
+    child: Child,
+    /// A note for each line it prints: true for one about an output or the server (where the
+    /// default output is chosen); disconnected once it has ended.
+    lines: mpsc::Receiver<bool>,
+}
+
+impl Subscriber {
+    fn start() -> io::Result<Subscriber> {
+        let mut command = Command::new("pactl");
+        command
+            .arg("subscribe")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        // The subscriber must not outlive the Host, however the Host ends: the kernel stops it.
+        // SAFETY: the closure runs in the forked child before exec and only calls prctl, which
+        // is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let (heard, lines) = mpsc::channel();
+        let reader = thread::Builder::new().spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if about_outputs(&line) && heard.send(()).is_err() {
+                if heard.send(about_outputs(&line)).is_err() {
                     break;
                 }
             }
+        });
+        if let Err(e) = reader {
             let _ = child.kill();
             let _ = child.wait();
-        })
-        .map(|_| ())
+            return Err(e);
+        }
+        Ok(Subscriber { child, lines })
+    }
+
+    /// Reports the output once the subscriber hears PipeWire, then on each change it hears, until
+    /// it ends (Ok) or `report` returns false (Err). The subscriber never says when it starts
+    /// hearing, so the Host asks: each `pactl info` it runs is a client coming and going, which a
+    /// subscriber that hears prints. Only then is the output read, so no change can fall between
+    /// that read and the first one heard. One still deaf after HEAR_WITHIN is given up on.
+    fn follow(&mut self, report: &impl Fn(Reading) -> bool) -> Result<(), ()> {
+        let deadline = Instant::now() + HEAR_WITHIN;
+        loop {
+            let _ = run("pactl", &["info"]);
+            match self.lines.recv_timeout(PROBE_EVERY) {
+                Ok(_) => break,
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                Err(_) => return Ok(()),
+            }
+        }
+        loop {
+            while self.lines.try_recv().is_ok() {}
+            if !report(read()) {
+                return Err(());
+            }
+            // Clients coming and going, our own `wpctl` calls among them, change no output.
+            loop {
+                match self.lines.recv() {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(_) => return Ok(()),
+                }
+            }
+        }
+    }
 }
 
 /// Whether a `pactl subscribe` line, such as "Event 'change' on sink #59", may change the
@@ -173,16 +199,11 @@ fn output() -> Option<Output> {
     })
 }
 
-/// Sets the default output with `set`, then reads it again: Ok only when both worked, so an ok
-/// answer comes with a Snapshot that shows the output as the Command left it.
+/// Sets the default output with `set`, then reads it again, so the Snapshot that answers shows the
+/// output as the Command left it.
 pub fn set_and_read(set: impl FnOnce() -> Result<(), String>) -> (Result<(), String>, Reading) {
     let result = set();
-    let reading = read();
-    let result = result.and_then(|()| match reading.output {
-        Some(_) => Ok(()),
-        None => Err("cannot read the output".to_string()),
-    });
-    (result, reading)
+    (result, read())
 }
 
 /// The node id at the head of `wpctl inspect`'s answer, such as "id 59, type PipeWire:Interface:Node".
@@ -253,7 +274,13 @@ fn name_of(details: &str) -> Option<String> {
 /// Runs `wpctl` with `args` and returns what it printed; Err when it fails, or has not ended
 /// within CALL_TIMEOUT, which ends it.
 fn wpctl(args: &[&str]) -> Result<String, ()> {
-    let mut child = Command::new("wpctl")
+    run("wpctl", args)
+}
+
+/// Runs `program` with `args` and returns what it printed; Err when it fails, or has not ended
+/// within CALL_TIMEOUT, which ends it.
+fn run(program: &str, args: &[&str]) -> Result<String, ()> {
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

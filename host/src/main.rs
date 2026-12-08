@@ -567,6 +567,12 @@ impl Host {
             } => {
                 self.carrying = false;
                 self.read_output(reading);
+                // Ok only in a Snapshot that shows the output: when it cannot be read now, after
+                // the set or since, the Command cannot be seen done.
+                let result = result.and_then(|()| match self.output.output {
+                    Some(_) => Ok(()),
+                    None => Err("cannot read the output".to_string()),
+                });
                 // Its answer goes only to the link that asked; a link dialled since starts with none.
                 if self
                     .app
