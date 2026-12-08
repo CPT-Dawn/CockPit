@@ -27,6 +27,9 @@ const val VOLUME_CONTROL = "volume"
 /** The sound deck's speaker icon, which mutes the PC's default output. */
 const val OUTPUT_MUTE_CONTROL = "output-mute"
 
+/** The sound deck's track area: a tap plays or pauses, a swipe skips. */
+const val PLAYBACK_CONTROL = "playback"
+
 /**
  * One Command of contract/command.v1.schema.json, but for the id [Controls] gives it: [name] from
  * the fixed list, with its own [members].
@@ -42,6 +45,12 @@ data class Command(val name: String, val members: Map<String, JsonPrimitive> = e
         fun volume(percent: Int) = Command("volume", mapOf("level" to JsonPrimitive(percent.coerceIn(0, 100) / 100.0)))
 
         fun outputMute(muted: Boolean) = Command("output_mute", mapOf("muted" to JsonPrimitive(muted)))
+
+        val playPause = Command("play_pause")
+
+        val next = Command("next")
+
+        val previous = Command("previous")
     }
 }
 
