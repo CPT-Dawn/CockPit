@@ -20,6 +20,14 @@ fun feedSpot(id: String): Spot =
         else -> Spot.FACTORY
     }
 
+/**
+ * The tone of a meter's bar in the feed's section [sectionId] whose row is in [tone]: a harness's
+ * usage bar keeps its calm colour and leaves the warning to its percentage (#86); any other
+ * section's bar turns with its row.
+ */
+fun meterBarTone(sectionId: String, tone: Tone): Tone =
+    if (feedSpot(sectionId) == Spot.HARNESSES && (tone == Tone.WARN || tone == Tone.CRITICAL)) Tone.OK else tone
+
 /** How the Factory panel stacks its sections; any other (the v2 Host section, the bar feed's own) follows in the feed's order. */
 private val FACTORY_STACK = listOf("leads", "queue", "lab", "systems")
 
