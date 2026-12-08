@@ -30,6 +30,9 @@ const val OUTPUT_MUTE_CONTROL = "output-mute"
 /** The sound deck's camera switch, which turns the PC's camera off for real, or on. */
 const val CAMERA_CONTROL = "camera"
 
+/** The sound deck's track area: a tap plays or pauses, a swipe skips. */
+const val PLAYBACK_CONTROL = "playback"
+
 /** The sound deck's mic switch, which mutes every capture source at once. */
 const val MIC_MUTE_CONTROL = "mic-mute"
 
@@ -50,6 +53,12 @@ data class Command(val name: String, val members: Map<String, JsonPrimitive> = e
         fun outputMute(muted: Boolean) = Command("output_mute", mapOf("muted" to JsonPrimitive(muted)))
 
         fun camera(on: Boolean) = Command("camera", mapOf("on" to JsonPrimitive(on)))
+
+        val playPause = Command("play_pause")
+
+        val next = Command("next")
+
+        val previous = Command("previous")
 
         /** Every capture source muted, or every one unmuted. */
         fun micMute(muted: Boolean) = Command("mic_mute", mapOf("muted" to JsonPrimitive(muted)))
