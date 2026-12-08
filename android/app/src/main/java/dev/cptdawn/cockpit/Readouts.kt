@@ -54,6 +54,15 @@ fun countdown(until: Instant, now: Instant): String {
     return hoursMinutes(if (left == Duration.ofMinutes(wholeMinutes)) wholeMinutes else wholeMinutes + 1)
 }
 
+/** The longest wait the CockPit writes, in minutes: `9999h 59m`, so a wait always fits its place. */
+private const val LONGEST_WAIT_MINUTES = 9999L * 60 + 59
+
+/**
+ * How long something has waited [since], as hours and minutes rounded down: `1h 23m`, `0h 00m` in
+ * its first minute or when [since] is still ahead, and never more than `9999h 59m`. It changes once a minute.
+ */
+fun waited(since: Instant, now: Instant): String = hoursMinutes(Duration.between(since, now).toMinutes().coerceIn(0, LONGEST_WAIT_MINUTES))
+
 /**
  * A quantity in a text, with its sign if it has one: a number that stands on its own (no letter,
  * digit, `#`, `.`, `_`, `/` or sign right before it) and is measured in percent or bytes. Any other

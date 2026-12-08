@@ -152,9 +152,12 @@ class FeedTest {
                 error = "vps runners unreachable",
                 staleSince = Instant.parse("2026-12-07T17:50:00Z"),
                 green = 31,
+                jobs = Jobs(queued = 3, running = 2, queuedSince = Instant.parse("2026-12-07T17:08:00Z")),
+                runners = Runners(busy = 2, idle = 1, total = 4),
             ),
             feed.sections[5],
         )
+        assertEquals(1, feed.sections[5].runners!!.away)
         assertEquals(
             Docket(
                 Docket.Counts(
@@ -186,6 +189,43 @@ class FeedTest {
         val longest = withFeedV3("docket-longest.json").feed!!.docket!!.counts!!
         assertEquals(29997, longest.yours.total)
         assertEquals(19998, longest.agents.total)
+    }
+
+    /** The v3 Snapshot example with its CI section's [member] set to [value], as the app reads its CI section. */
+    private fun ciWith(member: String, value: String): Section {
+        val snapshot = Json.parseToJsonElement(File(contract, "examples/v1/cockpit-feed-v3.json").readText()).jsonObject
+        val barFeed = snapshot.getValue("bar_feed").jsonObject
+        val feed = barFeed.getValue("feed").jsonObject
+        val sections = (feed.getValue("sections") as JsonArray).map { section ->
+            if ((section.jsonObject["id"] as? JsonPrimitive)?.content != "ci") section else JsonObject(section.jsonObject + (member to Json.parseToJsonElement(value)))
+        }
+        val line = JsonObject(snapshot + ("bar_feed" to JsonObject(barFeed + ("feed" to JsonObject(feed + ("sections" to JsonArray(sections))))))).toString()
+        return (Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings).feed!!.sections.single { it.id == "ci" }
+    }
+
+    @Test
+    fun ciReadsItsJobsAndRunnersOnlyAsWholeCountsAndAFeedWithoutThemHasNone() {
+        // An empty queue has no oldest job, whatever the feed says; a time the app cannot read is left out.
+        assertEquals(Jobs(queued = 0, running = 4), ciWith("jobs", """{"queued":0,"queued_since":"2026-12-07T17:08:00.000Z","running":4}""").jobs)
+        assertEquals(Jobs(queued = 2, running = 0), ciWith("jobs", """{"queued":2,"queued_since":"42m","running":0}""").jobs)
+        assertEquals(Jobs(queued = 2, running = 0), ciWith("jobs", """{"queued":2,"running":0}""").jobs)
+        // A count that is missing, below 0 or fractional is no count: the panel shows none rather than a wrong one.
+        for (jobs in listOf("""{"queued":3}""", """{"running":2}""", """{"queued":-1,"running":2}""", """{"queued":3,"running":1.5}""", """{"queued":"3","running":2}""", """"3 queued"""")) {
+            assertNull(jobs, ciWith("jobs", jobs).jobs)
+        }
+        for (runners in listOf("""{"busy":2,"idle":1}""", """{"busy":2,"total":4}""", """{"busy":0,"idle":0,"total":0}""", """{"busy":-1,"idle":1,"total":4}""", """"2/4 busy"""")) {
+            assertNull(runners, ciWith("runners", runners).runners)
+        }
+        // More runners busy and idle than the total says: they are all there, so they are the total.
+        assertEquals(Runners(busy = 3, idle = 2, total = 5), ciWith("runners", """{"busy":3,"idle":2,"total":4}""").runners)
+
+        val green = withFeedV3("ci-all-green.json").feed!!.sections.single { it.id == "ci" }
+        assertEquals(Jobs(queued = 0, running = 0), green.jobs)
+        assertEquals(Runners(busy = 0, idle = 7, total = 7), green.runners)
+        val down = withFeedV3("daemon-down.json").feed!!.sections.single { it.id == "ci" }
+        assertEquals(null to null, down.jobs to down.runners)
+        val v2 = readings("v1/cockpit-feed.json").feed!!.sections.single { it.id == "ci" }
+        assertEquals(null to null, v2.jobs to v2.runners)
     }
 
     @Test
