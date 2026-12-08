@@ -22,7 +22,7 @@ fun feedSpot(id: String): Spot =
 
 /**
  * The tone of a meter's bar in the feed's section [sectionId] whose row is in [tone]: a harness's
- * usage bar keeps its calm colour and leaves the warning to its percentage (#86); any other
+ * usage bar keeps its calm colour and leaves the warning to its percentage; any other
  * section's bar turns with its row.
  */
 fun meterBarTone(sectionId: String, tone: Tone): Tone =

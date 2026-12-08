@@ -62,7 +62,6 @@ class GaugeTonesTest {
             assertEquals(Tone.OK, meterBarTone(section, Tone.CRITICAL))
             assertEquals(Tone.OK, meterBarTone(section, Tone.WARN))
         }
-        // The percentage is the row's own tone, drawn as the row says.
         assertEquals(Tone.OK, meterBarTone("claude", Tone.OK))
     }
 
