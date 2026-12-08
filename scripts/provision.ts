@@ -5,12 +5,14 @@ import { main, PACKAGE, runMasked, runQuiet, ScriptError, tabletSerial } from ".
 
 const ADMIN = `${PACKAGE}/.AdminReceiver`;
 
+/** How far a dumpsys line is indented. */
+const indent = (l: string) => l.length - l.trimStart().length;
+
 /** The package `dumpsys device_policy` names as device owner, if any. */
 function deviceOwner(dumpsys: string): string | undefined {
   const lines = dumpsys.split("\n");
   const at = lines.findIndex((l) => l.trim() === "Device Owner:");
   if (at < 0) return undefined;
-  const indent = (l: string) => l.length - l.trimStart().length;
   for (const line of lines.slice(at + 1)) {
     if (indent(line) <= indent(lines[at]!)) break;
     const match = line.trim().match(/^package=(.+)$/);
