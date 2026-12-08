@@ -173,6 +173,24 @@ fn a_change_made_on_the_pc_shows_in_the_next_snapshot_with_no_process_run_at_the
 }
 
 #[test]
+fn a_change_made_on_the_pc_is_heard_whatever_the_pcs_language() {
+    let rig = rig_with_output();
+    let mut cmd = rig.command();
+    cmd.env("LANG", "de_DE.UTF-8");
+    let host = rig.spawn(cmd);
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(Duration::from_secs(5), |s| s.get("sound").is_some());
+    app.catch_up();
+
+    rig.change_output("Headphones", "0.90", false);
+    let changed = app.snapshot_where(Duration::from_secs(1), |s| {
+        s["sound"]["output"]["volume"] == 0.9
+    });
+    assert_eq!(changed["sound"]["output"]["volume"], 0.9);
+}
+
+#[test]
 fn a_change_made_on_the_pc_is_sent_at_once_between_beats() {
     let rig = rig_with_output();
     let (_host, mut app, _) = linked(&rig);

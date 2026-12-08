@@ -10,6 +10,7 @@
 # record are the lines of `source-outputs`, each "<index> <source index>". Every other call is
 # logged to `pactl-calls`. A mute set tells the subscriber through `events`, as PipeWire would;
 # with `fail` there it fails, and with `unreadable` there every read of a source fails.
+# As the real one, the subscriber speaks the locale's language unless LC_ALL=C: German, here.
 set -u
 dir="${FAKE_SOUND_DIR:?FAKE_SOUND_DIR is not set}"
 unreadable() { [ -f "$dir/unreadable" ] && { echo "fake pactl: told to fail reads" >&2; exit 1; }; return 0; }
@@ -24,7 +25,11 @@ subscribe)
   echo "$(date +%s.%N)" >> "$dir/subscribers"
   [ -f "$dir/register-delay" ] && sleep "$(cat "$dir/register-delay")"
   touch "$dir/events"
-  exec tail -n 0 --pid="$PPID" -F "$dir/events" 2>/dev/null
+  case "${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}" in
+  C | C.* | POSIX | en*) exec tail -n 0 --pid="$PPID" -F "$dir/events" 2>/dev/null ;;
+  esac
+  tail -n 0 --pid="$PPID" -F "$dir/events" 2>/dev/null |
+    sed -u "s/^Event '\([a-z]*\)' on \([a-z-]*\)/Ereignis „\1“ auf \2/"
   ;;
 'list short sources')
   echo "$*" >> "$dir/pactl-calls"
