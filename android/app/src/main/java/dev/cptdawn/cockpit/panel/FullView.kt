@@ -246,7 +246,7 @@ private fun BatteryIcon(battery: TabletBattery) {
 /**
  * The Docket: the owner's open issues and PRs in counts, from the feed v3. Yours (mint) against
  * Agents' (cyan), each with its parts and today's opened and closed counts; a split bar of the
- * parts; the busiest repos as chips, by name; Parked muted in the caption. Never amber or red for a
+ * parts; the busiest repos as chips, by name ([chipLabels]); Parked muted in the caption. Never amber or red for a
  * count, as a pile of work is no Alert: a stale Docket says why and since when in its note, and its
  * counts fade. A feed without a Docket (v1 or v2) leaves it waiting for the factory.
  */
@@ -297,7 +297,7 @@ private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
         SplitBar(listOf(yours.triage, yours.build, yours.review), listOf(agents.waiting, agents.inProgress), fade)
         Spacer(Modifier.height(10.dp))
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (repo in counts.repos) RepoChip(repo, fade)
+            for ((repo, label) in counts.repos.zip(chipLabels(counts.repos.map { it.repo }))) RepoChip(repo, label, fade)
         }
     }
 }
@@ -366,14 +366,24 @@ private fun SplitBar(yours: List<Int>, agents: List<Int>, fade: Float) {
 /** Each part's shade, strongest first: Yours' triage, build and review; Agents' in progress, then waiting. */
 private val SHADES = listOf(1f, 0.7f, 0.45f)
 
-/** One of the busiest repos: its name (its owner left off), then its Yours and Agents' counts. A long name wraps rather than being cut. */
+/**
+ * Each repo's chip label, for [repos] as owner/name: its bare name, or owner/name where another of
+ * them shares the name, so two chips never read alike. GitHub's names ignore case, and so does this.
+ */
+private fun chipLabels(repos: List<String>): List<String> {
+    val name = { repo: String -> repo.substringAfter('/').lowercase() }
+    val shared = repos.groupingBy(name).eachCount()
+    return repos.map { if (shared.getValue(name(it)) > 1) it else it.substringAfter('/') }
+}
+
+/** One of the busiest repos: its [label] ([chipLabels]), then its Yours and Agents' counts. A long label wraps rather than being cut. */
 @Composable
-private fun RepoChip(repo: Docket.Repo, fade: Float) {
+private fun RepoChip(repo: Docket.Repo, label: String, fade: Float) {
     Row(
         Modifier.drawBehind { drawRoundRect(Palette.faint.copy(alpha = 0.6f), cornerRadius = CornerRadius(4.dp.toPx())) }.padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Txt(repo.repo.substringAfter('/'), Type.small.copy(color = Palette.dim.copy(alpha = fade)), Modifier.weight(1f, fill = false), lines = 3)
+        Txt(label, Type.small.copy(color = Palette.dim.copy(alpha = fade)), Modifier.weight(1f, fill = false), lines = 3)
         Spacer(Modifier.width(10.dp))
         Txt(repo.yours.toString(), Type.small.copy(color = Palette.mint.copy(alpha = fade)))
         Spacer(Modifier.width(10.dp))

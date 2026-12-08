@@ -9,7 +9,8 @@ import kotlin.math.sin
  * The soft glow behind the sound deck, in the playing track's album colours (the Host sends two or
  * three with the track). It fades in over [FADE_SECONDS] while the track plays and its spots drift
  * slowly; paused, it fades to a dim glow and holds still; with no colours it fades out. A new track's
- * colours blend in over the same span from whatever shows, so nothing ever jumps or flashes. Across
+ * colours blend in over the same span from whatever shows, so nothing ever jumps or flashes; a track
+ * sent before the Host has read its colours keeps the last ones, lit, until its own arrive. Across
  * the deck it reaches fully over the track and only thinly over the Controls, so the switches' red
  * LIVE always reads ([reach]). Fed on the UI thread as Snapshots arrive and stepped by the frame
  * clock; drawing reads [spots].
@@ -32,13 +33,16 @@ class AlbumGlow {
     /** Takes a Snapshot's [track]. */
     fun heard(track: Track?) {
         val colours = track?.colours.orEmpty()
+        // A track whose colours the Host has yet to read keeps the glow in the last ones, lit as
+        // they were, until its own arrive: no dip between songs.
+        val waiting = track != null && colours.isEmpty() && to.isNotEmpty() && strength.target != 0f
         val target = when {
-            colours.isEmpty() -> 0f
+            colours.isEmpty() && !waiting -> 0f
             track!!.playing -> 1f
             else -> PAUSED
         }
         if (target != strength.target) strength.aim(target, over = FADE_SECONDS)
-        // Without colours the glow fades out in the last ones it had.
+        // Without colours the glow fades out, or holds, in the last ones it had.
         if (colours.isEmpty() || colours == to) return
         if (to.isEmpty() || strength.value == 0f) {
             // Nothing shows: the new colours fade in as they are.

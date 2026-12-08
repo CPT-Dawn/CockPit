@@ -134,6 +134,32 @@ class NowPlayingTest : AppOnLinkTest() {
     }
 
     @Test
+    fun anOkAnswerSettlesASkipThatChangesNothing() {
+        connect().use { host ->
+            host.send(with("Song A"))
+            // The last track of a list: next leaves the player where it was.
+            trackArea.performTouchInput { swipeLeft() }
+            settle()
+            val next = host.command()
+            assertEquals("next", next.name)
+            host.send(with("Song A", answer = ok(next)))
+            trackArea.assert(state("playing"))
+            settle(PENDING_MILLIS + FLASH_MILLIS)
+            trackArea.assert(state("playing"))
+
+            // A player that ignores previous changes nothing either.
+            trackArea.performTouchInput { swipeRight() }
+            settle()
+            val previous = host.command()
+            assertEquals("previous", previous.name)
+            host.send(with("Song A", answer = ok(previous)))
+            trackArea.assert(state("playing"))
+            settle(PENDING_MILLIS + FLASH_MILLIS)
+            trackArea.assert(state("playing"))
+        }
+    }
+
+    @Test
     fun aFailedAnswerFlashesTheTrackArea() {
         connect().use { host ->
             host.send(with("Song A"))

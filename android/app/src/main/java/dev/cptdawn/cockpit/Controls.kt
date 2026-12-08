@@ -90,13 +90,17 @@ inline fun ControlState.described(idle: () -> String): String = pick("pending", 
 
 /**
  * Every Control's state machine: idle until touched, then pending until a Snapshot that answers
- * its Command, or a later one, shows the change (idle again), or until a failed answer or
+ * its Command, or a later one, shows the change (idle again), or, for a Command touched with
+ * okSettles, until its ok answer (idle again), or until a failed answer or
  * [PENDING_MILLIS] without the change (a flash, then idle). A replaced or lost link drops every pending Command. The PC's Snapshots stay
  * the only truth: a Control never shows a state no Snapshot has. Used on the UI thread.
  */
 class Controls(private val send: (String) -> Boolean) {
     private val states = mutableStateMapOf<String, ControlState>()
     private val shows = HashMap<String, (Screen.Readings) -> Boolean>()
+
+    /** The pending Controls whose ok answer alone settles them. */
+    private val settledByOk = HashSet<String>()
     private var sent = 0
 
     fun state(control: String): ControlState = states[control] ?: ControlState.Idle
@@ -106,11 +110,14 @@ class Controls(private val send: (String) -> Boolean) {
 
     /**
      * Sends [command] for [control], whose Snapshot shows it done when [done] says so; nothing
-     * while the Control is still pending. Without a link it flashes at once.
+     * while the Control is still pending. With [okSettles], its ok answer settles it too, for a
+     * Command that may rightly change nothing the Snapshot shows (a skip past the last track).
+     * Without a link it flashes at once.
      */
-    fun touch(control: String, command: Command, done: (Screen.Readings) -> Boolean) {
+    fun touch(control: String, command: Command, okSettles: Boolean = false, done: (Screen.Readings) -> Boolean) {
         if (state(control) is ControlState.Pending) return
         steer(control, command, done)
+        if (okSettles && state(control) is ControlState.Pending) settledByOk += control
     }
 
     /**
@@ -126,6 +133,7 @@ class Controls(private val send: (String) -> Boolean) {
             return
         }
         shows[control] = done
+        settledByOk -= control
         states[control] = ControlState.Pending(id)
     }
 
@@ -136,6 +144,7 @@ class Controls(private val send: (String) -> Boolean) {
             LinkEvent.Connected, LinkEvent.Lost -> {
                 states.clear()
                 shows.clear()
+                settledByOk.clear()
             }
             is LinkEvent.Line -> (screen as? Screen.Readings)?.let(::heard)
         }
@@ -152,8 +161,10 @@ class Controls(private val send: (String) -> Boolean) {
             // back before the Host measured; nor does a Snapshot sent before the Command was
             // carried out, which may show the wanted state by chance (a drag back to where it began).
             val after = answered != null && answered >= (order(state.id) ?: Int.MAX_VALUE)
+            val ok = readings.answer?.takeIf { it.id == state.id }?.ok
             when {
-                readings.answer?.takeIf { it.id == state.id }?.ok == false -> states[control] = ControlState.Flash(state.id)
+                ok == false -> states[control] = ControlState.Flash(state.id)
+                ok == true && control in settledByOk -> states.remove(control)
                 after && shows[control]?.invoke(readings) == true -> states.remove(control)
             }
         }

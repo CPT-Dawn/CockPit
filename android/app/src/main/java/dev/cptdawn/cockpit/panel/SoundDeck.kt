@@ -180,7 +180,8 @@ private fun TrackArea(track: Track?, telemetry: Telemetry, modifier: Modifier) {
                     abs(dx) < viewConfiguration.touchSlop && abs(dy) < viewConfiguration.touchSlop -> Command.playPause
                     else -> return@awaitEachGesture
                 }
-                controls.touch(PLAYBACK_CONTROL, command) { readings -> shows(command, touched, readings) }
+                // A skip past the end of a list may change nothing the Snapshot shows: its ok answer settles it.
+                controls.touch(PLAYBACK_CONTROL, command, okSettles = command != Command.playPause) { readings -> shows(command, touched, readings) }
             }
         }
     } else {

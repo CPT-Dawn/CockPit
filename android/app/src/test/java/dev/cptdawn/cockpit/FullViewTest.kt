@@ -439,6 +439,17 @@ class FullViewTest {
     }
 
     @Test
+    fun aRepoChipNamesItsOwnerOnlyWhenAnotherShownRepoSharesItsName() {
+        val json = File(contract, "examples/v1/cockpit-feed-v3.json").readText()
+        val shared = json.replace(""""repo": "OWNER/THIRD-REPO"""", """"repo": "ANOTHER-OWNER/repo"""")
+        assertTrue(shared != json)
+        val docket = docketTexts(laidOut(Screen.LinkLost.after(LinkEvent.Line(shared)) as Screen.Readings)).map { it.text }
+        // GitHub's names ignore case, so REPO and repo are one name: both chips name their owner.
+        assertEquals(emptyList<String>(), listOf("OWNER/REPO", "ANOTHER-OWNER/repo", "OTHER-REPO").filterNot { it in docket })
+        assertEquals(emptyList<String>(), docket.filter { it == "REPO" || it == "repo" || it == "OWNER/OTHER-REPO" })
+    }
+
+    @Test
     fun theDocketsSplitBarShowsEachPart() {
         val audit = laidOut(readings("v1/cockpit-feed-v3.json"))
         // Yours' triage, build and review, then Agents' waiting and in progress.
