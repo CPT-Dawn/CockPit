@@ -77,6 +77,17 @@ object Type {
 /** True for a code point in the private-use planes, where Nerd Fonts keeps its glyphs. */
 private fun isGlyph(codePoint: Int): Boolean = codePoint in 0xE000..0xF8FF || codePoint >= 0xF0000
 
+/** Walks [text] a code point at a time: each one's [start, end) in the string, and whether it is a Nerd Font glyph. */
+private inline fun forEachCodePoint(text: String, each: (start: Int, end: Int, glyph: Boolean) -> Unit) {
+    var i = 0
+    while (i < text.length) {
+        val codePoint = text.codePointAt(i)
+        val end = i + Character.charCount(codePoint)
+        each(i, end, isGlyph(codePoint))
+        i = end
+    }
+}
+
 /** Only the mono face's regular weight keeps Nerd Fonts' glyphs (see android/fonts/README.md). */
 private val GLYPH = SpanStyle(fontFamily = Faces.mono, fontWeight = FontWeight.Normal)
 
@@ -91,17 +102,13 @@ fun glyphPieces(text: String): List<String> {
         if (run.isNotBlank()) pieces.add(run.toString().trim())
         run = StringBuilder()
     }
-    var i = 0
-    while (i < text.length) {
-        val codePoint = text.codePointAt(i)
-        val length = Character.charCount(codePoint)
-        if (isGlyph(codePoint)) {
+    forEachCodePoint(text) { start, end, glyph ->
+        if (glyph) {
             endRun()
-            pieces.add(text.substring(i, i + length))
+            pieces.add(text.substring(start, end))
         } else {
-            run.append(text, i, i + length)
+            run.append(text, start, end)
         }
-        i += length
     }
     endRun()
     return pieces
@@ -116,13 +123,7 @@ fun isGlyph(piece: String): Boolean = piece.isNotEmpty() && piece.length == Char
  */
 fun withGlyphs(text: String): AnnotatedString =
     buildAnnotatedString {
-        var i = 0
-        while (i < text.length) {
-            val codePoint = text.codePointAt(i)
-            val length = Character.charCount(codePoint)
-            if (isGlyph(codePoint)) withStyle(GLYPH) { append(text, i, i + length) } else append(text, i, i + length)
-            i += length
-        }
+        forEachCodePoint(text) { start, end, glyph -> if (glyph) withStyle(GLYPH) { append(text, start, end) } else append(text, start, end) }
     }
 
 /** A Control's colour: red while it flashes, [pending] while it waits, else [idle]'s for the Snapshot's state. */
