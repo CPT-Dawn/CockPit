@@ -1,7 +1,6 @@
 package dev.cptdawn.cockpit
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -41,10 +40,7 @@ class FullViewShotTest {
         compose.setContent(content)
         compose.mainClock.advanceTimeBy(1_500)
         compose.waitForIdle()
-        // Drawn straight from the window: the frame loop never idles, so the test rule's own capture would wait forever.
-        val view = compose.activity.window.decorView
-        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(picture))
+        val picture = compose.windowPicture()
         File(folder, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 

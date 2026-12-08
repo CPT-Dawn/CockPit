@@ -1,7 +1,6 @@
 package dev.cptdawn.cockpit
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.cptdawn.cockpit.panel.FullView
@@ -40,13 +39,10 @@ class PlaybackShotTest {
         compose.setContent { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
         compose.mainClock.advanceTimeBy(1_500)
         compose.waitForIdle()
-        // Drawn straight from the window: the frame loop never idles, so the test rule's own capture would wait forever.
-        val view = compose.activity.window.decorView
-        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(picture))
+        val picture = compose.windowPicture()
         File(folder, "playback-$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
         // The media panel, three times its size. The frame scales the design space to the screen.
-        val scale = view.width / 1280f
+        val scale = picture.width / 1280f
         val area = Grid.deck
         val panel = Bitmap.createBitmap(picture, (area.x * scale).toInt(), (area.y * scale).toInt(), (area.width * scale).toInt(), (area.height * scale).toInt())
         val large = Bitmap.createScaledBitmap(panel, panel.width * 3, panel.height * 3, true)

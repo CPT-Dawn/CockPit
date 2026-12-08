@@ -1,7 +1,5 @@
 package dev.cptdawn.cockpit.panel
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -18,6 +16,7 @@ import dev.cptdawn.cockpit.LinkEvent
 import dev.cptdawn.cockpit.Screen
 import dev.cptdawn.cockpit.Telemetry
 import dev.cptdawn.cockpit.after
+import dev.cptdawn.cockpit.windowPicture
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -75,9 +74,7 @@ class GraphTest {
         // Mid-glide: the head is still easing in from where it started.
         compose.mainClock.advanceTimeBy(300)
         compose.waitForIdle()
-        val view = compose.activity.window.decorView
-        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(picture))
+        val picture = compose.windowPicture()
         val left = bounds.left.toInt()
         val lit = IntArray(bounds.right.toInt() - left)
         for (y in bounds.top.toInt() until bounds.bottom.toInt()) {
