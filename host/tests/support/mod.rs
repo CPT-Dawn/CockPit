@@ -169,7 +169,8 @@ impl Rig {
         writeln!(events, "Event 'change' on sink #59").unwrap();
     }
 
-    /// Turns one of the fake `wpctl`'s flag files on or off: "fail" fails every set.
+    /// Turns one of the fake `wpctl`'s flag files on or off: "fail" fails every set, "unreadable"
+    /// every read.
     pub fn set_sound_flag(&self, name: &str, on: bool) {
         let path = self.sound_dir().join(name);
         if on {
@@ -177,6 +178,11 @@ impl Rig {
         } else {
             let _ = fs::remove_file(path);
         }
+    }
+
+    /// Makes each new subscriber start hearing PipeWire only `seconds` after it starts.
+    pub fn delay_subscribing(&self, seconds: f64) {
+        fs::write(self.sound_dir().join("register-delay"), seconds.to_string()).unwrap();
     }
 
     /// Makes each set the fake `wpctl` is asked for take `seconds` first.

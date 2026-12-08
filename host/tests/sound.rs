@@ -20,6 +20,12 @@ fn rig_with_output() -> Rig {
     rig
 }
 
+/// The Snapshot that answers the Command `id`, sent within a second, well before the beat. A
+/// change the subscriber heard may come just before it, in a Snapshot of its own.
+fn answer_to(app: &mut App, id: &str) -> Value {
+    app.snapshot_where(Duration::from_secs(1), |s| s["answer"]["id"] == id)
+}
+
 /// The Snapshot the Host sends within a second of now, well before its beat.
 fn sent_at_once(app: &mut App) -> Value {
     let line = app
@@ -49,7 +55,7 @@ fn a_volume_command_sets_the_default_output_and_the_snapshot_sent_at_once_shows_
     );
 
     app.send(r#"{"version":1,"id":"v1","command":"volume","level":0.65}"#);
-    let answered = sent_at_once(&mut app);
+    let answered = answer_to(&mut app, "v1");
 
     assert_eq!(answered["answer"], json!({ "id": "v1", "ok": true }));
     assert_eq!(answered["sound"]["output"]["volume"], 0.65);
@@ -69,7 +75,7 @@ fn an_output_mute_command_mutes_and_unmutes_the_default_output() {
     let (_host, mut app, _) = linked(&rig);
 
     app.send(r#"{"version":1,"id":"m1","command":"output_mute","muted":true}"#);
-    let muted = sent_at_once(&mut app);
+    let muted = answer_to(&mut app, "m1");
     assert_eq!(muted["answer"], json!({ "id": "m1", "ok": true }));
     assert_eq!(
         muted["sound"]["output"],
@@ -77,7 +83,7 @@ fn an_output_mute_command_mutes_and_unmutes_the_default_output() {
     );
 
     app.send(r#"{"version":1,"id":"m2","command":"output_mute","muted":false}"#);
-    let unmuted = sent_at_once(&mut app);
+    let unmuted = answer_to(&mut app, "m2");
     assert_eq!(unmuted["answer"], json!({ "id": "m2", "ok": true }));
     assert_eq!(unmuted["sound"]["output"]["muted"], false);
     assert_eq!(
@@ -106,8 +112,7 @@ fn a_level_above_one_is_refused_and_never_set() {
         app.send(&format!(
             r#"{{"version":1,"id":"{id}","command":"volume","level":{level}}}"#
         ));
-        let answered = sent_at_once(&mut app);
-        assert_eq!(answered["answer"]["id"], id);
+        let answered = answer_to(&mut app, id);
         assert_eq!(answered["answer"]["ok"], false, "{level} was taken");
         assert_eq!(answered["sound"]["output"]["volume"], 0.4);
     }
@@ -121,7 +126,7 @@ fn a_level_above_one_is_refused_and_never_set() {
 
     // 1 itself is the loudest, and is taken.
     app.send(r#"{"version":1,"id":"v5","command":"volume","level":1}"#);
-    let loudest = sent_at_once(&mut app);
+    let loudest = answer_to(&mut app, "v5");
     assert_eq!(loudest["answer"], json!({ "id": "v5", "ok": true }));
     assert_eq!(loudest["sound"]["output"]["volume"], 1.0);
 }
@@ -137,6 +142,12 @@ fn a_change_made_on_the_pc_shows_in_the_next_snapshot_with_no_process_run_at_the
     rig.tablet_present();
     // No catching up at this beat: a Snapshot comes faster than the app could wait for the last.
     app.snapshot_where(Duration::from_secs(5), |s| s.get("sound").is_some());
+
+    // Past the subscriber's first second, which ends with one more read.
+    let settled = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < settled {
+        app.next_line(Duration::from_millis(500));
+    }
 
     // Twenty beats and more with nothing changed: no wpctl, and still one subscriber.
     let calls = rig.wpctl_calls().len();
@@ -189,17 +200,18 @@ fn of_volume_commands_still_waiting_only_the_latest_is_carried_out() {
         r#"{"version":1,"id":"v3","command":"volume","level":0.3}"#,
     ));
     // Each answer once, in its own Snapshot; a change the subscriber hears may send one more
-    // between them, repeating the last answer.
+    // before or between them, with no answer yet or repeating the last.
     let mut answers: Vec<Value> = Vec::new();
     while answers
         .last()
         .is_none_or(|last| last["answer"]["id"] != "v3")
     {
         let snapshot = app.snapshot_where(Duration::from_secs(2), |_| true);
-        if answers
-            .last()
-            .is_none_or(|last| last["answer"] != snapshot["answer"])
-        {
+        let new = snapshot.get("answer").is_some()
+            && answers
+                .last()
+                .is_none_or(|last| last["answer"] != snapshot["answer"]);
+        if new {
             answers.push(snapshot);
         }
     }
@@ -232,7 +244,7 @@ fn a_set_that_fails_answers_why_and_the_output_stays_as_it_was() {
     rig.set_sound_flag("fail", true);
 
     app.send(r#"{"version":1,"id":"v1","command":"volume","level":0.9}"#);
-    let answered = sent_at_once(&mut app);
+    let answered = answer_to(&mut app, "v1");
     assert_eq!(
         answered["answer"],
         json!({ "id": "v1", "ok": false, "error": "cannot set the volume" })
@@ -240,7 +252,7 @@ fn a_set_that_fails_answers_why_and_the_output_stays_as_it_was() {
     assert_eq!(answered["sound"]["output"]["volume"], 0.4);
 
     app.send(r#"{"version":1,"id":"m1","command":"output_mute","muted":true}"#);
-    let answered = sent_at_once(&mut app);
+    let answered = answer_to(&mut app, "m1");
     assert_eq!(
         answered["answer"],
         json!({ "id": "m1", "ok": false, "error": "cannot mute the output" })
@@ -260,7 +272,7 @@ fn a_pc_without_a_default_output_sends_no_sound_and_refuses_to_set_one() {
     app.catch_up();
 
     app.send(r#"{"version":1,"id":"v1","command":"volume","level":0.5}"#);
-    let answered = sent_at_once(&mut app);
+    let answered = answer_to(&mut app, "v1");
     assert_eq!(answered["answer"]["ok"], false);
     assert!(answered.get("sound").is_none(), "{answered}");
 
@@ -270,4 +282,70 @@ fn a_pc_without_a_default_output_sends_no_sound_and_refuses_to_set_one() {
         sent_at_once(&mut app)["sound"]["output"]["name"],
         "USB Headset"
     );
+}
+
+#[test]
+fn a_change_made_before_a_new_subscriber_hears_is_read_once_it_has_had_time_to() {
+    let rig = rig_with_output();
+    rig.delay_subscribing(0.5);
+    let _host = rig.start();
+    // Once the Host has read the output, and before its subscriber hears PipeWire, the PC mutes it.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !rig
+        .wpctl_calls()
+        .iter()
+        .any(|call| call.starts_with("get-volume"))
+    {
+        assert!(Instant::now() < deadline, "the Host never read the output");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.change_output("Headphones", "0.40", true);
+
+    let mut app = _host.app();
+    rig.tablet_present();
+    let muted = app.snapshot_where(Duration::from_secs(3), |s| {
+        s["sound"]["output"]["muted"] == true
+    });
+    assert_eq!(muted["sound"]["output"]["volume"], 0.4);
+}
+
+#[test]
+fn a_set_whose_output_cannot_be_read_back_is_not_ok() {
+    let rig = rig_with_output();
+    let (_host, mut app, _) = linked(&rig);
+    rig.set_sound_flag("unreadable", true);
+
+    app.send(r#"{"version":1,"id":"v1","command":"volume","level":0.7}"#);
+    let answered = answer_to(&mut app, "v1");
+    assert_eq!(
+        answered["answer"],
+        json!({ "id": "v1", "ok": false, "error": "cannot read the output" })
+    );
+    assert!(answered.get("sound").is_none(), "{answered}");
+}
+
+#[test]
+fn a_slow_set_holds_up_neither_the_redial_nor_the_beat() {
+    let rig = rig_with_output();
+    let (_host, mut app, _) = linked(&rig);
+    // Slow, but within the 2 s the Host gives a wpctl call.
+    rig.delay_sound_sets(1.8);
+
+    app.send(r#"{"version":1,"id":"v1","command":"volume","level":0.65}"#);
+    std::thread::sleep(Duration::from_millis(100));
+    app.hang_up();
+    let hung_up = Instant::now();
+    let first = app.next_snapshot();
+    assert!(
+        hung_up.elapsed() < Duration::from_millis(1200),
+        "the new link came {:?} after the hangup",
+        hung_up.elapsed()
+    );
+    assert!(first.get("answer").is_none(), "{first}");
+
+    // The set ends on its own time: its answer was for the old link, and the output shows it.
+    let set = app.snapshot_where(Duration::from_secs(5), |s| {
+        s["sound"]["output"]["volume"] == 0.65
+    });
+    assert!(set.get("answer").is_none(), "{set}");
 }

@@ -5,9 +5,10 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, mpsc};
+use std::sync::Mutex;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -19,6 +20,13 @@ const LOUDEST: f64 = 1.0;
 
 /// How long one `wpctl` call may take before the Host gives up on it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How often the Host looks whether a `wpctl` call has ended.
+const CALL_POLL: Duration = Duration::from_millis(5);
+
+/// How long a new subscriber may take to start hearing PipeWire, which it does not announce: the
+/// Host reads the output again once this has passed, so a change made meanwhile is not missed.
+const SUBSCRIBE_GRACE: Duration = Duration::from_secs(1);
 
 /// How long the Host waits before starting a subscriber again after one ended.
 const RESUBSCRIBE: Duration = Duration::from_secs(5);
@@ -69,8 +77,21 @@ pub fn watch(report: impl Fn(Reading) -> bool + Send + 'static) {
                 return;
             }
             if subscriber.is_ok() {
-                while changes.recv().is_ok() {
-                    while changes.try_recv().is_ok() {}
+                // Until it has heard something, or its grace has passed, the subscriber may not hear
+                // PipeWire yet: the end of the grace brings one more read.
+                let mut hearing = false;
+                loop {
+                    let heard = if hearing {
+                        changes.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    } else {
+                        changes.recv_timeout(SUBSCRIBE_GRACE)
+                    };
+                    match heard {
+                        Ok(()) => while changes.try_recv().is_ok() {},
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                    hearing = true;
                     if !tell(read()) {
                         return;
                     }
@@ -138,15 +159,43 @@ pub fn read() -> Reading {
 }
 
 /// The default output now; None without one, or when `wpctl` cannot say.
+/// Its name, volume and mute all come from one node: the default as `inspect` found it, by its id,
+/// even when the default changes between the two calls (which itself brings another read).
 fn output() -> Option<Output> {
-    let level = wpctl(&["get-volume", DEFAULT_OUTPUT]).ok()?;
-    let (volume, muted) = level_of(&level)?;
     let details = wpctl(&["inspect", DEFAULT_OUTPUT]).ok()?;
+    let id = id_of(&details)?;
+    let level = wpctl(&["get-volume", &id.to_string()]).ok()?;
+    let (volume, muted) = level_of(&level)?;
     Some(Output {
         name: name_of(&details)?,
         volume,
         muted,
     })
+}
+
+/// Sets the default output with `set`, then reads it again: Ok only when both worked, so an ok
+/// answer comes with a Snapshot that shows the output as the Command left it.
+pub fn set_and_read(set: impl FnOnce() -> Result<(), String>) -> (Result<(), String>, Reading) {
+    let result = set();
+    let reading = read();
+    let result = result.and_then(|()| match reading.output {
+        Some(_) => Ok(()),
+        None => Err("cannot read the output".to_string()),
+    });
+    (result, reading)
+}
+
+/// The node id at the head of `wpctl inspect`'s answer, such as "id 59, type PipeWire:Interface:Node".
+fn id_of(details: &str) -> Option<u32> {
+    details
+        .lines()
+        .next()?
+        .strip_prefix("id ")?
+        .split(',')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Sets the default output's volume, never above 1, or says in a few words why it could not.
@@ -211,30 +260,28 @@ fn wpctl(args: &[&str]) -> Result<String, ()> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| ())?;
-    let pid = libc::pid_t::try_from(child.id()).expect("pids fit in pid_t");
     let mut stdout = child.stdout.take().expect("stdout is piped");
-    let (done, ended) = mpsc::channel();
-    let watcher = thread::Builder::new().spawn(move || {
+    let (done, printed) = mpsc::channel();
+    let reader = thread::Builder::new().spawn(move || {
         let mut text = String::new();
-        let read = stdout.read_to_string(&mut text).is_ok();
-        let succeeded = child.wait().is_ok_and(|status| status.success());
-        let _ = done.send((read && succeeded).then_some(text));
+        let _ = done.send(stdout.read_to_string(&mut text).map(|_| text));
     });
-    if watcher.is_err() {
-        // SAFETY: kill and waitpid have no memory effects; the child is ours and not yet reaped.
-        unsafe {
-            libc::kill(pid, libc::SIGKILL);
-            libc::waitpid(pid, std::ptr::null_mut(), 0);
+    // The child stays this thread's to reap, so a kill never reaches a process that took its pid.
+    let deadline = Instant::now() + CALL_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if reader.is_ok() => break status,
+            Ok(None) if reader.is_ok() && Instant::now() < deadline => thread::sleep(CALL_POLL),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(());
+            }
         }
-        return Err(());
-    }
-    match ended.recv_timeout(CALL_TIMEOUT) {
-        Ok(text) => text.ok_or(()),
-        Err(_) => {
-            // The watcher reaps it once it has ended, so the pid is still the child's.
-            // SAFETY: kill has no memory effects.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-            Err(())
-        }
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    match printed.recv_timeout(left) {
+        Ok(Ok(text)) if status.success() => Ok(text),
+        _ => Err(()),
     }
 }
