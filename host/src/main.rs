@@ -17,6 +17,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -46,6 +47,42 @@ const STANDBY_WATCH: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// The most Commands that wait for the Host to carry them out, one Snapshot each.
 const MAX_WAITING: usize = 64;
+
+/// The waiting room for Commands: how many have been heard, on any link, and not yet carried out
+/// or dropped. A link's listener takes a place for each Command before it hands it on, so the
+/// event channel holds no more than the Host would keep.
+#[derive(Default)]
+struct Waiting(AtomicUsize);
+
+/// One Command's place in the waiting room, given back when it is dropped: once the Command has
+/// been carried out, or dropped unheard.
+struct Place(Arc<Waiting>);
+
+impl Waiting {
+    /// A place for one more Command; None while MAX_WAITING wait.
+    fn enter(self: &Arc<Self>) -> Option<Place> {
+        self.0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_WAITING).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Place(self.clone()))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A Command heard up a link and not yet carried out, in its place in the waiting room.
+struct Waiter {
+    /// The outbox of the link it came up.
+    link: Arc<Outbox>,
+    line: Heard,
+    _place: Place,
+}
 
 #[derive(Serialize)]
 struct Snapshot<'a> {
@@ -113,12 +150,11 @@ enum Event {
     },
     /// A link to the app has ended, from either side.
     Hangup,
-    /// The app sent a line up the link whose outbox is `link`: a Command, or Err for a line
-    /// longer than a Command may be.
-    Command {
-        link: Arc<Outbox>,
-        line: Heard,
-    },
+    /// A link's writer has taken the Snapshot that answers the last Command: the next may go
+    /// ahead.
+    AnswerTaken,
+    /// The app sent a line up a link: a Command, or Err for a line longer than a Command may be.
+    Command(Waiter),
     /// A bar feed run that started at `started` has ended.
     Feed {
         started: Instant,
@@ -183,6 +219,7 @@ fn run() -> Result<(), String> {
         backlight: None,
         answer: None,
         commands: VecDeque::new(),
+        waiting: Arc::default(),
         unsent: false,
         fan_mode: None,
     };
@@ -277,9 +314,13 @@ struct Host {
     /// The answer to the last Command on the current link, which each Snapshot carries.
     answer: Option<Answer>,
     /// The Commands heard and not yet carried out, each with the link it came up. The Host
-    /// carries out the next only once the last one's answer has gone out in a Snapshot, so each
-    /// Command gets a Snapshot of its own, showing the PC as that Command left it.
-    commands: VecDeque<(Arc<Outbox>, Heard)>,
+    /// carries out the next only once the last one's answer has gone out in a Snapshot and the
+    /// link's writer has taken it, so each Command gets a Snapshot of its own, showing the PC as
+    /// that Command left it, and a slow link holds back Commands, in their waiting room, rather
+    /// than answers.
+    commands: VecDeque<Waiter>,
+    /// The waiting room every link's listener takes a place in for each Command it hears.
+    waiting: Arc<Waiting>,
     /// The last answer has yet to go out in a Snapshot.
     unsent: bool,
     /// The Fan mode the app last heard of: a change, made here or elsewhere, is news.
@@ -297,10 +338,12 @@ struct App {
     fresh: bool,
 }
 
-/// The lines an app's writer is to write next. Of the Snapshots that answer no Command only the
-/// latest counts: one that arrives before the last was written replaces it, so a slow app catches
-/// up on the news at once. A Snapshot that carries a Command's answer is never replaced, so every
-/// Command's answer reaches the app.
+/// The lines an app's writer is to write next: at most one Snapshot that answers a Command and
+/// one other, so a link however slow holds the Host to two Snapshots. Of the Snapshots that
+/// answer no Command only the latest counts: one that arrives before the last was written
+/// replaces it, so a slow app catches up on the news at once. A Snapshot that carries a
+/// Command's answer is never replaced: the Host carries out the next Command only once the writer
+/// has taken it, so every Command's answer reaches the app.
 #[derive(Default)]
 struct Outbox {
     slot: Mutex<Slot>,
@@ -309,38 +352,60 @@ struct Outbox {
 
 #[derive(Default)]
 struct Slot {
-    /// Oldest first, each with whether it answers a Command: those that do, then at most one
-    /// other, the latest.
-    lines: VecDeque<(Arc<str>, bool)>,
+    /// The Snapshot that answers the last Command, until the writer takes it; written first.
+    answer: Option<Arc<str>>,
+    /// The latest Snapshot that answers no Command, newer than the answer, written after it.
+    latest: Option<Arc<str>>,
     /// The writer has stopped, or is to stop: the link is gone.
     closed: bool,
 }
 
 impl Outbox {
     /// Queues `line` for the writer, in place of a line still waiting that answers no Command;
-    /// false once the writer has stopped.
+    /// false once the writer has stopped. A line that `answers` a Command may come only once the
+    /// writer has taken the last one (`holds_answer` is false).
     fn post(&self, line: &Arc<str>, answers: bool) -> bool {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         if slot.closed {
             return false;
         }
-        while slot.lines.back().is_some_and(|(_, kept)| !kept) {
-            slot.lines.pop_back();
+        if answers {
+            debug_assert!(
+                slot.answer.is_none(),
+                "an answer was posted before the writer took the last"
+            );
+            // The answer's Snapshot is newer than the latest, which it makes old news.
+            slot.latest = None;
+            slot.answer = Some(line.clone());
+        } else {
+            slot.latest = Some(line.clone());
         }
-        slot.lines.push_back((line.clone(), answers));
         self.posted.notify_one();
         true
     }
 
-    /// The next line to write, once there is one; None once the link is closed.
-    fn next(&self) -> Option<Arc<str>> {
+    /// True while a Snapshot that answers a Command waits for the writer to take it.
+    fn holds_answer(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .answer
+            .is_some()
+    }
+
+    /// The next line to write, with whether it answers a Command, once there is one; None once
+    /// the link is closed.
+    fn next(&self) -> Option<(Arc<str>, bool)> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if slot.closed {
                 return None;
             }
-            if let Some((line, _)) = slot.lines.pop_front() {
-                return Some(line);
+            if let Some(line) = slot.answer.take() {
+                return Some((line, true));
+            }
+            if let Some(line) = slot.latest.take() {
+                return Some((line, false));
             }
             slot = self.posted.wait(slot).unwrap_or_else(|e| e.into_inner());
         }
@@ -351,13 +416,17 @@ impl App {
     /// Keeps `stream` as the app's link, with its writer and its watcher started, the
     /// watcher sending `Hangup` to `events` once the link ends; an error when the stream
     /// cannot be shared or a thread cannot start (the link is then closed).
-    fn start(stream: TcpStream, events: Sender<Event>) -> std::io::Result<App> {
+    fn start(
+        stream: TcpStream,
+        events: Sender<Event>,
+        waiting: Arc<Waiting>,
+    ) -> std::io::Result<App> {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
         let writer = stream.try_clone()?;
         let outbox = Arc::new(Outbox::default());
-        let shared = outbox.clone();
-        thread::Builder::new().spawn(move || write_lines(writer, &shared))?;
+        let (shared, taken) = (outbox.clone(), events.clone());
+        thread::Builder::new().spawn(move || write_lines(writer, &shared, &taken))?;
         // From here, dropping the app closes the link and stops its writer.
         let app = App {
             stream,
@@ -367,14 +436,15 @@ impl App {
         let watcher = app.stream.try_clone()?;
         let shared = app.outbox.clone();
         thread::Builder::new().spawn(move || {
-            hear(watcher, &shared, &events);
+            hear(watcher, &shared, &events, &waiting);
             let _ = events.send(Event::Hangup);
         })?;
         Ok(app)
     }
 
     /// Hands `line` to the writer, which keeps it whatever comes after when it `answers` a
-    /// Command; false once the writer has stopped.
+    /// Command (one the writer has yet to take, `Outbox::holds_answer`, must come first); false
+    /// once the writer has stopped.
     fn post(&self, line: &Arc<str>, answers: bool) -> bool {
         self.outbox.post(line, answers)
     }
@@ -402,10 +472,11 @@ impl Drop for App {
 }
 
 /// The link's listener: hands each line the app sends up this link to the Host as a Command,
-/// and returns once the link has ended, from either side, marking it closed. A line longer than
-/// a Command may be is read through to its end and handed on as Err; half a line at the end of
-/// the link is dropped.
-fn hear(stream: TcpStream, outbox: &Arc<Outbox>, events: &Sender<Event>) {
+/// while there is a place for it in the waiting room, and returns once the link has ended, from
+/// either side, marking it closed. A line past the room's limit is read and dropped, unanswered.
+/// A line longer than a Command may be is read through to its end and handed on as Err; half a
+/// line at the end of the link is dropped.
+fn hear(stream: TcpStream, outbox: &Arc<Outbox>, events: &Sender<Event>, waiting: &Arc<Waiting>) {
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
     loop {
@@ -428,10 +499,16 @@ fn hear(stream: TcpStream, outbox: &Arc<Outbox>, events: &Sender<Event>) {
         } else {
             break;
         };
-        let told = events.send(Event::Command {
+        // An app that sends faster than the Host answers loses what is past the room: those
+        // Commands go unanswered, and their Controls flash back.
+        let Some(place) = waiting.enter() else {
+            continue;
+        };
+        let told = events.send(Event::Command(Waiter {
             link: outbox.clone(),
             line: heard,
-        });
+            _place: place,
+        }));
         if told.is_err() {
             break;
         }
@@ -458,9 +535,13 @@ fn skip_line(reader: &mut BufReader<TcpStream>) -> bool {
 }
 
 /// The link's writer: writes each line it is handed until a write fails or times out, or the
-/// Host closes the link.
-fn write_lines(mut stream: TcpStream, outbox: &Outbox) {
-    while let Some(line) = outbox.next() {
+/// Host closes the link. It tells the Host each time it takes an answer, so the next Command may
+/// go ahead.
+fn write_lines(mut stream: TcpStream, outbox: &Outbox, events: &Sender<Event>) {
+    while let Some((line, answers)) = outbox.next() {
+        if answers && events.send(Event::AnswerTaken).is_err() {
+            break;
+        }
         if stream.write_all(line.as_bytes()).is_err() {
             break;
         }
@@ -485,6 +566,7 @@ impl Host {
                 }
                 self.wake();
             }
+            Event::AnswerTaken => self.next_command(),
             Event::Tablet(true) => {
                 eprintln!("cockpit-host: tablet ready; dialling the app and measuring");
                 let now = Instant::now();
@@ -498,11 +580,14 @@ impl Host {
                 });
                 self.news = true;
             }
-            Event::Command { link, line } => {
-                // An app that sends faster than the Host answers loses what is past the queue's
-                // room: those Commands go unanswered, and their Controls flash back.
-                if self.commands.len() < MAX_WAITING {
-                    self.commands.push_back((link, line));
+            Event::Command(waiter) => {
+                // Only the link the Host holds may ask: a line from another gives its place back.
+                if self
+                    .app
+                    .as_ref()
+                    .is_some_and(|app| Arc::ptr_eq(&app.outbox, &waiter.link))
+                {
+                    self.commands.push_back(waiter);
                 }
                 self.next_command();
             }
@@ -589,20 +674,26 @@ impl Host {
         }
     }
 
-    /// Carries out the next Command heard, once the last one's answer has gone out, and sends
-    /// the app a Snapshot at once with its answer, in Standby too. A line from a link the Host no
-    /// longer holds is dropped: only the link it dialed may ask.
+    /// Carries out the next Command heard, once the last one's answer has gone out and the
+    /// link's writer has taken it, and sends the app a Snapshot at once with its answer, in
+    /// Standby too. A line from a link the Host no longer holds is dropped: only the link it
+    /// dialed may ask.
     fn next_command(&mut self) {
-        while !self.unsent {
-            let Some((link, line)) = self.commands.pop_front() else {
+        while !self.unsent
+            && !self
+                .app
+                .as_ref()
+                .is_some_and(|app| app.outbox.holds_answer())
+        {
+            let Some(waiter) = self.commands.pop_front() else {
                 return;
             };
             if self
                 .app
                 .as_ref()
-                .is_some_and(|app| Arc::ptr_eq(&app.outbox, &link))
+                .is_some_and(|app| Arc::ptr_eq(&app.outbox, &waiter.link))
             {
-                self.carry_out_line(line);
+                self.carry_out_line(waiter.line);
             }
         }
     }
@@ -670,7 +761,7 @@ impl Host {
             }
         };
         live.failing = false;
-        match App::start(stream, self.events.clone()) {
+        match App::start(stream, self.events.clone(), self.waiting.clone()) {
             Ok(app) => {
                 eprintln!("cockpit-host: linked to the app");
                 self.app = Some(app);
@@ -970,19 +1061,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_outbox_keeps_every_answer_and_of_the_rest_only_the_latest() {
+    fn the_outbox_holds_the_answer_first_and_of_the_rest_only_the_latest() {
         let outbox = Outbox::default();
-        for (line, answers) in [
-            ("a", true),
-            ("b", false),
-            ("c", false),
-            ("d", true),
-            ("e", false),
-            ("f", false),
-        ] {
+        for (line, answers) in [("a", false), ("b", true), ("c", false), ("d", false)] {
             assert!(outbox.post(&Arc::from(line), answers));
         }
-        let written: Vec<String> = (0..3).map(|_| outbox.next().unwrap().to_string()).collect();
-        assert_eq!(written, ["a", "d", "f"]);
+        assert!(outbox.holds_answer());
+        assert_eq!(outbox.next(), Some((Arc::from("b"), true)));
+        assert!(!outbox.holds_answer());
+        assert_eq!(outbox.next(), Some((Arc::from("d"), false)));
+        // Room for the next answer, which the line still waiting cannot replace.
+        assert!(outbox.post(&Arc::from("e"), false));
+        assert!(outbox.post(&Arc::from("f"), true));
+        assert!(outbox.post(&Arc::from("g"), false));
+        assert_eq!(outbox.next(), Some((Arc::from("f"), true)));
+        assert_eq!(outbox.next(), Some((Arc::from("g"), false)));
+    }
+
+    #[test]
+    fn the_waiting_room_holds_64_commands_and_frees_a_place_once_one_is_done() {
+        let waiting = Arc::new(Waiting::default());
+        let mut places: Vec<Place> = (0..MAX_WAITING)
+            .map(|_| waiting.enter().expect("a place below the limit"))
+            .collect();
+        assert!(waiting.enter().is_none());
+        places.pop();
+        assert!(waiting.enter().is_some());
     }
 }
