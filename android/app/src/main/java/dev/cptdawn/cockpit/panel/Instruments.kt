@@ -516,7 +516,8 @@ fun Graph(
                 val h = size.height
                 // Every line is drawn once a Snapshot into a picture kept as a texture; a frame only slides it
                 // along (and stretches it while the scale eases), so the lines cost nothing a frame however
-                // long the history grows. Only the heads and their dots are drawn each frame.
+                // long the history grows. Only the heads and their dots are drawn each frame, and whether a series
+                // shows is settled with the picture, so a frame never walks the history.
                 val traces = ArrayList<Trace>()
                 val hazes = ArrayList<Trace>()
                 val fills = HashMap<Color, android.graphics.Shader>()
@@ -526,6 +527,7 @@ fun Graph(
                 val painter = android.graphics.Canvas(plate)
                 val slide = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
                 var builtFor = -1
+                var shown = BooleanArray(0)
                 var builtTop = 1f
                 var anchor = 0L
                 // A series shows once its samples span a short line: before that (one sample, or two a
@@ -556,15 +558,17 @@ fun Graph(
                         val histories = currentHaze?.histories().orEmpty()
                         while (hazes.size < histories.size) hazes.add(Trace(w, h, windowSeconds, 1.dp.toPx(), pitch = 6f))
                         while (traces.size < current.size) traces.add(Trace(w, h, windowSeconds, 1.6.dp.toPx()))
-                        for ((i, history) in histories.withIndex()) if (history.drawn()) hazes[i].update(history, generation, bottom, top, currentHaze!!.color, null)
+                        shown = BooleanArray(current.size) { current[it].history.drawn() }
+                        val hazeShown = BooleanArray(histories.size) { histories[it].drawn() }
+                        for ((i, history) in histories.withIndex()) if (hazeShown[i]) hazes[i].update(history, generation, bottom, top, currentHaze!!.color, null)
                         for ((i, s) in current.withIndex()) {
-                            if (!s.history.drawn()) continue
+                            if (!shown[i]) continue
                             val shade = if (fill) fills.getOrPut(s.color) { android.graphics.LinearGradient(0f, 0f, 0f, h, s.color.copy(alpha = 0.24f).argb(), 0, android.graphics.Shader.TileMode.CLAMP) } else null
                             // The line draws every sample as it was sampled, a peak the head never reached too;
                             // the head brings the newest sample in.
                             traces[i].update(s.history, generation, bottom, top, s.color, shade)
                         }
-                        anchor = current.indices.filter { current[it].history.drawn() }.maxOfOrNull { traces[it].anchor } ?: 0L
+                        anchor = current.indices.filter { shown[it] }.maxOfOrNull { traces[it].anchor } ?: 0L
                         plate.eraseColor(0)
                         fun paint(trace: Trace) {
                             painter.save()
@@ -572,8 +576,8 @@ fun Graph(
                             trace.drawOn(painter)
                             painter.restore()
                         }
-                        for ((i, history) in histories.withIndex()) if (history.drawn()) paint(hazes[i])
-                        for ((i, s) in current.withIndex()) if (s.history.drawn()) paint(traces[i])
+                        for (i in histories.indices) if (hazeShown[i]) paint(hazes[i])
+                        for (i in current.indices) if (shown[i]) paint(traces[i])
                     }
                     if (anchor == 0L) return@onDrawBehind
                     val pxPerMs = w / (windowSeconds * 1000f)
@@ -588,7 +592,7 @@ fun Graph(
                         canvas.drawBitmap(plate, 0f, 0f, slide)
                         canvas.restore()
                         for ((i, s) in current.withIndex()) {
-                            if (!s.history.drawn() || i >= traces.size) continue
+                            if (i >= shown.size || !shown[i]) continue
                             val trace = traces[i]
                             val headY = h - h * ((s.head.value - bottom) / (top - bottom)).coerceIn(0f, 1.04f)
                             // The head walks from the picture's last sample to the newest over the gap, so

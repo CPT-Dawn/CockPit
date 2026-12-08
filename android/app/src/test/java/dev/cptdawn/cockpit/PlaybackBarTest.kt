@@ -1,7 +1,5 @@
 package dev.cptdawn.cockpit
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
@@ -53,9 +51,7 @@ class PlaybackBarTest {
 
     /** The summed luminance of the media panel's bottom row, where the bar lies. */
     private fun light(): Double {
-        val view = compose.activity.window.decorView
-        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(picture))
+        val picture = compose.windowPicture()
         var sum = 0.0
         // The bar's row along the foot of the sound deck's slot.
         val deck = dev.cptdawn.cockpit.panel.Grid.deck
