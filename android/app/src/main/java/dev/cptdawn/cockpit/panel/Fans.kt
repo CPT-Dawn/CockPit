@@ -54,6 +54,9 @@ private val ROTOR: Dp = 40.dp
 /** The drawn rotor turns once for this many of the real fan's turns, so 5000 RPM reads as a spin and not a blur. */
 private const val SPIN_GEARING = 30f
 
+/** How fast the drawn rotor turns, in degrees a second, for a fan at [rpm]: still for a fan the Host could not read. */
+internal fun rotorDegreesPerSecond(rpm: Int?): Float = (rpm ?: 0) * 6f / SPIN_GEARING
+
 private const val BLADES = 5
 
 /**
@@ -138,7 +141,7 @@ private fun Rotor(rpm: Int?, max: Boolean, accent: Color, modifier: Modifier) {
             }
         },
     ) {
-        Spinning(degreesPerSecond = (rpm ?: 0) * 6f / SPIN_GEARING, Modifier.fillMaxSize().padding(5.dp)) {
+        Spinning(degreesPerSecond = rotorDegreesPerSecond(rpm), Modifier.fillMaxSize().padding(5.dp)) {
             val path = Path().apply {
                 // One blade: a swept teardrop from the hub to the rim.
                 val c = Offset(size.width / 2, size.height / 2)
@@ -156,7 +159,7 @@ private fun Rotor(rpm: Int?, max: Boolean, accent: Color, modifier: Modifier) {
         }
         if (max) {
             // Airflow: three short arcs sweeping round the ring, slower than the blades.
-            Spinning(degreesPerSecond = (rpm ?: 0) * 2f / SPIN_GEARING, Modifier.fillMaxSize()) {
+            Spinning(degreesPerSecond = rotorDegreesPerSecond(rpm) / 3, Modifier.fillMaxSize()) {
                 onDrawBehind {
                     for (i in 0 until 3) {
                         drawArc(

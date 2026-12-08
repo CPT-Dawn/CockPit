@@ -372,7 +372,7 @@
               "type": "boolean"
             },
             "recording": {
-              "description": "True while any app records from a capture source, muted or not: the mic switch reads LIVE.",
+              "description": "True while any app records from a capture source, muted or not: the mic switch glows red, reading LIVE, or OFF and crossed while muted.",
               "type": "boolean"
             }
           }

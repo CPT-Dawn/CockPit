@@ -209,7 +209,7 @@ private fun ClockPanel(time: String, date: String, uptimeSeconds: Long?, battery
 
 /**
  * The tablet's battery as an icon, no percentage: mint while it is fine, amber when warm, red when
- * hot or unhealthy (the tablet's own battery Alerts), with a bolt while it is on its cable.
+ * hot or unhealthy (the tablet's own battery Alerts), with a bolt only while it charges.
  */
 @Composable
 private fun BatteryIcon(battery: TabletBattery) {
