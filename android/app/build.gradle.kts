@@ -8,7 +8,6 @@ plugins {
 // so they ride in the Gradle cache, and the tests run Robolectric offline against the copy. A new
 // Robolectric or a test on another SDK needs its jar listed: offline, a missing one fails the class
 // with "Unable to locate dependency". The versions are in Robolectric's DefaultSdkProvider.
-val robolectricVersion = "4.16"
 val robolectricAndroidAll =
     mapOf(
         27 to "8.1.0-robolectric-4611349-i7", // the default: the app's targetSdk
@@ -82,7 +81,6 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.systemProperty("cockpit.contract", rootProject.file("../contract").absolutePath)
-            it.dependsOn(syncRobolectricJars)
             it.inputs.files(syncRobolectricJars).withPropertyName("robolectricJars")
             it.systemProperty("robolectric.offline", "true")
             it.systemProperty("robolectric.dependency.dir", robolectricDir.get().asFile.absolutePath)
@@ -98,7 +96,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:$robolectricVersion")
+    testImplementation("org.robolectric:robolectric:4.16")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
