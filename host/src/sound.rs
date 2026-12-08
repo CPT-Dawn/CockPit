@@ -71,20 +71,23 @@ impl Reading {
 /// How many reads have ended; one read runs at a time.
 static READS: Mutex<u64> = Mutex::new(0);
 
-/// The PC's sound as a Snapshot carries it; None when it has neither an output nor a mic.
+/// The PC's sound as a Snapshot carries it; None when it has no output, mic or camera.
 #[derive(Debug, Serialize)]
 pub struct Sound<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     output: Option<&'a Output>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mic: Option<&'a Mic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    camera: Option<crate::camera::State>,
 }
 
 impl<'a> Sound<'a> {
-    pub fn of(reading: &'a Reading) -> Option<Sound<'a>> {
-        (reading.output.is_some() || reading.mic.is_some()).then_some(Sound {
+    pub fn of(reading: &'a Reading, camera: Option<crate::camera::State>) -> Option<Sound<'a>> {
+        (reading.output.is_some() || reading.mic.is_some() || camera.is_some()).then_some(Sound {
             output: reading.output.as_ref(),
             mic: reading.mic.as_ref(),
+            camera,
         })
     }
 }

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Fake systemctl for the install test: records each call, starts nothing.
+printf '%s\n' "$*" >> "${FAKE_LOG:?}/systemctl"

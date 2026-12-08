@@ -422,6 +422,87 @@ impl Rig {
         fs::read_to_string(self.fan_speed_file()).unwrap()
     }
 
+    /// The fake USB camera's device folder, as sysfs lists it under the fake root.
+    pub fn camera_dir(&self) -> PathBuf {
+        self.root().join("sys/bus/usb/devices/3-6")
+    }
+
+    /// Plugs a USB camera in, as the kernel shows one: a device with its ids, an `authorized`
+    /// file (`1` lets it work, as the kernel sets it at each plug) and a video interface. A USB
+    /// keyboard beside it is no camera.
+    pub fn plug_camera(&self) {
+        let usb = self.root().join("sys/bus/usb/devices");
+        for (device, vendor, product, class) in
+            [("1-2", "046d", "c31c", "03"), ("3-6", "04f2", "b7d8", "0e")]
+        {
+            let dir = usb.join(device);
+            fs::create_dir_all(dir.join(format!("{device}:1.0"))).unwrap();
+            fs::write(dir.join("idVendor"), format!("{vendor}\n")).unwrap();
+            fs::write(dir.join("idProduct"), format!("{product}\n")).unwrap();
+            fs::write(dir.join("authorized"), "1\n").unwrap();
+            fs::write(
+                dir.join(format!("{device}:1.0/bInterfaceClass")),
+                format!("{class}\n"),
+            )
+            .unwrap();
+        }
+    }
+
+    /// Unplugs the camera: its device folder goes.
+    pub fn unplug_camera(&self) {
+        fs::remove_dir_all(self.camera_dir()).unwrap();
+    }
+
+    /// Takes the camera's interfaces away, as the kernel does once its `authorized` holds 0.
+    pub fn deauthorize_camera_interfaces(&self) {
+        fs::remove_dir_all(self.camera_dir().join("3-6:1.0")).unwrap();
+    }
+
+    /// What the camera's `authorized` file holds, trimmed.
+    pub fn camera_authorized(&self) -> String {
+        fs::read_to_string(self.camera_dir().join("authorized"))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// What the USB keyboard beside the camera has in its `authorized` file, trimmed.
+    pub fn keyboard_authorized(&self) -> String {
+        fs::read_to_string(self.root().join("sys/bus/usb/devices/1-2/authorized"))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// Waits until the camera's `authorized` file holds `wanted`.
+    pub fn wait_camera_authorized(&self, wanted: &str, within: Duration) {
+        let deadline = Instant::now() + within;
+        loop {
+            let now = self.camera_authorized();
+            if now == wanted {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the camera's authorized holds {now}, not {wanted}, after {within:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Gives process `pid` an open file `fd` on `device`, such as "/dev/video0", as
+    /// /proc/<pid>/fd shows it: a link to the device's path.
+    pub fn open_device(&self, pid: u32, fd: u32, device: &str) {
+        let dir = self.root().join(format!("proc/{pid}/fd"));
+        fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(device, dir.join(fd.to_string())).unwrap();
+    }
+
+    /// Ends process `pid`: its /proc folder goes.
+    pub fn end_process(&self, pid: u32) {
+        fs::remove_dir_all(self.root().join(format!("proc/{pid}"))).unwrap();
+    }
+
     /// Gives the PC the `acer` hwmon chip, its CPU fan at `cpu` and its GPU fan at `gpu` RPM.
     pub fn write_acer_fans(&self, cpu: u32, gpu: u32) {
         self.write_hwmon("hwmon7", "name", "acer\n");

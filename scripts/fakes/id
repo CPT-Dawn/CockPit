@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fake id for the install test: the running user's group is FAKE_GROUP.
+if [ "$*" = "-gn" ]; then echo "${FAKE_GROUP:?}"; exit 0; fi
+exec /usr/bin/id "$@"
