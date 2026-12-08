@@ -20,14 +20,6 @@ fun feedSpot(id: String): Spot =
         else -> Spot.FACTORY
     }
 
-/**
- * The tone of a meter's bar in the feed's section [sectionId] whose row is in [tone]: a harness's
- * usage bar keeps its calm colour and leaves the warning to its percentage; any other
- * section's bar turns with its row.
- */
-fun meterBarTone(sectionId: String, tone: Tone): Tone =
-    if (feedSpot(sectionId) == Spot.HARNESSES && (tone == Tone.WARN || tone == Tone.CRITICAL)) Tone.OK else tone
-
 /** How the Factory panel stacks its sections; any other (the v2 Host section, the bar feed's own) follows in the feed's order. */
 private val FACTORY_STACK = listOf("leads", "queue", "lab", "systems")
 
@@ -48,7 +40,8 @@ data class Lights(val panels: Map<Spot, Tone>, val sections: Map<Int, Tone>, val
  * Where each Alert's source points (see the Snapshot schema): cpu, gpu, ram and disk:<mount> light
  * their panels, tablet:… the clock's, beside the tablet's battery; glance:<id> lights the section
  * with that id and its panel; feed:<section id>:<row label> lights its row (by the Host's name for
- * it, see [BarFeed.sources]), its section and its panel. A tone the app does not know lights as a warning.
+ * it, see [BarFeed.sources]), its section and its panel. A harness's Alert lights none of these: its
+ * row's percentage and bar turn in the row's own tone. A tone the app does not know lights as a warning.
  */
 fun lights(alerts: List<Alert>, feed: BarFeed?): Lights {
     val sections = feed?.sections.orEmpty()
@@ -57,7 +50,10 @@ fun lights(alerts: List<Alert>, feed: BarFeed?): Lights {
     val lit = HashMap<Int, Tone>()
     val rows = HashMap<Pair<Int, Int>, Tone>()
     fun <K> HashMap<K, Tone>.light(key: K, tone: Tone) = merge(key, tone) { a, b -> if (a == Tone.CRITICAL || b == Tone.CRITICAL) Tone.CRITICAL else Tone.WARN }
+    // A harness's Alert shows only in its row's own tone, so the Harnesses panel stays calm.
+    fun calm(id: String) = feedSpot(id) == Spot.HARNESSES
     fun section(id: String, tone: Tone) {
+        if (calm(id)) return
         panels.light(feedSpot(id), tone)
         sections.forEachIndexed { s, section -> if (section.id == id) lit.light(s, tone) }
     }
@@ -76,7 +72,7 @@ fun lights(alerts: List<Alert>, feed: BarFeed?): Lights {
                 if (place == null) {
                     // A row this feed no longer has: its section still lights.
                     section(firstPart(source.removePrefix("feed:")), tone)
-                } else {
+                } else if (!calm(sections[place.first].id)) {
                     rows.light(place, tone)
                     lit.light(place.first, tone)
                     panels.light(feedSpot(sections[place.first].id), tone)

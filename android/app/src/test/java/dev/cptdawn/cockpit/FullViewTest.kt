@@ -724,10 +724,12 @@ class FullViewTest {
     }
 
     @Test
-    fun theBarFeedsGlanceAlertLightsItsHarnessesPanelAndTheEdge() {
+    fun aHarnessAlertLeavesItsPanelCalmWhileCiAndTheEdgeLight() {
         // full.json's Alerts: the agy glance (no section of its own) and the CI runners row, both critical.
         val marks = each(readings("v1/full.json")) { it.marks() }.single()
-        assertEquals(emptyList<String>(), listOf("glow:harnesses:critical", "glow:ci:critical", "glow:section:ci:critical", "glow:row:ci/runners:critical", "edge").filterNot { it in marks })
+        // CI's frame, title and row light; the Harnesses panel's take no tone.
+        assertEquals(setOf("glow:ci:critical", "glow:section:ci:critical", "glow:row:ci/runners:critical"), marks.filter { it.startsWith("glow:") }.toSet())
+        assertTrue("edge" in marks)
     }
 
     @Test

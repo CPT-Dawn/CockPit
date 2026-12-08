@@ -1263,7 +1263,7 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
                 val until = row.until
                 if (until != null) Countdown(until, now, resets) else if (resets != null) ResetRoom(resets)
             }
-            val color = meterBarTone(sectionId, row.tone).color()
+            val color = row.tone.color()
             if (bar != null) MeterBar(bar, { color }, Modifier.fillMaxWidth().padding(top = 2.dp).height(6.dp), sheen = false)
         }
         return
@@ -1272,7 +1272,7 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
         when (row) {
             is FeedRow.Meter -> {
                 Txt(withGlyphs(row.label), Type.feed, Modifier.width(labelWidth))
-                val color = meterBarTone(sectionId, row.tone).color()
+                val color = row.tone.color()
                 // Eases to each Snapshot's value; between them it costs no frame.
                 if (bar != null) MeterBar(bar, { color }, Modifier.weight(1f).height(4.dp), sheen = false) else Spacer(Modifier.weight(1f))
                 Txt(withGlyphs(countingText(row.text)), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 8.dp), shrink = true)

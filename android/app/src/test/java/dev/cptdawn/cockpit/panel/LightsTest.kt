@@ -71,10 +71,24 @@ class LightsTest {
     }
 
     @Test
+    fun aHarnessAlertLeavesTheHarnessesFrameTitleAndRowCalmWhileOtherSectionsStillLight() {
+        val lights = lights(
+            listOf(Alert(Tone.CRITICAL, "claude weekly 99%", "feed:harnesses:claude weekly"), Alert(Tone.WARN, "harnesses", "glance:harnesses"), Alert(Tone.CRITICAL, "CI red", "feed:ci:OWNER/REPO")),
+            feed(v2),
+        )
+        // Only the row's percentage and bar turn, in its own tone; the CI row, its title and its frame still light.
+        assertEquals(mapOf(Spot.CI to Tone.CRITICAL), lights.panels)
+        assertEquals(mapOf(6 to Tone.CRITICAL), lights.sections)
+        assertEquals(mapOf((6 to 0) to Tone.CRITICAL), lights.rows)
+        // A critical harness still breathes on the screen's edge.
+        assertTrue(lights(listOf(Alert(Tone.CRITICAL, "codex 5h 99%", "feed:codex:5h")), feed(listOf(section("codex", "5h")))).edge)
+    }
+
+    @Test
     fun rowsThatShareALabelAreToldApartByTheirPlaceAsTheHostNamesThem() {
         // The Host names the second "weekly" of a section feed:<id>:weekly:2, and escapes % and : in each part.
-        val sections = listOf(section("claude", "5h", "weekly"), section("agy", "5h", "weekly", "weekly"), section("ci", "OWNER/RE:PO%"))
-        val lights = lights(listOf(Alert(Tone.CRITICAL, "agy weekly 99%", "feed:agy:weekly:2"), Alert(Tone.CRITICAL, "CI red", "feed:ci:OWNER/RE%3APO%25")), feed(sections))
+        val sections = listOf(section("leads", "5h", "weekly"), section("lab", "5h", "weekly", "weekly"), section("ci", "OWNER/RE:PO%"))
+        val lights = lights(listOf(Alert(Tone.CRITICAL, "lab weekly", "feed:lab:weekly:2"), Alert(Tone.CRITICAL, "CI red", "feed:ci:OWNER/RE%3APO%25")), feed(sections))
         assertEquals(mapOf((1 to 2) to Tone.CRITICAL, (2 to 0) to Tone.CRITICAL), lights.rows)
     }
 
@@ -84,20 +98,20 @@ class LightsTest {
         assertEquals(mapOf(Spot.FACTORY to Tone.CRITICAL), lab.panels)
         assertEquals(mapOf(5 to Tone.CRITICAL), lab.sections)
         assertEquals(emptyMap<Pair<Int, Int>, Tone>(), lab.rows)
-        // The bar feed's agy glance has no section of its own: its panel still lights.
-        val agy = lights(listOf(Alert(Tone.CRITICAL, "agy 99%", "glance:agy")), feed(listOf(section("claude", "5h"), section("ci", "runners"))))
-        assertEquals(mapOf(Spot.HARNESSES to Tone.CRITICAL), agy.panels)
-        assertEquals(emptyMap<Int, Tone>(), agy.sections)
+        // A glance whose section the feed lacks: its panel still lights.
+        val queue = lights(listOf(Alert(Tone.CRITICAL, "queue 40", "glance:queue")), feed(listOf(section("leads", "running"), section("ci", "runners"))))
+        assertEquals(mapOf(Spot.FACTORY to Tone.CRITICAL), queue.panels)
+        assertEquals(emptyMap<Int, Tone>(), queue.sections)
     }
 
     @Test
     fun theWorstToneWinsAndAnUnknownSourceLightsNoPanel() {
         val lights = lights(
-            listOf(Alert(Tone.CRITICAL, "agy weekly 99%", "feed:harnesses:claude weekly"), Alert(Tone.WARN, "glance", "glance:harnesses"), Alert(Tone.WARN, "Mystery", "mystery:thing")),
+            listOf(Alert(Tone.CRITICAL, "lab slots 4/4", "feed:lab:slots"), Alert(Tone.WARN, "glance", "glance:lab"), Alert(Tone.WARN, "Mystery", "mystery:thing")),
             feed(v2),
         )
-        assertEquals(mapOf(Spot.HARNESSES to Tone.CRITICAL), lights.panels)
-        assertEquals(mapOf(3 to Tone.CRITICAL), lights.sections)
+        assertEquals(mapOf(Spot.FACTORY to Tone.CRITICAL), lights.panels)
+        assertEquals(mapOf(5 to Tone.CRITICAL), lights.sections)
     }
 
     @Test
