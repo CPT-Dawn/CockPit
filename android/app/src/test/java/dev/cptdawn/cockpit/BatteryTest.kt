@@ -55,8 +55,8 @@ class BatteryTest {
         val good = BatteryManager.BATTERY_HEALTH_GOOD
         assertEquals(TabletBattery(Tone.OK, charging = false), battery.icon(300, good, BatteryManager.BATTERY_STATUS_DISCHARGING))
         assertEquals(TabletBattery(Tone.OK, charging = true), battery.icon(300, good, BatteryManager.BATTERY_STATUS_CHARGING))
-        // Full on its cable keeps the mark, so a loose cable still shows when it goes.
-        assertEquals(TabletBattery(Tone.OK, charging = true), battery.icon(300, good, BatteryManager.BATTERY_STATUS_FULL))
+        // Full, it no longer charges: no mark, though it sits on its cable.
+        assertEquals(TabletBattery(Tone.OK, charging = false), battery.icon(300, good, BatteryManager.BATTERY_STATUS_FULL))
         // On a cable that does not charge it, no mark.
         assertEquals(TabletBattery(Tone.OK, charging = false), battery.icon(300, good, BatteryManager.BATTERY_STATUS_NOT_CHARGING))
         // Warm past 45 °C: amber, as its Alert warns.
