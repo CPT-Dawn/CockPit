@@ -160,6 +160,8 @@ class Controls(private val send: (String) -> Boolean) {
             // Control: an ok answer alone does not, since something else may have changed the PC
             // back before the Host measured; nor does a Snapshot sent before the Command was
             // carried out, which may show the wanted state by chance (a drag back to where it began).
+            // The exception is a Control in settledByOk (next, previous): it names no state a
+            // Snapshot could show, so its ok answer settles it.
             val after = answered != null && answered >= (order(state.id) ?: Int.MAX_VALUE)
             val ok = readings.answer?.takeIf { it.id == state.id }?.ok
             when {
