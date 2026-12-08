@@ -3,6 +3,31 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Robolectric fetches its android-all jars from Maven Central at test time, outside Gradle's cache,
+// and CI's PR runs kept failing on that download (docs/flakes.md). Gradle resolves them here instead,
+// so they ride in the Gradle cache, and the tests run Robolectric offline against the copy. A new
+// Robolectric or a test on another SDK needs its jar listed: offline, a missing one fails the class
+// with "Unable to locate dependency". The versions are in Robolectric's DefaultSdkProvider.
+val robolectricAndroidAll =
+    mapOf(
+        27 to "8.1.0-robolectric-4611349-i7", // the default: the app's targetSdk
+        35 to "15-robolectric-13954326-i7", // the @Config of the layout tests
+    )
+// One configuration per SDK: in one, Gradle would keep only the newest version of the module.
+val robolectricJars =
+    robolectricAndroidAll.map { (sdk, version) ->
+        configurations.create("robolectricSdk$sdk") {
+            isTransitive = false
+            dependencies.add(project.dependencies.create("org.robolectric:android-all-instrumented:$version"))
+        }
+    }
+val robolectricDir = layout.buildDirectory.dir("robolectric-jars")
+val syncRobolectricJars =
+    tasks.register<Sync>("syncRobolectricJars") {
+        from(robolectricJars)
+        into(robolectricDir)
+    }
+
 // The release key lives in 1Password; bun run deploy hands Gradle a private copy through these
 // variables and deletes it afterwards. Without them the release APK is unsigned.
 val releaseKeystore: String? = System.getenv("COCKPIT_KEYSTORE")
@@ -56,6 +81,9 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.systemProperty("cockpit.contract", rootProject.file("../contract").absolutePath)
+            it.inputs.files(syncRobolectricJars).withPropertyName("robolectricJars")
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty("robolectric.dependency.dir", robolectricDir.get().asFile.absolutePath)
         }
     }
 }
