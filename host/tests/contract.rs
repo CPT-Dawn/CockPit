@@ -824,6 +824,7 @@ fn every_feed_v3_example_is_a_valid_feed() {
         "docket-longest.json",
         "docket-stale.json",
         "daemon-down.json",
+        "ci-all-green.json",
     ] {
         assert!(names.contains(&name.to_string()), "no {name} in {names:?}");
     }
@@ -841,6 +842,8 @@ fn every_refused_feed_v3_example_is_a_version_3_feed_the_schema_refuses() {
         "names-a-waiter.json",
         "host-section.json",
         "green-ci-row.json",
+        "ci-names-a-runner.json",
+        "ci-names-a-job.json",
     ] {
         assert!(names.contains(&name.to_string()), "no {name} in {names:?}");
     }
@@ -1027,6 +1030,8 @@ fn a_v3_ci_section_has_rows_only_for_red_and_unknown_repos_and_counts_the_green_
         let section = doc["sections"][ci].as_object_mut().unwrap();
         section.remove("stale_since");
         section.remove("green");
+        section.remove("jobs");
+        section.remove("runners");
         section.insert("rows".to_string(), serde_json::json!([]));
     });
     assert_v3_valid(&unread, "a CI section that could not be read");
@@ -1072,6 +1077,158 @@ fn a_v3_ci_section_has_rows_only_for_red_and_unknown_repos_and_counts_the_green_
         let doc = full_v3_with(|doc| doc["sections"][ci]["rows"][0]["label"] = label.into());
         assert_v3_refused(&doc, &format!("a CI row labelled {label:?}"));
     }
+}
+
+#[test]
+fn a_v3_ci_section_counts_its_jobs_and_runners_and_names_none() {
+    let full = full_v3_with(|_| {});
+    let ci = section(&full, "ci");
+    assert_eq!(
+        full["sections"][ci]["jobs"],
+        serde_json::json!({ "queued": 3, "queued_since": "2026-12-07T17:08:00.000Z", "running": 2 })
+    );
+    assert_eq!(
+        full["sections"][ci]["runners"],
+        serde_json::json!({ "busy": 2, "idle": 1, "total": 4 })
+    );
+    let ci_with = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        full_v3_with(|doc| change(doc["sections"][ci].as_object_mut().unwrap()))
+    };
+    let with = |part: &'static str, value: Value| {
+        ci_with(&move |s| {
+            s.insert(part.to_string(), value.clone());
+        })
+    };
+
+    // Both are optional, so a feed from a factory that counts neither is still a v3 feed, and an
+    // owner who runs no runner has no slots to show.
+    let neither = ci_with(&|s| {
+        s.remove("jobs");
+        s.remove("runners");
+    });
+    assert_v3_valid(&neither, "a CI section without jobs or runners");
+    let no_runners = ci_with(&|s| {
+        s.remove("runners");
+    });
+    assert_v3_valid(&no_runners, "a CI section without runners");
+
+    // Jobs: two counts, and since when the longest-waiting has waited, only while one waits.
+    for jobs in [
+        serde_json::json!({ "queued": 0, "running": 0 }),
+        serde_json::json!({ "queued": 2, "running": 0 }),
+        serde_json::json!({ "queued": 9999, "queued_since": "2025-01-01T00:00:00.000Z", "running": 9999 }),
+    ] {
+        assert_v3_valid(&with("jobs", jobs.clone()), &format!("jobs {jobs}"));
+    }
+    for jobs in [
+        serde_json::json!({ "queued": 0, "queued_since": "2026-12-07T17:08:00.000Z", "running": 1 }),
+        serde_json::json!({ "queued": 3 }),
+        serde_json::json!({ "running": 2 }),
+        serde_json::json!({ "queued": 3, "queued_since": "42m", "running": 2 }),
+        serde_json::json!({ "queued": 3, "queued_since": 1796720394000_i64, "running": 2 }),
+        serde_json::json!({ "queued": 3, "queued_since": "2026-12-07", "running": 2 }),
+        serde_json::json!("3 queued, oldest 42m"),
+        serde_json::json!([3, 2]),
+    ] {
+        assert_v3_refused(&with("jobs", jobs.clone()), &format!("jobs {jobs}"));
+    }
+
+    // Runners: the slots busy and idle out of all there should be, at least one.
+    for runners in [
+        serde_json::json!({ "busy": 0, "idle": 0, "total": 1 }),
+        serde_json::json!({ "busy": 9999, "idle": 0, "total": 9999 }),
+    ] {
+        assert_v3_valid(
+            &with("runners", runners.clone()),
+            &format!("runners {runners}"),
+        );
+    }
+    for runners in [
+        serde_json::json!({ "busy": 0, "idle": 0, "total": 0 }),
+        serde_json::json!({ "busy": 2, "idle": 1 }),
+        serde_json::json!({ "busy": 2, "total": 4 }),
+        serde_json::json!({ "idle": 1, "total": 4 }),
+        serde_json::json!("2/4 busy"),
+    ] {
+        assert_v3_refused(
+            &with("runners", runners.clone()),
+            &format!("runners {runners}"),
+        );
+    }
+
+    // Every count is a whole number from 0 to 9999, as everywhere in the feed.
+    for (part, member) in [
+        ("jobs", "queued"),
+        ("jobs", "running"),
+        ("runners", "busy"),
+        ("runners", "idle"),
+        ("runners", "total"),
+    ] {
+        for bad in [
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("3"),
+            serde_json::json!(10000),
+            Value::Null,
+        ] {
+            let doc = ci_with(&|s| {
+                s[part][member] = bad.clone();
+            });
+            assert_v3_refused(&doc, &format!("{part}.{member} {bad}"));
+        }
+    }
+
+    // Neither has room for a name: no job, workflow, runner or repo.
+    for part in ["jobs", "runners"] {
+        for member in [
+            "name", "repo", "label", "labels", "runner", "job", "workflow", "holder", "text",
+            "oldest", "offline",
+        ] {
+            let doc = ci_with(&|s| {
+                s[part][member] = "smoke (driver)".into();
+            });
+            assert_v3_refused(&doc, &format!("{part}.{member}"));
+        }
+    }
+
+    // They are counts of a read, so they come only with the green count: a section that was never
+    // read carries neither, and last known ones say since when, as the rows do.
+    for part in ["jobs", "runners"] {
+        let unread = ci_with(&|s| {
+            s.remove("stale_since");
+            s.remove("green");
+            s.insert("rows".to_string(), serde_json::json!([]));
+            let other = if part == "jobs" { "runners" } else { "jobs" };
+            s.remove(other);
+        });
+        assert_v3_refused(&unread, &format!("{part} in a CI section never read"));
+        let unstamped = ci_with(&|s| {
+            s.remove("stale_since");
+            s.insert("rows".to_string(), serde_json::json!([]));
+        });
+        assert_v3_refused(
+            &unstamped,
+            &format!("last known {part} with no stale_since"),
+        );
+    }
+
+    let longest = v3_example("docket-longest.json");
+    let ci = &longest["sections"][section(&longest, "ci")];
+    assert_eq!(
+        (&ci["jobs"]["queued"], &ci["jobs"]["running"]),
+        (&9999.into(), &9999.into())
+    );
+    assert_eq!(
+        (&ci["runners"]["busy"], &ci["runners"]["total"]),
+        (&9999.into(), &9999.into())
+    );
+    let green = v3_example("ci-all-green.json");
+    let ci = &green["sections"][section(&green, "ci")];
+    assert_eq!(ci["jobs"], serde_json::json!({ "queued": 0, "running": 0 }));
+    assert_eq!(
+        ci["runners"],
+        serde_json::json!({ "busy": 0, "idle": 7, "total": 7 })
+    );
 }
 
 #[test]
@@ -1261,6 +1418,11 @@ fn no_member_or_text_of_the_v3_feed_has_room_for_a_holder_slot_owner_or_waiter()
     for (s, section) in full["sections"].as_array().unwrap().iter().enumerate() {
         places.push(format!("/sections/{s}"));
         texts.push(format!("/sections/{s}/error"));
+        for part in ["jobs", "runners"] {
+            if section.get(part).is_some() {
+                places.push(format!("/sections/{s}/{part}"));
+            }
+        }
         for (r, _) in section["rows"]
             .as_array()
             .map(Vec::as_slice)
