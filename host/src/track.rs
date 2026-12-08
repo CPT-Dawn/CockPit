@@ -136,18 +136,79 @@ impl Beats {
     }
 }
 
+/// A button on the player whose track the Snapshots carry, as MPRIS names its method.
+#[derive(Clone, Copy, Debug)]
+pub enum Button {
+    PlayPause,
+    Next,
+    Previous,
+}
+
+impl Button {
+    fn method(self) -> &'static str {
+        match self {
+            Button::PlayPause => "PlayPause",
+            Button::Next => "Next",
+            Button::Previous => "Previous",
+        }
+    }
+}
+
+/// Presses the buttons of the player the watcher follows, the one whose track the Snapshots
+/// carry. It reaches no other player.
+#[derive(Clone)]
+pub struct Remote {
+    /// The watcher's session bus, once it has connected.
+    bus: Arc<Mutex<Option<Connection>>>,
+    following: Following,
+}
+
+impl Remote {
+    /// Calls `button`'s method on the followed player, waiting for its answer at most as long as
+    /// the watcher waits on a player, or says in a few words why not. With no player followed it
+    /// calls nothing.
+    pub fn press(&self, button: Button) -> Result<(), String> {
+        let bus = self.bus.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (Some(bus), Some(owner)) = (bus, self.following.get()) else {
+            return Err("nothing playing".to_string());
+        };
+        bus.call_method(
+            Some(owner.as_str()),
+            PLAYER_PATH,
+            Some(PLAYER_IFACE),
+            button.method(),
+            &(),
+        )
+        .map(drop)
+        .map_err(|e| {
+            eprintln!(
+                "cockpit-host: {owner} did not take {}: {e}",
+                button.method()
+            );
+            "the player did not answer".to_string()
+        })
+    }
+}
+
 /// Calls `report` with the track on the session bus each time it changes, on its own thread,
-/// until `report` returns false. Without a session bus there is never a track.
-pub fn watch(report: impl Fn(Option<Track>) -> bool + Send + 'static) -> Beats {
+/// until `report` returns false. Without a session bus there is never a track, nor a player to
+/// press a button on.
+pub fn watch(report: impl Fn(Option<Track>) -> bool + Send + 'static) -> (Beats, Remote) {
     let (inbox, heard) = mpsc::channel();
     let beats = Beats(inbox.clone());
+    let remote = Remote {
+        bus: Arc::default(),
+        following: Following::default(),
+    };
+    let (slot, following) = (remote.bus.clone(), remote.following.clone());
     thread::spawn(move || {
-        if let Err(e) = follow(&report, inbox, heard) {
+        if let Err(e) = follow(&report, inbox, heard, &slot, following.clone()) {
             eprintln!("cockpit-host: no playing track: {e}");
+            following.set(None);
             report(None);
         }
     });
-    beats
+    (beats, remote)
 }
 
 /// One player as its signals and answers left it.
@@ -299,10 +360,13 @@ fn follow(
     report: &dyn Fn(Option<Track>) -> bool,
     inbox: Sender<Heard>,
     heard: Receiver<Heard>,
+    slot: &Mutex<Option<Connection>>,
+    following: Following,
 ) -> zbus::Result<()> {
     let bus = zbus::blocking::connection::Builder::session()?
         .method_timeout(ANSWER)
         .build()?;
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(bus.clone());
     let dbus = DBusProxy::new(&bus)?;
     let owners = MatchRule::builder()
         .msg_type(Type::Signal)
@@ -336,7 +400,7 @@ fn follow(
         clock: 0,
         questions: HashMap::new(),
         due: BTreeMap::new(),
-        following: Following::default(),
+        following,
     };
     let (forward, fence) = (watcher.inbox.clone(), watcher.fence.clone());
     thread::spawn(move || {
@@ -404,6 +468,10 @@ struct Following(Arc<Mutex<Option<String>>>);
 impl Following {
     fn set(&self, owner: Option<&str>) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = owner.map(str::to_string);
+    }
+
+    fn get(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn is(&self, owner: &str) -> bool {
