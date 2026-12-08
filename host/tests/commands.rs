@@ -235,3 +235,72 @@ fn a_version_written_as_1_0_is_version_1() {
     );
     assert_eq!(rig.fan_speed(), "100,100");
 }
+
+#[test]
+fn numbers_are_read_exactly_as_the_schema_compares_them() {
+    let rig = rig_with_fans();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+    app.catch_up();
+    let mut answer = |line: String| {
+        app.send(&line);
+        sent_at_once(&mut app)["answer"].clone()
+    };
+
+    // A version equal to 1 however it is written is version 1; one a hair off it is not, though a
+    // double would round it to 1.
+    for (version, wanted) in [
+        ("1e0", Value::Null),
+        ("10e-1", Value::Null),
+        ("0.1E+1", Value::Null),
+        ("1.0000000000000001", "unknown version".into()),
+        ("0.99999999999999999", "unknown version".into()),
+        ("1e400", "unknown version".into()),
+    ] {
+        let line = format!(r#"{{"version":{version},"id":"v","command":"fan_mode","mode":"max"}}"#);
+        assert_eq!(answer(line)["error"], wanted, "version {version}");
+    }
+    // The same for a value's range: the volume goes up to 1 and not a hair past it.
+    for (level, wanted) in [
+        ("1", "not supported yet"),
+        ("1.000", "not supported yet"),
+        ("-0", "not supported yet"),
+        ("1.0000000000000001", "value out of range"),
+        ("-1e-400", "value out of range"),
+    ] {
+        let line = format!(r#"{{"version":1,"id":"l","command":"volume","level":{level}}}"#);
+        assert_eq!(answer(line)["error"], wanted, "level {level}");
+    }
+}
+
+#[test]
+fn a_flood_of_commands_answers_each_one_it_keeps_in_turn_and_the_link_lives_on() {
+    let rig = rig_with_fans();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+    app.catch_up();
+
+    let flood: Vec<String> = (0..500)
+        .map(|n| format!(r#"{{"version":1,"id":"f{n}","command":"next"}}"#))
+        .collect();
+    app.send(&flood.join("\n"));
+
+    let mut answered = Vec::new();
+    while let Some(line) = app.next_line(Duration::from_secs(1)) {
+        let snapshot = check_snapshot(&line);
+        let id = snapshot["answer"]["id"].as_str().unwrap().to_string();
+        if answered.last() != Some(&id) {
+            answered.push(id);
+        }
+    }
+    let numbers: Vec<u32> = answered.iter().map(|id| id[1..].parse().unwrap()).collect();
+    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "{answered:?}");
+    assert_eq!(numbers.first(), Some(&0));
+
+    app.send(r#"{"version":1,"id":"after","command":"fan_mode","mode":"max"}"#);
+    assert_eq!(sent_at_once(&mut app)["answer"]["id"], "after");
+}
