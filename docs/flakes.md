@@ -2,6 +2,10 @@
 
 Every flaky failure seen in CI or locally, newest first: the date, what failed, why, and what was done.
 
+- 2026-12-08 · CI "app JVM tests" on PR #72 · the Robolectric artifact download failed at `MavenArtifactFetcher.java:129`, the same class as the Maven Central 429s logged below. Not related to the change; re-running the failed job passed.
+
+- 2026-12-08 · CI "deploy script" on PR #68 (#56), run 47952296683 · `deploy` tests failed with "beforeEach/afterEach hook timed out": the file's `beforeAll` runs `keytool -genkeypair` for its signing key, and on a slow runner keytool's JVM took longer than bun's default 5 s hook timeout. Not related to the change (#56 touched only `gate:host` in package.json); re-running the job passed. The hook now has the same 30 s allowance as `release-key.test.ts`.
+
 - 2026-12-07 · CI "deploy script" on PR #39 (#38) · `release-key` test "stores a working release key and its password in the 1Password item" timed out at bun's default 5 s. Each test starts keytool's JVM to make and check an RSA key, which runs close to 5 s on a CI runner. The file now sets a 30 s default timeout.
 
 - 2026-12-07 · CI "host and contract" on PR #33 (#29) · `feed` test `keeps_the_last_good_feed_and_marks_it_stale_when_factory_fails` saw the fake factory's two runs 29.992 s apart. The Host spaces runs 30 s apart from its own start time, but the fake stamps each run when its process starts, so spawn latency shifts both stamps by different amounts. The assertion now allows 100 ms for that.

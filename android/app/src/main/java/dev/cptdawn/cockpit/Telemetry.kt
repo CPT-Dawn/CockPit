@@ -5,7 +5,7 @@ import java.time.Duration
 import java.time.Instant
 
 /** How much of each reading's past the panel keeps and draws. */
-val HISTORY_WINDOW: Duration = Duration.ofMinutes(10)
+val HISTORY_WINDOW: Duration = Duration.ofMinutes(5)
 
 /**
  * The system readings as the panel draws them: each one's history over [window], and the glide
@@ -59,6 +59,9 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
 
     /** Where the playing track has got to, for the media panel's playback bar. */
     val playback = Playback()
+
+    /** The sound deck's glow in the playing track's colours. */
+    val glow = AlbumGlow()
 
     /** The glide the usage bar of the bar feed's [row]th row in its [section]th section follows; null where that row is not a meter. */
     fun feedMeter(section: Int, row: Int): Glide? = meterGlides[meterKey(section, row)]
@@ -130,6 +133,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         heardDisks(at, readings.disks, over)
         heardFeed(readings.feed, over)
         playback.heard(readings.track, nanos)
+        glow.heard(readings.track)
         networkScale.aim(niceCeiling(maxOf(receive.history.max(), transmit.history.max())))
         diskScale.aim(niceCeiling(maxOf(read.history.max(), write.history.max())))
     }
@@ -142,6 +146,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
         networkScale.step(seconds)
         diskScale.step(seconds)
         playback.step(seconds)
+        glow.step(seconds)
     }
 
     private val fixed = listOf(cpu, cpuTemperature, ram, ramUsed, ramAvailable, gpu, gpuTemperature, vram, vramUsed, receive, transmit, read, write)

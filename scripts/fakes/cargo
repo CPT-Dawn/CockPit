@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Fake cargo for the install test: records the call and leaves a stand-in release binary.
+set -eu
+printf '%s\n' "$*" >> "${FAKE_LOG:?}/cargo"
+mkdir -p target/release
+echo "not really a Host" > target/release/cockpit-host

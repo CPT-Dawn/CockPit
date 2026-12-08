@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Fake wpctl for the Host's tests: the default output lives in FAKE_SOUND_DIR as files: `volume`
+# (such as 0.40; without it the PC has no default output), `name` and `muted` (there while
+# muted); it is node 59, which `inspect` names. Each call is logged to `calls`. A set changes the
+# files and, as PipeWire would, tells the fake subscriber (fake-pactl) through `events`. With
+# `fail` there, every set fails; with `unreadable` there, every read fails; with `delay` there,
+# each set first sleeps that many seconds.
+set -u
+dir="${FAKE_SOUND_DIR:?FAKE_SOUND_DIR is not set}"
+echo "$*" >> "$dir/calls"
+sink='@DEFAULT_AUDIO_SINK@'
+no_sink() { echo "Translate ID error: '$sink' is not a valid ID" >&2; exit 1; }
+unreadable() { [ -f "$dir/unreadable" ] && { echo "fake wpctl: told to fail reads" >&2; exit 1; }; return 0; }
+changed() { echo "Event 'change' on sink #59" >> "$dir/events"; }
+settle() {
+  [ -f "$dir/delay" ] && sleep "$(cat "$dir/delay")"
+  [ -f "$dir/fail" ] && { echo "fake wpctl: told to fail" >&2; exit 1; }
+  return 0
+}
+case "${1:-}" in
+get-volume)
+  [ "$#" = 2 ] && { [ "$2" = "$sink" ] || [ "$2" = 59 ]; } || { echo "fake wpctl: unsupported call: $*" >&2; exit 2; }
+  [ -f "$dir/volume" ] || no_sink
+  unreadable
+  if [ -f "$dir/muted" ]; then echo "Volume: $(cat "$dir/volume") [MUTED]"; else echo "Volume: $(cat "$dir/volume")"; fi
+  ;;
+inspect)
+  [ "$#" = 2 ] && [ "$2" = "$sink" ] || { echo "fake wpctl: unsupported call: $*" >&2; exit 2; }
+  [ -f "$dir/volume" ] || no_sink
+  unreadable
+  name="$(cat "$dir/name" 2>/dev/null)"
+  echo 'id 59, type PipeWire:Interface:Node'
+  echo '    alsa.card = "2"'
+  echo "    device.profile.description = \"Profile of $name\""
+  echo '  * media.class = "Audio/Sink"'
+  echo "  * node.description = \"Fake Chipset $name\""
+  echo '  * node.name = "alsa_output.fake.HiFi__sink"'
+  [ -n "$name" ] && echo "  * node.nick = \"$name\""
+  ;;
+set-volume)
+  shift
+  limit=''
+  if [ "${1:-}" = -l ]; then limit="$2"; shift 2; fi
+  [ "$#" = 2 ] && [ "$1" = "$sink" ] || { echo "fake wpctl: unsupported call: set-volume $*" >&2; exit 2; }
+  [[ "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "fake wpctl: not a plain level: $2" >&2; exit 2; }
+  [ -f "$dir/volume" ] || no_sink
+  settle
+  awk -v v="$2" -v l="$limit" 'BEGIN { if (l != "" && v > l) v = l; printf "%.2f\n", v }' > "$dir/volume"
+  changed
+  ;;
+set-mute)
+  [ "$#" = 3 ] && [ "$2" = "$sink" ] || { echo "fake wpctl: unsupported call: $*" >&2; exit 2; }
+  [ -f "$dir/volume" ] || no_sink
+  settle
+  case "$3" in
+  1) touch "$dir/muted" ;;
+  0) rm -f "$dir/muted" ;;
+  *) echo "fake wpctl: unsupported mute: $3" >&2; exit 2 ;;
+  esac
+  changed
+  ;;
+*) echo "fake wpctl: unsupported call: $*" >&2; exit 2 ;;
+esac

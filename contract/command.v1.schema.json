@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/command.v1.schema.json",
+  "title": "CockPit Command, version 1",
+  "description": "One line the app sends up the Link the Host dialed (ADR 0002): UTF-8 JSON ended by \\n, at most 1024 bytes. A Command asks for one thing from a fixed list and carries only that thing's members; the Host refuses anything else, answering ok false, and never runs anything a Command names.",
+  "type": "object",
+  "required": [
+    "version",
+    "id",
+    "command"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "id": {
+      "description": "Chosen by the app, so it can match the Host's answer to its Command. 1 to 64 letters, digits, dots, dashes or underscores.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "command": {
+      "description": "What the Command asks for. Each takes the members named in its own branch below, and no other.",
+      "enum": [
+        "fan_mode",
+        "volume",
+        "output_mute",
+        "mic_mute",
+        "camera",
+        "play_pause",
+        "next",
+        "previous"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "const": "fan_mode"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "description": "auto hands both fans back to the firmware (fan_speed 0,0); max pins both at 100 % (100,100).",
+            "enum": [
+              "auto",
+              "max"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "const": "volume"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "level"
+        ],
+        "properties": {
+          "level": {
+            "description": "The default output's volume, from 0 to 1 (100 %), never louder.",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "enum": [
+              "output_mute",
+              "mic_mute"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "muted"
+        ],
+        "properties": {
+          "muted": {
+            "description": "output_mute: the default output; mic_mute: every capture source at once.",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "const": "camera"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "on"
+        ],
+        "properties": {
+          "on": {
+            "description": "False turns the camera off for real, through its USB authorized file.",
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  ],
+  "unevaluatedProperties": false
+}

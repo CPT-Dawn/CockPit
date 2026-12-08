@@ -25,6 +25,8 @@ function git(cwd: string, ...args: string[]) {
   sh(["git", "-c", "user.name=test", "-c", "user.email=ping@cptdawn.dev", "-c", "init.defaultBranch=main", ...args], cwd);
 }
 
+// keytool's JVM makes a 2048-bit RSA key here, which can take more than bun's default 5 s on a
+// CI runner: the same 30 s allowance as release-key.test.ts.
 beforeAll(() => {
   const keyDir = mkdtempSync(join(tmpdir(), "cockpit-key-"));
   const keystore = join(keyDir, "release.p12");
@@ -32,7 +34,7 @@ beforeAll(() => {
     "-keysize", "2048", "-validity", "1", "-dname", "CN=CockPit test", "-storepass", PASSWORD, "-keypass", PASSWORD], keyDir);
   keystoreBase64 = readFileSync(keystore).toString("base64");
   rmSync(keyDir, { recursive: true, force: true });
-});
+}, 30_000);
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "cockpit-deploy-"));

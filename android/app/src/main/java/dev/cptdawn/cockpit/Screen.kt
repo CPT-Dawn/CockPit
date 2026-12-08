@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
@@ -50,10 +51,18 @@ sealed interface Screen {
         val presence: Presence = Presence.ACTIVE,
         /** What the tablet calls out about itself (its battery); see [withTablet]. */
         val tabletAlerts: List<Alert> = emptyList(),
+        /** The tablet's own battery, for its icon; null until Android has reported it. See [withTablet]. */
+        val tabletBattery: TabletBattery? = null,
         /** The lines the Host judges its alerts by; its defaults when it sent none. */
         val thresholds: Thresholds = Thresholds(),
         /** The PC's backlight, 0 to 1, which the tablet's brightness follows; null keeps the tablet's own. */
         val pcBacklight: Double? = null,
+        /** The PC's fans; null on a PC without fan control, which then gets no fan Control. */
+        val fans: Fans? = null,
+        /** The Host's answer to the last Command on this link; null before the first. */
+        val answer: Answer? = null,
+        /** The PC's sound; null when the Host sent none (no default output, or an older Host). */
+        val sound: Sound? = null,
     ) : Screen {
         /** Everything called out, the Host's and the tablet's own: critical first, else in order. */
         val called: List<Alert>
@@ -76,6 +85,27 @@ data class Thresholds(
     /** RAM warns with less than this available, in units of 2^30 bytes. */
     val ramAvailableBelowGib: Double = 2.0,
 )
+
+/** The Fan mode, as Linuwu-Sense holds it: the firmware's own curve, or both fans pinned at full speed. */
+enum class FanMode { AUTO, MAX }
+
+/** The PC's fans: [mode] is null for a custom speed set elsewhere, a speed null when the Host could not read it. */
+data class Fans(val mode: FanMode?, val cpuRpm: Int?, val gpuRpm: Int?)
+
+/** The PC's sound deck as the Host follows it: [output] is null without a default output, [mic] without a capture source, [camera] without a camera. */
+data class Sound(val output: Output?, val mic: Mic? = null, val camera: Camera? = null)
+
+/** Every capture source at once: [muted] only while each one is, and [recording] while any app records from one. */
+data class Mic(val muted: Boolean, val recording: Boolean)
+
+/** The PC's USB camera: [on] unless the Host has turned it off for real, [inUse] while some app holds a video device open. */
+data class Camera(val on: Boolean, val inUse: Boolean)
+
+/** The PC's default output: its [name] ("Headphones"), its [volume] from 0 to 1, and whether it is [muted]. */
+data class Output(val name: String, val volume: Double, val muted: Boolean)
+
+/** The Host's answer to a Command: [id] is the Command's, null when its line carried none; [error] says why it failed. */
+data class Answer(val id: String?, val ok: Boolean, val error: String?)
 
 /** Whether someone is at the PC, as the Host learns it from Wayland and logind. */
 enum class Presence { ACTIVE, IDLE, LOCKED }
@@ -181,8 +211,11 @@ data class Alert(val tone: Tone, val text: String, val source: String = text)
 /** The alerts in the order every view shows them: the critical ones first, each tone in its own order. */
 fun List<Alert>.criticalFirst(): List<Alert> = sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
 
-/** The screen with the tablet's own [alerts] in place of the ones it had: only readings show them. */
-fun Screen.withTablet(alerts: List<Alert>): Screen = if (this is Screen.Readings) copy(tabletAlerts = alerts) else this
+/** The tablet's battery as its icon shows it: [tone] by its battery Alerts (OK when it has none), [charging] while it is on its cable. */
+data class TabletBattery(val tone: Tone, val charging: Boolean)
+
+/** The screen with the tablet's own [alerts] and [battery] in place of the ones it had: only readings show them. */
+fun Screen.withTablet(alerts: List<Alert>, battery: TabletBattery? = null): Screen = if (this is Screen.Readings) copy(tabletAlerts = alerts, tabletBattery = battery) else this
 
 data class Gpu(val loadPercent: Double?, val vramUsedBytes: Long?, val vramTotalBytes: Long?, val temperatureCelsius: Double?)
 
@@ -220,7 +253,7 @@ fun Screen.after(event: LinkEvent): Screen =
     when (event) {
         LinkEvent.Connected -> this
         LinkEvent.Lost -> Screen.LinkLost
-        is LinkEvent.Line -> read(event.text)?.let { next -> if (this is Screen.Readings) next.withTablet(tabletAlerts) else next } ?: this
+        is LinkEvent.Line -> read(event.text)?.let { next -> if (this is Screen.Readings) next.withTablet(tabletAlerts, tabletBattery) else next } ?: this
     }
 
 private fun read(line: String): Screen? {
@@ -277,7 +310,53 @@ private fun read(line: String): Screen? {
         },
         thresholds = (snapshot["thresholds"] as? JsonObject)?.let(::thresholds) ?: Thresholds(),
         pcBacklight = system.number("backlight_fraction")?.doubleOrNull?.takeIf { it.isFinite() },
+        fans = (snapshot["fans"] as? JsonObject)?.let(::fans),
+        answer = (snapshot["answer"] as? JsonObject)?.let(::answer),
+        sound = (snapshot["sound"] as? JsonObject)?.let(::sound),
     )
+}
+
+/**
+ * The sound the Host sent; an output without its name, a finite volume or its mute is none, and a
+ * volume past 1 shows as 1; a mic without its mute or its recording is none.
+ */
+private fun sound(sound: JsonObject): Sound {
+    val output = (sound["output"] as? JsonObject)?.let { output ->
+        val name = output.text("name")?.takeIf { it.isNotBlank() }
+        val volume = output.number("volume")?.doubleOrNull?.takeIf { it.isFinite() }
+        val muted = output.number("muted")?.booleanOrNull
+        if (name == null || volume == null || muted == null) null else Output(name, volume.coerceIn(0.0, 1.0), muted)
+    }
+    val mic = (sound["mic"] as? JsonObject)?.let { mic ->
+        val muted = mic.number("muted")?.booleanOrNull
+        val recording = mic.number("recording")?.booleanOrNull
+        if (muted == null || recording == null) null else Mic(muted, recording)
+    }
+    // A camera without both its members is none.
+    val camera = (sound["camera"] as? JsonObject)?.let { camera ->
+        val on = camera.number("on")?.booleanOrNull
+        val inUse = camera.number("in_use")?.booleanOrNull
+        if (on == null || inUse == null) null else Camera(on, inUse)
+    }
+    return Sound(output, mic, camera)
+}
+
+/** The fans the Host sent; a mode the app does not know reads as a custom speed. */
+private fun fans(fans: JsonObject): Fans =
+    Fans(
+        mode = when (fans.text("mode")) {
+            "auto" -> FanMode.AUTO
+            "max" -> FanMode.MAX
+            else -> null
+        },
+        cpuRpm = fans.number("cpu_rpm")?.intOrNull,
+        gpuRpm = fans.number("gpu_rpm")?.intOrNull,
+    )
+
+/** The Host's answer, or null without its ok. */
+private fun answer(answer: JsonObject): Answer? {
+    val ok = answer.number("ok")?.booleanOrNull ?: return null
+    return Answer(answer.text("id"), ok, answer.text("error"))
 }
 
 /** The Host's thresholds; one missing or not a finite number keeps its default. */

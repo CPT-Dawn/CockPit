@@ -21,6 +21,43 @@ class ScreenTest {
     }
 
     @Test
+    fun aSnapshotCarriesTheFansAndTheAnswerToTheLastCommand() {
+        fun read(path: String) = Screen.LinkLost.after(LinkEvent.Line(example(path))) as Screen.Readings
+
+        val full = read("v1/full.json")
+        assertEquals(Fans(mode = FanMode.AUTO, cpuRpm = 2650, gpuRpm = 2900), full.fans)
+        assertEquals(Answer(id = "c41", ok = false, error = "cannot write fan_speed"), full.answer)
+        assertEquals(FanMode.MAX, read("v1/standby.json").fans?.mode)
+        // A PC without fan control, and a link that has sent no Command.
+        assertEquals(null, read("v1/readings-missing.json").fans)
+        assertEquals(null, read("v1/readings-missing.json").answer)
+    }
+
+    @Test
+    fun aSnapshotCarriesTheDefaultOutput() {
+        fun read(path: String) = Screen.LinkLost.after(LinkEvent.Line(example(path))) as Screen.Readings
+        fun withSound(sound: String) = Screen.LinkLost.after(LinkEvent.Line(example("v1/readings-missing.json").trimEnd().removeSuffix("}") + ""","sound":$sound}""")) as Screen.Readings
+
+        assertEquals(Sound(output = Output(name = "Headphones", volume = 0.4, muted = false), mic = Mic(muted = false, recording = true), camera = Camera(on = true, inUse = false)), read("v1/full.json").sound)
+        assertEquals(true, read("v1/standby.json").sound?.output?.muted)
+        // A PC without a default output, or a Host before it.
+        assertEquals(null, read("v1/readings-missing.json").sound)
+        assertEquals(Sound(output = null), withSound("""{}""").sound)
+        // An output without its name, volume or mute is none; a volume past 1 shows as 1.
+        assertEquals(Sound(output = null), withSound("""{"output":{"volume":0.5,"muted":false}}""").sound)
+        assertEquals(Sound(output = null), withSound("""{"output":{"name":"Speakers","volume":"0.5","muted":false}}""").sound)
+        assertEquals(Output("Speakers", 1.0, true), withSound("""{"output":{"name":"Speakers","volume":1.5,"muted":true}}""").sound?.output)
+        // The mic without an output, and a mic without its mute or its recording, which is none.
+        assertEquals(Sound(output = null, mic = Mic(muted = true, recording = false)), withSound("""{"mic":{"muted":true,"recording":false}}""").sound)
+        assertEquals(Sound(output = null), withSound("""{"mic":{"muted":true}}""").sound)
+        assertEquals(Sound(output = null), withSound("""{"mic":{"muted":"yes","recording":false}}""").sound)
+        // The camera, with both its members, or none.
+        assertEquals(Camera(on = true, inUse = true), withSound("""{"camera":{"on":true,"in_use":true}}""").sound?.camera)
+        assertEquals(null, withSound("""{"camera":{"on":false}}""").sound?.camera)
+        assertEquals(null, withSound("""{"camera":{"on":"false","in_use":false}}""").sound?.camera)
+    }
+
+    @Test
     fun aFullV1SnapshotShowsEverySystemReading() {
         val screen = Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings
 
@@ -223,6 +260,16 @@ class ScreenTest {
         assertEquals(listOf("agy 99%", "CI runners 9/10 busy", "Tablet battery 47 °C"), next.called.map { it.text })
         assertEquals(listOf("agy 99%", "CI runners 9/10 busy"), (next.withTablet(emptyList()) as Screen.Readings).called.map { it.text })
         assertEquals(Screen.LinkLost, Screen.LinkLost.withTablet(hot))
+    }
+
+    @Test
+    fun theTabletsBatteryOutlivesEachSnapshot() {
+        val warm = TabletBattery(Tone.WARN, charging = true)
+        val first = (Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings).withTablet(emptyList(), warm)
+        val next = first.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings
+        assertEquals(warm, next.tabletBattery)
+        // A new link's first Snapshot has none until the tablet's own reading joins it again.
+        assertEquals(null, (Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings).tabletBattery)
     }
 
     @Test

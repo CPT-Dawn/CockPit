@@ -1,5 +1,6 @@
 package dev.cptdawn.cockpit.panel
 
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
@@ -21,6 +22,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -37,7 +39,11 @@ class LayoutAudit {
     internal class Placed(val text: String, val area: Area?, val screen: Area?) {
         var bounds: Rect? = null
         var cutShort = false
+        var color: Color = Color.Unspecified
     }
+
+    /** A text on screen: where it sits once laid out, and the colour it is drawn in (Unspecified where the audit cannot tell). */
+    data class Shown(val text: String, val bounds: Rect?, val color: Color)
 
     /** Where a panel or the screen sits, once laid out; a [round] area is the circle inscribed in its bounds. */
     class Area(val round: Boolean = false) {
@@ -45,13 +51,27 @@ class LayoutAudit {
     }
 
     private val shown = LinkedHashSet<Placed>()
+    private val marked = LinkedHashSet<Placed>()
 
     internal fun add(placed: Placed) = shown.add(placed)
 
     internal fun remove(placed: Placed) = shown.remove(placed)
 
+    internal fun mark(placed: Placed) = marked.add(placed)
+
+    internal fun unmark(placed: Placed) = marked.remove(placed)
+
+    /** Every mark drawn now: what the view shows without words, such as a glow or an icon (see [auditedMark]). */
+    fun marks(): List<String> = marked.map { it.text }
+
+    /** Where the mark [name] sits on screen, once laid out. */
+    fun markBounds(name: String): Rect? = marked.firstOrNull { it.text == name }?.bounds
+
     /** Every text on screen now. */
     fun texts(): List<String> = shown.map { it.text }
+
+    /** Every text on screen now, with where it sits and its colour. */
+    fun shown(): List<Shown> = shown.map { Shown(it.text, it.bounds, it.color) }
 
     /** Every text on screen now that must stay inside a ring (see [Area.round]). */
     fun ringed(): List<String> = shown.filter { it.area?.round == true }.map { it.text }
@@ -63,7 +83,7 @@ class LayoutAudit {
     fun bounds(text: String, ringed: Boolean): Rect? = shown.firstOrNull { it.text == text && (it.area?.round == true) == ringed }?.bounds
 
     fun problems(): List<String> =
-        shown.mapNotNull { p ->
+        (shown + marked).mapNotNull { p ->
             val bounds = p.bounds ?: return@mapNotNull "'${p.text}' was never laid out"
             when {
                 p.cutShort -> "'${p.text}' is cut short"
@@ -112,13 +132,30 @@ internal fun auditedText(text: String, overflows: Boolean = false): Modifier {
     return Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
 }
 
-/** One line of text in a panel, ellipsised if it must be; a test's audit records whether it fits. */
+/**
+ * Records, for a test's audit, a mark drawn without words ([name] says what it shows, such as
+ * "battery:warn:charging"); a [contained] one must stay inside its panel and the screen. Nothing on the tablet.
+ */
 @Composable
-fun Txt(text: String, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false) = Txt(AnnotatedString(text), style, modifier, shrink)
+internal fun auditedMark(name: String, contained: Boolean = true): Modifier {
+    val audit = LocalAudit.current ?: return Modifier
+    val area = if (contained) LocalArea.current else null
+    val screen = if (contained) LocalScreen.current else null
+    val placed = remember(name) { LayoutAudit.Placed(name, area, screen) }
+    DisposableEffect(placed) {
+        audit.mark(placed)
+        onDispose { audit.unmark(placed) }
+    }
+    return Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
+}
 
-/** As above; with [shrink], text too long for its room steps down to 80 % of its size before it is ellipsised. */
+/** One line of text in a panel (or up to [lines], wrapped), ellipsised if it must be; a test's audit records whether it fits. */
 @Composable
-fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false) {
+fun Txt(text: String, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false, lines: Int = 1) = Txt(AnnotatedString(text), style, modifier, shrink, lines)
+
+/** As above; with [shrink], a single line too long for its room steps down to 80 % of its size before it is ellipsised. */
+@Composable
+fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, shrink: Boolean = false, lines: Int = 1) {
     val audit = LocalAudit.current
     var audited: Modifier = Modifier
     var onLayout: (TextLayoutResult) -> Unit = {}
@@ -126,6 +163,7 @@ fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, 
         val area = LocalArea.current
         val screen = LocalScreen.current
         val placed = remember(text.text) { LayoutAudit.Placed(text.text, area, screen) }
+        placed.color = style.color
         DisposableEffect(placed) {
             audit.add(placed)
             onDispose { audit.remove(placed) }
@@ -133,9 +171,44 @@ fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, 
         audited = Modifier.onGloballyPositioned { placed.bounds = it.rectInRoot() }
         onLayout = { placed.cutShort = it.hasVisualOverflow }
     }
-    val autoSize = if (shrink) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
+    val autoSize = if (shrink && lines == 1) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
     val hidden = if (LocalPass.current == Pass.LIVE) Modifier.drawWithContent { } else Modifier
-    BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
+    BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = lines, softWrap = lines > 1, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
+}
+
+/**
+ * One line of a name of any length, such as a track's title or an output's: whole when it fits its
+ * room, stepping down to 80 % of its size as [Txt] does; longer, it is cut on purpose to the longest
+ * start that fits at that size, ending in an ellipsis, so it never runs past its room.
+ */
+@Composable
+fun NameTxt(name: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val room = constraints.maxWidth
+        val smallest = style.copy(fontSize = style.fontSize * 0.8f)
+        val shown = remember(name, style, room) {
+            fitted(name, room) { measurer.measure(withGlyphs(it), smallest, maxLines = 1, softWrap = false).size.width }
+        }
+        Txt(withGlyphs(shown), style, shrink = true)
+    }
+}
+
+/** [name] whole when [width] says it fits [room], else its longest start that fits with an ellipsis after it. */
+internal fun fitted(name: String, room: Int, width: (String) -> Int): String {
+    if (width(name) <= room) return name
+    fun cut(length: Int): String {
+        // Never between the halves of a surrogate pair.
+        val end = if (length > 0 && name[length - 1].isHighSurrogate()) length - 1 else length
+        return name.take(end).trimEnd() + "…"
+    }
+    var fits = 0
+    var tooLong = name.length
+    while (tooLong - fits > 1) {
+        val mid = (fits + tooLong) / 2
+        if (width(cut(mid)) <= room) fits = mid else tooLong = mid
+    }
+    return cut(fits)
 }
 
 /** A Nerd Font glyph's ink at [fontSizePx], from its pen position: its advance does not hold it. */

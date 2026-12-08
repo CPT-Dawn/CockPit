@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
@@ -31,7 +33,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dev.cptdawn.cockpit.Alert
+import dev.cptdawn.cockpit.Camera
 import dev.cptdawn.cockpit.Chip
+import dev.cptdawn.cockpit.FanMode
 import dev.cptdawn.cockpit.Presence
 import dev.cptdawn.cockpit.Screen
 import dev.cptdawn.cockpit.Telemetry
@@ -70,13 +74,12 @@ private fun tiles(count: Int): List<Area> =
     }
 
 private val standbyClock = Type.clock.copy(fontSize = 176.sp, letterSpacing = (-0.04).em)
-private val standbySeconds = Type.seconds.copy(fontSize = 52.sp)
 private val glanceText = Type.title.copy(fontSize = 24.sp, fontFeatureSettings = "tnum")
 private val glanceGlyph = Type.feedValue.copy(fontSize = 20.sp)
 
 /**
  * Standby, while the PC is idle or locked: the clock large, the factory's glances on glass tiles,
- * and the alerts; nothing else moves but the seconds and the alerts' breath, at most 30 times a
+ * and the alerts; nothing else moves but the minutes and the alerts' breath, at most 30 times a
  * second. The window's brightness drops with it (see View).
  */
 @Composable
@@ -88,7 +91,7 @@ fun StandbyView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = 
     val areas = remember(shown.size + more.coerceAtMost(1)) { tiles(shown.size + more.coerceAtMost(1)) }
     CompositionLocalProvider(LocalMotion provides motion) {
         DesignFrame(areas, accented = emptyList(), hostSeconds = readings.time.epochSecond, ambient = false) {
-            Status(readings.presence)
+            Status(readings.presence, fansMax = readings.fans?.mode == FanMode.MAX, micLive = readings.sound?.mic?.recording == true, camera = readings.sound?.camera)
             StandbyClock(clockText(readings, zone), dateText(readings, zone))
             if (areas.isNotEmpty()) GlancesHeader(stale = readings.feed?.stale == true)
             shown.forEachIndexed { i, chip -> GlanceTile(chip, areas[i]) }
@@ -110,7 +113,7 @@ private fun Block(area: Area, alignment: Alignment = Alignment.TopStart, content
 
 /** Why the CockPit stands by, with a slow beacon so a dim screen still reads as alive. */
 @Composable
-private fun Status(presence: Presence) {
+private fun Status(presence: Presence, fansMax: Boolean, micLive: Boolean, camera: Camera?) {
     val motion = LocalMotion.current
     Block(StandbyGrid.status) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -127,35 +130,36 @@ private fun Status(presence: Presence) {
             Txt("STANDBY", Type.label.copy(color = Palette.mint.copy(alpha = 0.9f)))
             Txt("  ·  ", Type.label.copy(color = Palette.faint))
             Txt(if (presence == Presence.LOCKED) "PC LOCKED" else "PC IDLE", Type.label.copy(color = Palette.muted))
+            if (fansMax) {
+                Spacer(Modifier.width(14.dp))
+                MaxFanIcon(Modifier.size(14.dp).semantics { contentDescription = "Fans on Max" })
+            }
+            if (micLive) {
+                Spacer(Modifier.width(14.dp))
+                LiveMicIcon(Modifier.size(14.dp).semantics { contentDescription = "Mic live" })
+            }
+            if (camera != null && (camera.on || camera.inUse)) {
+                Spacer(Modifier.width(14.dp))
+                CameraIcon(camera.inUse, Modifier.size(14.dp).semantics { contentDescription = if (camera.inUse) "Camera in use" else "Camera on" })
+            }
         }
     }
 }
 
-/** The time large, the seconds rolling beside it, the date under both. */
+/** The time large, hours and minutes, the date under it. */
 @Composable
 private fun StandbyClock(time: String, date: String) {
     Block(StandbyGrid.clock, Alignment.TopCenter) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                val density = LocalDensity.current
-                val hm = time.substring(0, 5)
-                val big = rememberGlyphs(standbyClock)
-                Rolling(
-                    hm,
-                    standbyClock,
-                    with(density) { Modifier.size(big.width("00:00").toDp(), big.inkHeight.toDp()) }.then(auditedText(hm)),
-                    color = Palette.text.copy(alpha = 0.92f),
-                    alpha = { i -> if (i == 2) 0.6f else 1f },
-                )
-                val seconds = ":" + time.substring(6, 8)
-                val small = rememberGlyphs(standbySeconds)
-                Rolling(
-                    seconds,
-                    standbySeconds,
-                    with(density) { Modifier.padding(start = 14.dp).size(small.width(":00").toDp(), small.inkHeight.toDp()) }.then(auditedText(seconds)),
-                    color = Palette.mint.copy(alpha = 0.8f),
-                )
-            }
+            val density = LocalDensity.current
+            val big = rememberGlyphs(standbyClock)
+            Rolling(
+                time,
+                standbyClock,
+                with(density) { Modifier.size(big.width("00:00").toDp(), big.inkHeight.toDp()) }.then(auditedText(time)),
+                color = Palette.text.copy(alpha = 0.92f),
+                alpha = { i -> if (i == 2) 0.6f else 1f },
+            )
             Spacer(Modifier.height(30.dp))
             Txt(date, Type.title.copy(color = Palette.dim, fontWeight = FontWeight.Light, letterSpacing = 0.04.em))
         }

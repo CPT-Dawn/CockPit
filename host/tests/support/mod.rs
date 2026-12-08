@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -117,8 +117,12 @@ impl Rig {
             )
             .unwrap();
         }
-        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake-adb");
-        fs::copy(fake, rig.bin().join("adb")).unwrap();
+        let support = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support");
+        fs::copy(support.join("fake-adb"), rig.bin().join("adb")).unwrap();
+        // Never the PC's own PipeWire: the fakes give it no default output until a test does.
+        fs::create_dir_all(rig.sound_dir()).unwrap();
+        fs::copy(support.join("fake-wpctl"), rig.bin().join("wpctl")).unwrap();
+        fs::copy(support.join("fake-pactl"), rig.bin().join("pactl")).unwrap();
         rig.set_devices(&[]);
         rig.write_config(&rig.base_config());
         rig
@@ -136,6 +140,153 @@ impl Rig {
     pub fn config(&self) -> PathBuf {
         self.dir.path().join("host.toml")
     }
+    /// Where the fake `wpctl` keeps the default output, and logs its calls.
+    pub fn sound_dir(&self) -> PathBuf {
+        self.dir.path().join("sound")
+    }
+
+    /// Gives the PC a default output named `name` at `volume` (as wpctl writes it, such as
+    /// "0.40"), muted or not, without telling the subscriber.
+    pub fn write_output(&self, name: &str, volume: &str, muted: bool) {
+        let dir = self.sound_dir();
+        fs::write(dir.join("name"), name).unwrap();
+        fs::write(dir.join("volume"), volume).unwrap();
+        if muted {
+            fs::write(dir.join("muted"), "").unwrap();
+        } else {
+            let _ = fs::remove_file(dir.join("muted"));
+        }
+    }
+
+    /// Changes the default output as a change made on the PC does: PipeWire tells its subscribers.
+    pub fn change_output(&self, name: &str, volume: &str, muted: bool) {
+        self.write_output(name, volume, muted);
+        let mut events = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(self.sound_dir().join("events"))
+            .unwrap();
+        writeln!(events, "Event 'change' on sink #59").unwrap();
+    }
+
+    /// Turns one of the fake `wpctl`'s flag files on or off: "fail" fails every set, "unreadable"
+    /// every read.
+    pub fn set_sound_flag(&self, name: &str, on: bool) {
+        let path = self.sound_dir().join(name);
+        if on {
+            fs::write(path, "").unwrap();
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    /// Makes each new subscriber start hearing PipeWire only `seconds` after it starts.
+    pub fn delay_subscribing(&self, seconds: f64) {
+        fs::write(self.sound_dir().join("register-delay"), seconds.to_string()).unwrap();
+    }
+
+    /// Makes each set the fake `wpctl` is asked for take `seconds` first.
+    pub fn delay_sound_sets(&self, seconds: f64) {
+        fs::write(self.sound_dir().join("delay"), seconds.to_string()).unwrap();
+    }
+
+    /// Every `wpctl` call so far, as its arguments.
+    pub fn wpctl_calls(&self) -> Vec<String> {
+        fs::read_to_string(self.sound_dir().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// Gives the PC these sources, each its index, its name and whether it is muted, without telling
+    /// the subscriber. A capture source's name is `alsa_input.…`; an output's monitor ends in
+    /// `.monitor`, as PipeWire names them.
+    pub fn write_sources(&self, sources: &[(u32, &str, bool)]) {
+        let dir = self.sound_dir();
+        let mut list = String::new();
+        for (index, name, muted) in sources {
+            list.push_str(&format!("{index} {name}\n"));
+            let flag = dir.join(format!("source-muted-{name}"));
+            if *muted {
+                fs::write(flag, "").unwrap();
+            } else {
+                let _ = fs::remove_file(flag);
+            }
+        }
+        fs::write(dir.join("sources"), list).unwrap();
+    }
+
+    /// Changes the PC's sources as a change made on the PC does: PipeWire tells its subscribers.
+    pub fn change_sources(&self, sources: &[(u32, &str, bool)]) {
+        self.write_sources(sources);
+        let mut events = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(self.sound_dir().join("events"))
+            .unwrap();
+        writeln!(
+            events,
+            "Event 'change' on source #{}",
+            sources.first().map_or(0, |s| s.0)
+        )
+        .unwrap();
+    }
+
+    /// Whether the source `name` is muted now.
+    pub fn source_muted(&self, name: &str) -> bool {
+        self.sound_dir()
+            .join(format!("source-muted-{name}"))
+            .exists()
+    }
+
+    /// Makes the streams recording from the PC's sources these, each its stream's index and its
+    /// source's, and tells the subscriber, as PipeWire does when an app starts or stops recording.
+    pub fn record_from(&self, streams: &[(u32, u32)]) {
+        let dir = self.sound_dir();
+        let list: String = streams
+            .iter()
+            .map(|(index, source)| format!("{index} {source}\n"))
+            .collect();
+        fs::write(dir.join("source-outputs"), list).unwrap();
+        let mut events = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(dir.join("events"))
+            .unwrap();
+        writeln!(
+            events,
+            "Event 'new' on source-output #{}",
+            streams.first().map_or(0, |s| s.0)
+        )
+        .unwrap();
+    }
+
+    /// Every `pactl` call so far but its probes and subscribers, as its arguments.
+    pub fn pactl_calls(&self) -> Vec<String> {
+        fs::read_to_string(self.sound_dir().join("pactl-calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// How many times the Host has run `pactl info`, asking whether its subscriber hears yet.
+    pub fn pactl_probes(&self) -> usize {
+        fs::read_to_string(self.sound_dir().join("infos"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    /// How many `pactl subscribe` children the Host has started.
+    pub fn subscribers(&self) -> usize {
+        fs::read_to_string(self.sound_dir().join("subscribers"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
     pub fn factory_dir(&self) -> PathBuf {
         self.dir.path().join("factory")
     }
@@ -250,6 +401,113 @@ impl Rig {
         let tmp = dir.join(format!(".{name}.tmp"));
         fs::write(&tmp, text).unwrap();
         fs::rename(tmp, dir.join(name)).unwrap();
+    }
+
+    /// Where Linuwu-Sense keeps the fan mode on a Predator, under the fake root.
+    pub fn fan_speed_file(&self) -> PathBuf {
+        self.root().join(
+            "sys/module/linuwu_sense/drivers/platform:acer-wmi/acer-wmi/predator_sense/fan_speed",
+        )
+    }
+
+    /// Gives the PC Linuwu-Sense's fan control, holding `setting` (`0,0` is Auto).
+    pub fn write_fan_speed(&self, setting: &str) {
+        let path = self.fan_speed_file();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, setting).unwrap();
+    }
+
+    /// What the fan control holds now.
+    pub fn fan_speed(&self) -> String {
+        fs::read_to_string(self.fan_speed_file()).unwrap()
+    }
+
+    /// The fake USB camera's device folder, as sysfs lists it under the fake root.
+    pub fn camera_dir(&self) -> PathBuf {
+        self.root().join("sys/bus/usb/devices/3-6")
+    }
+
+    /// Plugs a USB camera in, as the kernel shows one: a device with its ids, an `authorized`
+    /// file (`1` lets it work, as the kernel sets it at each plug) and a video interface. A USB
+    /// keyboard beside it is no camera.
+    pub fn plug_camera(&self) {
+        let usb = self.root().join("sys/bus/usb/devices");
+        for (device, vendor, product, class) in
+            [("1-2", "046d", "c31c", "03"), ("3-6", "04f2", "b7d8", "0e")]
+        {
+            let dir = usb.join(device);
+            fs::create_dir_all(dir.join(format!("{device}:1.0"))).unwrap();
+            fs::write(dir.join("idVendor"), format!("{vendor}\n")).unwrap();
+            fs::write(dir.join("idProduct"), format!("{product}\n")).unwrap();
+            fs::write(dir.join("authorized"), "1\n").unwrap();
+            fs::write(
+                dir.join(format!("{device}:1.0/bInterfaceClass")),
+                format!("{class}\n"),
+            )
+            .unwrap();
+        }
+    }
+
+    /// Unplugs the camera: its device folder goes.
+    pub fn unplug_camera(&self) {
+        fs::remove_dir_all(self.camera_dir()).unwrap();
+    }
+
+    /// Takes the camera's interfaces away, as the kernel does once its `authorized` holds 0.
+    pub fn deauthorize_camera_interfaces(&self) {
+        fs::remove_dir_all(self.camera_dir().join("3-6:1.0")).unwrap();
+    }
+
+    /// What the camera's `authorized` file holds, trimmed.
+    pub fn camera_authorized(&self) -> String {
+        fs::read_to_string(self.camera_dir().join("authorized"))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// What the USB keyboard beside the camera has in its `authorized` file, trimmed.
+    pub fn keyboard_authorized(&self) -> String {
+        fs::read_to_string(self.root().join("sys/bus/usb/devices/1-2/authorized"))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// Waits until the camera's `authorized` file holds `wanted`.
+    pub fn wait_camera_authorized(&self, wanted: &str, within: Duration) {
+        let deadline = Instant::now() + within;
+        loop {
+            let now = self.camera_authorized();
+            if now == wanted {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the camera's authorized holds {now}, not {wanted}, after {within:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Gives process `pid` an open file `fd` on `device`, such as "/dev/video0", as
+    /// /proc/<pid>/fd shows it: a link to the device's path.
+    pub fn open_device(&self, pid: u32, fd: u32, device: &str) {
+        let dir = self.root().join(format!("proc/{pid}/fd"));
+        fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(device, dir.join(fd.to_string())).unwrap();
+    }
+
+    /// Ends process `pid`: its /proc folder goes.
+    pub fn end_process(&self, pid: u32) {
+        fs::remove_dir_all(self.root().join(format!("proc/{pid}"))).unwrap();
+    }
+
+    /// Gives the PC the `acer` hwmon chip, its CPU fan at `cpu` and its GPU fan at `gpu` RPM.
+    pub fn write_acer_fans(&self, cpu: u32, gpu: u32) {
+        self.write_hwmon("hwmon7", "name", "acer\n");
+        self.write_hwmon("hwmon7", "fan1_input", &format!("{cpu}\n"));
+        self.write_hwmon("hwmon7", "fan2_input", &format!("{gpu}\n"));
     }
 
     /// Writes one file of a fake backlight device, such as ("nvidia_0", "brightness", "37").
@@ -418,6 +676,7 @@ impl Rig {
             .env("FAKE_ADB_DIR", self.adb_dir())
             .env("ANDROID_ADB_SERVER_PORT", self.adb_server.port.to_string())
             .env("FAKE_FACTORY_DIR", self.factory_dir())
+            .env("FAKE_SOUND_DIR", self.sound_dir())
             // Never the PC's own system bus: its logind would lock and sleep with the PC.
             .env(
                 "DBUS_SYSTEM_BUS_ADDRESS",
@@ -607,6 +866,16 @@ impl Host {
         &self.seen
     }
 
+    /// The most memory the Host has held in RAM so far (its VmHWM), in kB.
+    pub fn peak_memory_kb(&self) -> u64 {
+        let status = fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|kb| kb.trim().trim_end_matches("kB").trim().parse().ok())
+            .unwrap_or_else(|| panic!("no VmHWM in the Host's status: {status}"))
+    }
+
     /// The app, listening on the tablet for the links the Host dials.
     pub fn app(&self) -> App {
         App {
@@ -675,6 +944,17 @@ impl App {
                 Err(e) => panic!("reading from the Host failed: {e}"),
             }
         }
+    }
+
+    /// Sends `line` up the current link, as the app sends a Command; waits for a link first.
+    pub fn send(&mut self, line: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let link = self
+            .link_by(deadline)
+            .expect("the Host dialled no link to send on");
+        link.get_ref()
+            .write_all(format!("{line}\n").as_bytes())
+            .expect("the Host's link took no Command");
     }
 
     /// The next Snapshot, checked against the v1 schema.

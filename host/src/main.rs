@@ -3,17 +3,24 @@
 
 mod adb;
 mod alerts;
+mod art;
+mod camera;
+mod command;
 mod config;
+mod fans;
 mod feed;
 mod gpu;
 mod measure;
 mod presence;
+mod sound;
 mod track;
 
-use std::io::{Read, Write};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -23,6 +30,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use alerts::{Alert, Judge, Thresholds, Tone};
+use command::{Answer, Refused};
 use config::{Config, TABLET_PORT};
 use gpu::GpuSource;
 use measure::{Meter, System};
@@ -40,6 +48,44 @@ const STANDBY_REST: Duration = Duration::from_secs(3600);
 /// How often the Host measures in Standby, so an alert that arises or clears reaches the app.
 const STANDBY_WATCH: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// The most Commands that wait for the Host to carry them out, one Snapshot each.
+const MAX_WAITING: usize = 64;
+
+/// The waiting room for Commands: how many have been heard, on any link, and not yet carried out
+/// or dropped. A link's listener takes a place for each Command before it hands it on, so the
+/// event channel holds no more than the Host would keep.
+#[derive(Default)]
+struct Waiting(AtomicUsize);
+
+/// One Command's place in the waiting room, given back when it is dropped: once the Command has
+/// been carried out, or dropped unheard.
+struct Place(Arc<Waiting>);
+
+impl Waiting {
+    /// A place for one more Command; None while MAX_WAITING wait.
+    fn enter(self: &Arc<Self>) -> Option<Place> {
+        self.0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_WAITING).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Place(self.clone()))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A Command heard up a link and not yet carried out, in its place in the waiting room.
+struct Waiter {
+    /// The outbox of the link it came up.
+    link: Arc<Outbox>,
+    line: Heard,
+    _place: Place,
+}
 
 #[derive(Serialize)]
 struct Snapshot<'a> {
@@ -58,6 +104,15 @@ struct Snapshot<'a> {
     alerts: &'a [Alert],
     /// The thresholds the alerts were judged with, for the app's gauges.
     thresholds: &'a Thresholds,
+    /// The fans' mode and speeds; absent on a PC without Linuwu-Sense's fan control.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fans: Option<fans::Fans>,
+    /// The answer to the last Command the app sent on this link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<&'a Answer>,
+    /// The default output; absent when the PC has none, or PipeWire cannot say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound: Option<sound::Sound<'a>>,
 }
 
 /// Whether someone is at the PC, as the Snapshot names it.
@@ -87,6 +142,9 @@ struct BarFeed<'a> {
     feed: &'a RawValue,
 }
 
+/// A line the app sent up a link, without its newline; Err for one longer than a Command may be.
+type Heard = Result<Vec<u8>, ()>;
+
 enum Event {
     Tablet(bool),
     /// The dial `call` has ended, with the app's link or why not.
@@ -98,12 +156,40 @@ enum Event {
     },
     /// A link to the app has ended, from either side.
     Hangup,
+    /// A Command from the link whose outbox is `link`, carried out on a thread of its own, has
+    /// ended: how, and the sound as it left it, which must show `part`, what it set.
+    Carried {
+        link: Arc<Outbox>,
+        id: String,
+        part: sound::Part,
+        result: Result<(), String>,
+        reading: sound::Reading,
+    },
+    /// A `play_pause`, `next` or `previous` Command from the link whose outbox is `link`,
+    /// carried out on a thread of its own, has ended, and how.
+    Pressed {
+        link: Arc<Outbox>,
+        id: String,
+        result: Result<(), String>,
+    },
+    /// A link's writer has taken the Snapshot that answers the last Command: the next may go
+    /// ahead.
+    AnswerTaken,
+    /// The app sent a line up a link: a Command, or Err for a line longer than a Command may be.
+    Command(Waiter),
     /// A bar feed run that started at `started` has ended.
     Feed {
         started: Instant,
         result: Result<Box<RawValue>, String>,
     },
     Track(Option<Track>),
+    /// The colours read or derived for the track `for`, on a thread of its own.
+    Colours {
+        track: art::Identity,
+        colours: Vec<String>,
+    },
+    /// The default output and the mic as PipeWire's subscriber read them on a change.
+    Sound(sound::Reading),
     /// Whether the seat has gone without input for the configured time.
     Idle(bool),
     Login(presence::Login),
@@ -132,17 +218,22 @@ fn run() -> Result<(), String> {
         tablet.send(Event::Tablet(present)).is_ok()
     });
     let tracks = events.clone();
-    let track_beats = track::watch(move |track| tracks.send(Event::Track(track)).is_ok());
+    let (track_beats, remote) = track::watch(move |track| tracks.send(Event::Track(track)).is_ok());
     let idle = events.clone();
     presence::watch_idle(config.idle_after(), move |now| {
         idle.send(Event::Idle(now)).is_ok()
     });
     let login = events.clone();
     presence::watch_logind(move |news| login.send(Event::Login(news)).is_ok());
+    let outputs = events.clone();
+    sound::watch(move |output| outputs.send(Event::Sound(output)).is_ok());
+    let camera = camera::Camera::start(config.root.clone());
     let mut host = Host {
         events,
         track: None,
+        colours: Colours::default(),
         track_beats,
+        remote,
         feed: Feed::default(),
         feed_timeout: Duration::from_secs(config.feed_timeout_seconds),
         cadence: config.cadence(),
@@ -160,6 +251,16 @@ fn run() -> Result<(), String> {
         judge: Judge::new(config.alerts),
         called: Vec::new(),
         backlight: None,
+        answer: None,
+        commands: VecDeque::new(),
+        waiting: Arc::default(),
+        unsent: false,
+        fan_mode: None,
+        output: sound::Reading::default(),
+        carrying: false,
+        camera,
+        camera_in_use: false,
+        camera_told: None,
     };
     loop {
         let event = match &host.live {
@@ -209,6 +310,15 @@ struct Feed {
     next: Option<Instant>,
 }
 
+/// The colours of the track the Host sends: whose they are, and what they are once read.
+#[derive(Default)]
+struct Colours {
+    /// The track whose colours are read, or being read; None without a track.
+    track: Option<art::Identity>,
+    /// Its colours, once read; None until then.
+    colours: Option<Vec<String>>,
+}
+
 struct Host {
     /// For the work the Host hands to other threads, such as the bar feed's runs.
     events: Sender<Event>,
@@ -217,8 +327,12 @@ struct Host {
     /// How often the Host measures and sends while the PC is in use.
     cadence: Duration,
     track: Option<Track>,
+    /// The track's colours, as far as the Host has them.
+    colours: Colours,
     /// Asks the track's player where it is, at each beat while the PC is in use.
     track_beats: track::Beats,
+    /// Presses play, pause or skip on the track's player, for a Command.
+    remote: track::Remote,
     serial: String,
     root: PathBuf,
     gpu: GpuSource,
@@ -249,6 +363,31 @@ struct Host {
     /// The backlight the app last heard of: a change is news, so the tablet follows the PC's
     /// brightness in Standby too.
     backlight: Option<f64>,
+    /// The answer to the last Command on the current link, which each Snapshot carries.
+    answer: Option<Answer>,
+    /// The Commands heard and not yet carried out, each with the link it came up. The Host
+    /// carries out the next only once the last one's answer has gone out in a Snapshot and the
+    /// link's writer has taken it, so each Command gets a Snapshot of its own, showing the PC as
+    /// that Command left it, and a slow link holds back Commands, in their waiting room, rather
+    /// than answers.
+    commands: VecDeque<Waiter>,
+    /// The waiting room every link's listener takes a place in for each Command it hears.
+    waiting: Arc<Waiting>,
+    /// The last answer has yet to go out in a Snapshot.
+    unsent: bool,
+    /// The Fan mode the app last heard of: a change, made here or elsewhere, is news.
+    fan_mode: Option<fans::FanMode>,
+    /// The default output as last read, here for a Command or on PipeWire's subscriber's word: a
+    /// change is news. A read that ended before it, so knows less, is dropped.
+    output: sound::Reading,
+    /// A Command runs on a thread of its own: the next waits for it to end.
+    carrying: bool,
+    /// The camera switch, which keeps the camera to the owner's last choice on a thread of its own.
+    camera: Arc<camera::Camera>,
+    /// Whether a process held a video device open at the last beat the camera was on at.
+    camera_in_use: bool,
+    /// The camera the app last heard of: a change, made here or elsewhere, is news.
+    camera_told: Option<camera::State>,
 }
 
 /// The link to the app. A thread of its own writes its lines, so an app that reads slowly or
@@ -262,8 +401,12 @@ struct App {
     fresh: bool,
 }
 
-/// The line an app's writer is to write next. Only the latest counts: one that arrives before
-/// the last was written replaces it, so a slow app catches up on the news at once.
+/// The lines an app's writer is to write next: at most one Snapshot that answers a Command and
+/// one other, so a link however slow holds the Host to two Snapshots. Of the Snapshots that
+/// answer no Command only the latest counts: one that arrives before the last was written
+/// replaces it, so a slow app catches up on the news at once. A Snapshot that carries a
+/// Command's answer is never replaced: the Host carries out the next Command only once the writer
+/// has taken it, so every Command's answer reaches the app.
 #[derive(Default)]
 struct Outbox {
     slot: Mutex<Slot>,
@@ -272,22 +415,81 @@ struct Outbox {
 
 #[derive(Default)]
 struct Slot {
-    line: Option<Arc<str>>,
+    /// The Snapshot that answers the last Command, until the writer takes it; written first.
+    answer: Option<Arc<str>>,
+    /// The latest Snapshot that answers no Command, newer than the answer, written after it.
+    latest: Option<Arc<str>>,
     /// The writer has stopped, or is to stop: the link is gone.
     closed: bool,
+}
+
+impl Outbox {
+    /// Queues `line` for the writer, in place of a line still waiting that answers no Command;
+    /// false once the writer has stopped. A line that `answers` a Command may come only once the
+    /// writer has taken the last one (`holds_answer` is false).
+    fn post(&self, line: &Arc<str>, answers: bool) -> bool {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.closed {
+            return false;
+        }
+        if answers {
+            debug_assert!(
+                slot.answer.is_none(),
+                "an answer was posted before the writer took the last"
+            );
+            // The answer's Snapshot is newer than the latest, which it makes old news.
+            slot.latest = None;
+            slot.answer = Some(line.clone());
+        } else {
+            slot.latest = Some(line.clone());
+        }
+        self.posted.notify_one();
+        true
+    }
+
+    /// True while a Snapshot that answers a Command waits for the writer to take it.
+    fn holds_answer(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .answer
+            .is_some()
+    }
+
+    /// The next line to write, with whether it answers a Command, once there is one; None once
+    /// the link is closed.
+    fn next(&self) -> Option<(Arc<str>, bool)> {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if slot.closed {
+                return None;
+            }
+            if let Some(line) = slot.answer.take() {
+                return Some((line, true));
+            }
+            if let Some(line) = slot.latest.take() {
+                return Some((line, false));
+            }
+            slot = self.posted.wait(slot).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 impl App {
     /// Keeps `stream` as the app's link, with its writer and its watcher started, the
     /// watcher sending `Hangup` to `events` once the link ends; an error when the stream
     /// cannot be shared or a thread cannot start (the link is then closed).
-    fn start(stream: TcpStream, events: Sender<Event>) -> std::io::Result<App> {
+    fn start(
+        stream: TcpStream,
+        events: Sender<Event>,
+        waiting: Arc<Waiting>,
+    ) -> std::io::Result<App> {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
         let writer = stream.try_clone()?;
         let outbox = Arc::new(Outbox::default());
-        let shared = outbox.clone();
-        thread::Builder::new().spawn(move || write_lines(writer, &shared))?;
+        let (shared, taken) = (outbox.clone(), events.clone());
+        thread::Builder::new().spawn(move || write_lines(writer, &shared, &taken))?;
         // From here, dropping the app closes the link and stops its writer.
         let app = App {
             stream,
@@ -297,21 +499,22 @@ impl App {
         let watcher = app.stream.try_clone()?;
         let shared = app.outbox.clone();
         thread::Builder::new().spawn(move || {
-            hear_hangup(watcher, &shared);
+            hear(watcher, &shared, &events, &waiting);
             let _ = events.send(Event::Hangup);
         })?;
         Ok(app)
     }
 
-    /// Hands `line` to the writer; false once the writer has stopped.
-    fn post(&self, line: &Arc<str>) -> bool {
-        let mut slot = self.outbox.slot.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.closed {
-            return false;
-        }
-        slot.line = Some(line.clone());
-        self.outbox.posted.notify_one();
-        true
+    /// Hands `line` to the writer, which keeps it whatever comes after when it `answers` a
+    /// Command (one the writer has yet to take, `Outbox::holds_answer`, must come first); false
+    /// once the writer has stopped.
+    fn post(&self, line: &Arc<str>, answers: bool) -> bool {
+        self.outbox.post(line, answers)
+    }
+
+    /// True when `link` is this link's outbox and the link is still open.
+    fn hears(&self, link: &Arc<Outbox>) -> bool {
+        Arc::ptr_eq(&self.outbox, link) && !self.closed()
     }
 
     fn closed(&self) -> bool {
@@ -336,38 +539,97 @@ impl Drop for App {
     }
 }
 
-/// The link's watcher: returns once the link has ended, from either side, and marks it closed.
-/// The app sends nothing; whatever it might send is read and dropped.
-fn hear_hangup(mut stream: TcpStream, outbox: &Outbox) {
-    let mut buffer = [0u8; 512];
+/// The link's listener: hands each line the app sends up this link to the Host as a Command,
+/// while there is a place for it in the waiting room, and returns once the link has ended, from
+/// either side, marking it closed. A line past the room's limit is read and dropped, unanswered.
+/// A line longer than a Command may be is read through to its end and handed on as Err; half a
+/// line at the end of the link is dropped.
+fn hear(stream: TcpStream, outbox: &Arc<Outbox>, events: &Sender<Event>, waiting: &Arc<Waiting>) {
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
     loop {
-        match stream.read(&mut buffer) {
-            Ok(0) => break,
+        line.clear();
+        match (&mut reader)
+            .take(command::MAX_LINE as u64)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => break,
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
+        }
+        let heard = if line.last() == Some(&b'\n') {
+            line.pop();
+            Ok(std::mem::take(&mut line))
+        } else if line.len() < command::MAX_LINE {
+            // The link ended in the middle of a line.
+            break;
+        } else if skip_line(&mut reader) {
+            Err(())
+        } else {
+            break;
+        };
+        // An app that sends faster than the Host answers loses what is past the room: those
+        // Commands go unanswered, and their Controls flash back.
+        let Some(place) = waiting.enter() else {
+            continue;
+        };
+        let told = events.send(Event::Command(Waiter {
+            link: outbox.clone(),
+            line: heard,
+            _place: place,
+        }));
+        if told.is_err() {
+            break;
         }
     }
     outbox.slot.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
     outbox.posted.notify_one();
 }
 
-/// The link's writer: writes each line it is handed until a write fails or times out, or the
-/// Host closes the link.
-fn write_lines(mut stream: TcpStream, outbox: &Outbox) {
+/// Queues `waiter` to wait its turn. A `volume` Command still waiting from the same link gives
+/// way, unanswered, to a newer one, as the drag that sent it has moved on; its place in the
+/// waiting room is free again.
+fn wait_turn(commands: &mut VecDeque<Waiter>, waiter: Waiter) {
+    if sets_volume(&waiter.line) {
+        commands.retain(|waiting| {
+            !(Arc::ptr_eq(&waiting.link, &waiter.link) && sets_volume(&waiting.line))
+        });
+    }
+    commands.push_back(waiter);
+}
+
+/// Whether `line` is a `volume` Command the Host would take.
+fn sets_volume(line: &Heard) -> bool {
+    line.as_deref().is_ok_and(|line| {
+        command::parse(line)
+            .is_ok_and(|command| matches!(command.action, command::Action::Volume(_)))
+    })
+}
+
+/// Reads through to the end of the line under way; false when the link ends first.
+fn skip_line(reader: &mut BufReader<TcpStream>) -> bool {
     loop {
-        let line = {
-            let mut slot = outbox.slot.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                if slot.closed {
-                    return;
-                }
-                if let Some(line) = slot.line.take() {
-                    break line;
-                }
-                slot = outbox.posted.wait(slot).unwrap_or_else(|e| e.into_inner());
-            }
+        let (found, used) = match reader.fill_buf() {
+            Ok([]) | Err(_) => return false,
+            Ok(buffer) => match buffer.iter().position(|&b| b == b'\n') {
+                Some(at) => (true, at + 1),
+                None => (false, buffer.len()),
+            },
         };
+        reader.consume(used);
+        if found {
+            return true;
+        }
+    }
+}
+
+/// The link's writer: writes each line it is handed until a write fails or times out, or the
+/// Host closes the link. It tells the Host each time it takes an answer, so the next Command may
+/// go ahead.
+fn write_lines(mut stream: TcpStream, outbox: &Outbox, events: &Sender<Event>) {
+    while let Some((line, answers)) = outbox.next() {
+        if answers && events.send(Event::AnswerTaken).is_err() {
+            break;
+        }
         if stream.write_all(line.as_bytes()).is_err() {
             break;
         }
@@ -392,6 +654,7 @@ impl Host {
                 }
                 self.wake();
             }
+            Event::AnswerTaken => self.next_command(),
             Event::Tablet(true) => {
                 eprintln!("cockpit-host: tablet ready; dialling the app and measuring");
                 let now = Instant::now();
@@ -405,15 +668,64 @@ impl Host {
                 });
                 self.news = true;
             }
+            Event::Command(waiter) => {
+                // A line from a link that may no longer ask gives its place back at once.
+                if self.hears(&waiter.link) {
+                    wait_turn(&mut self.commands, waiter);
+                }
+                self.next_command();
+            }
             Event::Feed { started, result } => self.feed_ended(started, result),
             Event::Track(track) => {
                 // A position read again on its course goes out with the next beat; anything else
                 // about the track, a seek included, is news.
                 let news = track::news(self.track.as_ref(), track.as_ref(), Instant::now());
                 self.track = track;
+                self.colour_track();
                 if news {
                     self.tell();
                 }
+            }
+            Event::Colours { track, colours } => {
+                // Only the track the Host still sends takes them: a read for a track since left
+                // behind is dropped.
+                if self.colours.track.as_ref() == Some(&track) {
+                    self.colours.colours = Some(colours);
+                    self.tell();
+                }
+            }
+            Event::Sound(reading) => self.read_output(reading),
+            Event::Carried {
+                link,
+                id,
+                part,
+                result,
+                reading,
+            } => {
+                self.carrying = false;
+                self.read_output(reading);
+                // Ok only when the read after the set worked, and in a Snapshot that shows what
+                // it set: when a later read found none, the Command cannot be seen done either.
+                let result = result.and_then(|()| part.shown_in(&self.output));
+                // Its answer goes only to the link that asked; a link dialled since starts with none.
+                if self.hears(&link) {
+                    self.answer_with(match result {
+                        Ok(()) => Answer::ok(id),
+                        Err(e) => Answer::failed(Some(id), e),
+                    });
+                }
+                self.next_command();
+            }
+            Event::Pressed { link, id, result } => {
+                self.carrying = false;
+                // Its answer goes only to the link that asked; a link dialled since starts with none.
+                if self.hears(&link) {
+                    self.answer_with(match result {
+                        Ok(()) => Answer::ok(id),
+                        Err(e) => Answer::failed(Some(id), e),
+                    });
+                }
+                self.next_command();
             }
             Event::Idle(idle) => {
                 let was = self.presence();
@@ -488,6 +800,150 @@ impl Host {
         }
     }
 
+    /// Carries out the next Command heard, once the last one's answer has gone out and the
+    /// link's writer has taken it, and sends the app a Snapshot at once with its answer, in
+    /// Standby too. A line from a link the Host no longer holds is dropped: only the link it
+    /// dialed may ask.
+    fn next_command(&mut self) {
+        while !self.unsent
+            && !self.carrying
+            && !self
+                .app
+                .as_ref()
+                .is_some_and(|app| app.outbox.holds_answer())
+        {
+            let Some(Waiter {
+                link,
+                line,
+                _place: place,
+            }) = self.commands.pop_front()
+            else {
+                return;
+            };
+            // Its turn has come: it waits no more, and its place is free for the next.
+            drop(place);
+            if self.hears(&link) {
+                self.carry_out_line(link, line);
+            }
+        }
+    }
+
+    /// True when `link` may ask: it is the link the Host holds, and it is still open. A Command
+    /// from any other link is dropped, never carried out.
+    fn hears(&self, link: &Arc<Outbox>) -> bool {
+        self.app.as_ref().is_some_and(|app| app.hears(link))
+    }
+
+    /// Carries out one Command line from `link` and makes its answer the next Snapshot's. One that
+    /// runs a process (the sound's) runs on a thread of its own, so the Host keeps taking events
+    /// meanwhile, and answers when it ends (`Event::Carried`).
+    fn carry_out_line(&mut self, link: Arc<Outbox>, line: Heard) {
+        let heard = line
+            .map_err(|()| Refused {
+                id: None,
+                error: "line too long",
+            })
+            .and_then(|line| command::parse(&line));
+        let command = match heard {
+            Ok(command) => command,
+            Err(refused) => return self.answer_with(Answer::failed(refused.id, refused.error)),
+        };
+        type Set = Box<dyn FnOnce() -> Result<(), String> + Send>;
+        let (part, set): (sound::Part, Set) = match command.action {
+            command::Action::FanMode(mode) => {
+                let answer = match fans::set(&self.root, mode) {
+                    Ok(()) => Answer::ok(command.id),
+                    Err(e) => Answer::failed(Some(command.id), e),
+                };
+                return self.answer_with(answer);
+            }
+            command::Action::Camera(on) => {
+                let answer = match self.camera.set(on) {
+                    Ok(()) => Answer::ok(command.id),
+                    Err(e) => Answer::failed(Some(command.id), e),
+                };
+                return self.answer_with(answer);
+            }
+            command::Action::Volume(level) => (
+                sound::Part::Output,
+                Box::new(move || sound::set_volume(level)),
+            ),
+            command::Action::OutputMute(muted) => (
+                sound::Part::Output,
+                Box::new(move || sound::set_muted(muted)),
+            ),
+            command::Action::MicMute(muted) => (
+                sound::Part::Mic,
+                Box::new(move || sound::set_mic_muted(muted)),
+            ),
+            command::Action::PlayPause => {
+                return self.press(link, command.id, track::Button::PlayPause);
+            }
+            command::Action::Next => return self.press(link, command.id, track::Button::Next),
+            command::Action::Previous => {
+                return self.press(link, command.id, track::Button::Previous);
+            }
+        };
+        let (events, id) = (self.events.clone(), command.id.clone());
+        let run = thread::Builder::new().spawn(move || {
+            let (result, reading) = sound::set_and_read(part, set);
+            let _ = events.send(Event::Carried {
+                link,
+                id,
+                part,
+                result,
+                reading,
+            });
+        });
+        match run {
+            Ok(_) => self.carrying = true,
+            Err(e) => self.answer_with(Answer::failed(
+                Some(command.id),
+                format!("cannot start: {e}"),
+            )),
+        }
+    }
+
+    /// Presses `button` on the track's player for the Command `id` from `link`, on a thread of its
+    /// own, since a player may be slow to answer, and answers when it ends (`Event::Pressed`).
+    fn press(&mut self, link: Arc<Outbox>, id: String, button: track::Button) {
+        let (events, remote, pressed) = (self.events.clone(), self.remote.clone(), id.clone());
+        let run = thread::Builder::new().spawn(move || {
+            let result = remote.press(button);
+            let _ = events.send(Event::Pressed {
+                link,
+                id: pressed,
+                result,
+            });
+        });
+        match run {
+            Ok(_) => self.carrying = true,
+            Err(e) => self.answer_with(Answer::failed(Some(id), format!("cannot start: {e}"))),
+        }
+    }
+
+    /// Makes `answer` the next Snapshot's, sent at once.
+    fn answer_with(&mut self, answer: Answer) {
+        if let Some(error) = &answer.error {
+            eprintln!("cockpit-host: a Command failed: {error}");
+        }
+        self.answer = Some(answer);
+        self.unsent = true;
+        self.tell();
+    }
+
+    /// Takes in a reading of the default output and the mic, unless a later one is in already.
+    fn read_output(&mut self, reading: sound::Reading) {
+        if !reading.later_than(&self.output) {
+            return;
+        }
+        let changed = reading.output != self.output.output || reading.mic != self.output.mic;
+        self.output = reading;
+        if changed {
+            self.tell();
+        }
+    }
+
     /// Calls off the dial under way, if any.
     fn call_off_dial(&mut self) {
         if let Some(live) = self.live.as_mut()
@@ -521,10 +977,16 @@ impl Host {
             }
         };
         live.failing = false;
-        match App::start(stream, self.events.clone()) {
+        // The Commands still waiting from a link before give their places back before the new
+        // link's listener starts taking them.
+        self.commands.clear();
+        match App::start(stream, self.events.clone(), self.waiting.clone()) {
             Ok(app) => {
                 eprintln!("cockpit-host: linked to the app");
                 self.app = Some(app);
+                // A new link has sent no Command yet.
+                self.answer = None;
+                self.unsent = false;
                 self.wake();
             }
             Err(e) => eprintln!("cockpit-host: cannot serve the app's link: {e}; dialling again"),
@@ -565,6 +1027,35 @@ impl Host {
 
     /// Notes news for the app and wakes the Host, so the app hears it at once, in Standby too,
     /// where nothing else would send it.
+    /// Reads the colours of the track sent, once per track: a new track, or new art for it, is read
+    /// on a thread of its own, since art from the web may take seconds. Until its read is in, a
+    /// new song has no colours, and new art for the same song keeps the colours it had.
+    fn colour_track(&mut self) {
+        let identity = self.track.as_ref().map(Track::identity);
+        if identity == self.colours.track {
+            return;
+        }
+        let same_song = match (&identity, &self.colours.track) {
+            (Some(new), Some(old)) => new.same_song(old),
+            _ => false,
+        };
+        if !same_song {
+            self.colours.colours = None;
+        }
+        self.colours.track = identity.clone();
+        let Some(track) = identity else {
+            return;
+        };
+        let events = self.events.clone();
+        let read = thread::Builder::new().spawn(move || {
+            let colours = art::colours(&track);
+            let _ = events.send(Event::Colours { track, colours });
+        });
+        if let Err(e) = read {
+            eprintln!("cockpit-host: cannot read the track's colours: {e}");
+        }
+    }
+
     fn tell(&mut self) {
         self.news = true;
         self.wake();
@@ -654,8 +1145,23 @@ impl Host {
                 // Measured in Standby too, where an alert that arises or clears is news.
                 let system = meter.read();
                 let alerts = self.judge.judge(&system, self.feed.last.as_deref());
+                let fans = fans::read(&self.root);
+                let fan_mode = fans.as_ref().and_then(|fans| fans.mode);
+                // Who holds a video device is looked for only at the beat, and only while the
+                // camera is on: off, nothing can hold it.
+                let camera = self.camera.read().map(|mut camera| {
+                    if !camera.on {
+                        self.camera_in_use = false;
+                    } else if beat {
+                        self.camera_in_use = camera::in_use(&self.root);
+                    }
+                    camera.in_use = self.camera_in_use;
+                    camera
+                });
                 if alerts::called(&alerts) != self.called
                     || system.backlight_fraction != self.backlight
+                    || fan_mode != self.fan_mode
+                    || camera != self.camera_told
                 {
                     self.news = true;
                 }
@@ -666,6 +1172,8 @@ impl Host {
                         self.news = false;
                         self.called = alerts::called(&alerts);
                         self.backlight = system.backlight_fraction;
+                        self.fan_mode = fan_mode;
+                        self.camera_told = camera;
                     }
                     // The track's position is true at the Snapshot's time.
                     let instant = Instant::now();
@@ -680,11 +1188,18 @@ impl Host {
                             stale: self.feed.stale,
                             feed,
                         }),
-                        track: self.track.as_ref().map(|track| track.at(instant)),
+                        track: self.track.as_ref().map(|track| track::Shown {
+                            colours: self.colours.colours.as_deref(),
+                            ..track.at(instant)
+                        }),
                         alerts: &alerts,
                         thresholds: self.judge.thresholds(),
+                        fans,
+                        answer: self.answer.as_ref(),
+                        sound: sound::Sound::of(&self.output, camera),
                     };
-                    send(&mut self.app, &snapshot);
+                    send(&mut self.app, &snapshot, self.unsent);
+                    self.unsent = false;
                     if !standby {
                         // The next beat: a full cadence after this Snapshot went out, beat or
                         // news, however long measuring it took, so no two Snapshots in use come
@@ -730,6 +1245,8 @@ impl Host {
         if self.app.is_none() && live.dial.is_none() {
             live.next = live.next.min(self.next_dial.max(now));
         }
+        // The last answer may have gone out: the next Command waiting may go ahead.
+        self.next_command();
     }
 }
 
@@ -790,14 +1307,105 @@ fn rfc3339(now: jiff::Timestamp) -> String {
 
 /// Hands one line to the link's writer, dropping the link once it has gone. It never waits on
 /// the app.
-fn send(app: &mut Option<App>, snapshot: &Snapshot) {
+/// A Snapshot that `answers` a Command is never replaced by a later one before it is written.
+fn send(app: &mut Option<App>, snapshot: &Snapshot, answers: bool) {
     let Some(link) = app.as_mut() else {
         return;
     };
     let mut line = serde_json::to_string(snapshot).expect("a Snapshot always serializes");
     line.push('\n');
     link.fresh = false;
-    if !link.post(&line.into()) {
+    if !link.post(&line.into(), answers) {
         *app = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_outbox_holds_the_answer_first_and_of_the_rest_only_the_latest() {
+        let outbox = Outbox::default();
+        for (line, answers) in [("a", false), ("b", true), ("c", false), ("d", false)] {
+            assert!(outbox.post(&Arc::from(line), answers));
+        }
+        assert!(outbox.holds_answer());
+        assert_eq!(outbox.next(), Some((Arc::from("b"), true)));
+        assert!(!outbox.holds_answer());
+        assert_eq!(outbox.next(), Some((Arc::from("d"), false)));
+        // Room for the next answer, which the line still waiting cannot replace.
+        assert!(outbox.post(&Arc::from("e"), false));
+        assert!(outbox.post(&Arc::from("f"), true));
+        assert!(outbox.post(&Arc::from("g"), false));
+        assert_eq!(outbox.next(), Some((Arc::from("f"), true)));
+        assert_eq!(outbox.next(), Some((Arc::from("g"), false)));
+    }
+
+    #[test]
+    fn the_waiting_room_holds_64_commands_and_frees_a_place_once_one_is_done() {
+        let waiting = Arc::new(Waiting::default());
+        let mut places: Vec<Place> = (0..MAX_WAITING)
+            .map(|_| waiting.enter().expect("a place below the limit"))
+            .collect();
+        assert!(waiting.enter().is_none());
+        places.pop();
+        assert!(waiting.enter().is_some());
+    }
+
+    #[test]
+    fn a_link_hears_its_own_commands_only_while_it_is_open() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let ours = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (theirs, _) = listener.accept().unwrap();
+        let (events, inbox) = mpsc::channel();
+        let app = App::start(ours, events, Arc::default()).unwrap();
+        assert!(app.hears(&app.outbox));
+        assert!(!app.hears(&Arc::default()));
+
+        // The app hangs up: once the Host hears of it, the link asks no more.
+        drop(theirs);
+        assert!(matches!(
+            inbox.recv_timeout(Duration::from_secs(5)),
+            Ok(Event::Hangup)
+        ));
+        assert!(!app.hears(&app.outbox));
+    }
+
+    #[test]
+    fn a_volume_command_waiting_gives_way_only_to_a_newer_one_from_its_own_link() {
+        let room = Arc::new(Waiting::default());
+        let waiter = |link: &Arc<Outbox>, line: &str| Waiter {
+            link: link.clone(),
+            line: Ok(line.as_bytes().to_vec()),
+            _place: room.enter().unwrap(),
+        };
+        let volume =
+            |id: &str| format!(r#"{{"version":1,"id":"{id}","command":"volume","level":0.5}}"#);
+        let (current, other) = (Arc::new(Outbox::default()), Arc::new(Outbox::default()));
+        let mut commands = VecDeque::new();
+        wait_turn(&mut commands, waiter(&current, &volume("a")));
+        wait_turn(
+            &mut commands,
+            waiter(
+                &current,
+                r#"{"version":1,"id":"m","command":"output_mute","muted":true}"#,
+            ),
+        );
+        wait_turn(&mut commands, waiter(&other, &volume("o")));
+        wait_turn(&mut commands, waiter(&current, &volume("b")));
+        let waiting: Vec<(bool, String)> = commands
+            .iter()
+            .map(|w| {
+                let id = command::parse(w.line.as_ref().unwrap()).unwrap().id;
+                (Arc::ptr_eq(&w.link, &current), id)
+            })
+            .collect();
+        assert_eq!(
+            waiting,
+            [(true, "m".into()), (false, "o".into()), (true, "b".into())]
+        );
+        // The volume that gave way gave its place back too.
+        assert_eq!(room.0.load(Ordering::SeqCst), 3);
     }
 }

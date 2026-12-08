@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "id": "r5",
+  "command": "fan_mode",
+  "mode": "max",
+  "path": "/sys/kernel/debug"
+}

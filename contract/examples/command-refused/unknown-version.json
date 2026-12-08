@@ -1,0 +1,6 @@
+{
+  "version": 2,
+  "id": "r2",
+  "command": "fan_mode",
+  "mode": "max"
+}

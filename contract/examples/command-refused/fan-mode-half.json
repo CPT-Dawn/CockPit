@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "id": "r4",
+  "command": "fan_mode",
+  "mode": "50,50"
+}

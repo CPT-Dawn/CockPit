@@ -766,3 +766,704 @@ fn the_schema_takes_a_tracks_position_and_length_only_as_whole_ms_and_a_rate_wit
         assert!(!schema().is_valid(&doc(wrong.clone())), "{wrong}");
     }
 }
+
+// The cockpit feed, version 3: version 2 without the Host section, with CI's green repos as a
+// count and the Docket's typed counts of the owner's open issues and PRs. CockPit owns it; the
+// factory makes it.
+
+fn feed_v3_errors(doc: &Value) -> Vec<String> {
+    let path = contract_dir().join("cockpit-feed.v3.schema.json");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let schema: Value = serde_json::from_str(&text).unwrap();
+    jsonschema::options()
+        .should_validate_formats(true)
+        .build(&schema)
+        .unwrap()
+        .iter_errors(doc)
+        .map(|e| format!("{e} at {}", e.instance_path()))
+        .collect()
+}
+
+fn v3_example(name: &str) -> Value {
+    let path = contract_dir().join("examples/cockpit-feed-v3").join(name);
+    serde_json::from_str(
+        &fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+    )
+    .unwrap()
+}
+
+/// The full v3 example, changed by `change`.
+fn full_v3_with(change: impl FnOnce(&mut Value)) -> Value {
+    let mut doc = v3_example("full.json");
+    change(&mut doc);
+    doc
+}
+
+fn assert_v3_valid(doc: &Value, what: &str) {
+    let errors = feed_v3_errors(doc);
+    assert!(errors.is_empty(), "{what}: {errors:?}");
+}
+
+fn assert_v3_refused(doc: &Value, what: &str) {
+    assert!(!feed_v3_errors(doc).is_empty(), "the v3 schema took {what}");
+}
+
+fn file_names(found: &[(PathBuf, Value)]) -> Vec<String> {
+    found
+        .iter()
+        .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn every_feed_v3_example_is_a_valid_feed() {
+    let found = examples("cockpit-feed-v3");
+    let names = file_names(&found);
+    for name in [
+        "full.json",
+        "docket-longest.json",
+        "docket-stale.json",
+        "daemon-down.json",
+    ] {
+        assert!(names.contains(&name.to_string()), "no {name} in {names:?}");
+    }
+    for (path, doc) in &found {
+        assert_v3_valid(doc, &path.display().to_string());
+    }
+}
+
+#[test]
+fn every_refused_feed_v3_example_is_a_version_3_feed_the_schema_refuses() {
+    let found = examples("cockpit-feed-v3-refused");
+    let names = file_names(&found);
+    for name in [
+        "names-a-holder.json",
+        "names-a-waiter.json",
+        "host-section.json",
+        "green-ci-row.json",
+    ] {
+        assert!(names.contains(&name.to_string()), "no {name} in {names:?}");
+    }
+    for (path, doc) in &found {
+        assert_eq!(doc["version"], 3, "{}", path.display());
+        assert_v3_refused(doc, &path.display().to_string());
+    }
+}
+
+/// The index of the section `id` in a v3 feed.
+fn v3_section(doc: &Value, id: &str) -> usize {
+    section(doc, id)
+}
+
+#[test]
+fn the_v3_examples_hold_a_docket_at_its_longest_and_a_stale_one() {
+    let longest = v3_example("docket-longest.json");
+    let docket = &longest["sections"][v3_section(&longest, "docket")];
+    for (group, parts) in [
+        (
+            "yours",
+            &["triage", "build", "review", "opened_today", "closed_today"][..],
+        ),
+        (
+            "agents",
+            &["waiting", "in_progress", "opened_today", "closed_today"][..],
+        ),
+    ] {
+        for part in parts {
+            assert_eq!(docket[group][part], 9999, "{group}.{part}");
+        }
+    }
+    assert_eq!(docket["parked"], 9999);
+    let repos = docket["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 3);
+    for repo in repos {
+        let (owner, name) = repo["repo"].as_str().unwrap().split_once('/').unwrap();
+        assert_eq!((owner.len(), name.len()), (39, 100), "{repo}");
+        assert_eq!(
+            (&repo["yours"], &repo["agents"]),
+            (&9999.into(), &9999.into())
+        );
+    }
+    assert_eq!(docket["error"], "vps runners unreachable");
+    assert!(docket.get("stale_since").is_some());
+
+    let stale = v3_example("docket-stale.json");
+    let docket = &stale["sections"][v3_section(&stale, "docket")];
+    assert_eq!(docket["error"], "github unreachable");
+    assert!(docket.get("stale_since").is_some() && docket.get("yours").is_some());
+
+    let down = v3_example("daemon-down.json");
+    let docket = &down["sections"][v3_section(&down, "docket")];
+    assert_eq!(docket["error"], "daemon down");
+    assert!(docket.get("yours").is_none());
+}
+
+#[test]
+fn a_v2_feed_is_no_v3_feed_and_a_v3_feed_no_v2_feed() {
+    assert_v3_refused(&full_feed_with(|_| {}), "the v2 example");
+    assert_v3_refused(
+        &full_feed_with(|doc| doc["version"] = 3.into()),
+        "the v2 example as version 3",
+    );
+    assert!(
+        !feed_errors(&full_v3_with(|_| {})).is_empty(),
+        "the v2 schema took the v3 example"
+    );
+}
+
+#[test]
+fn the_v3_feed_carries_its_seven_sections_once_with_the_docket_and_no_host() {
+    let v2 = full_feed_with(|_| {});
+    let host = v2["sections"][section(&v2, "host")].clone();
+    let host_chip = v2["glance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "host")
+        .unwrap()
+        .clone();
+    assert_v3_refused(
+        &full_v3_with(|doc| doc["sections"].as_array_mut().unwrap().push(host.clone())),
+        "a Host section",
+    );
+    assert_v3_refused(
+        &full_v3_with(|doc| {
+            let sections = doc["sections"].as_array_mut().unwrap();
+            let docket = sections.iter().position(|s| s["id"] == "docket").unwrap();
+            sections[docket] = host.clone();
+        }),
+        "a Host section in the Docket's place",
+    );
+    assert_v3_refused(
+        &full_v3_with(|doc| {
+            doc["glance"]
+                .as_array_mut()
+                .unwrap()
+                .push(host_chip.clone())
+        }),
+        "a Host chip",
+    );
+    assert_v3_refused(
+        &full_v3_with(|doc| {
+            doc["sections"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|s| s["id"] != "docket")
+        }),
+        "a feed without the Docket",
+    );
+    assert_v3_refused(
+        &full_v3_with(|doc| {
+            let docket = doc["sections"][section(doc, "docket")].clone();
+            doc["sections"].as_array_mut().unwrap().push(docket);
+        }),
+        "the Docket twice",
+    );
+    assert_v3_refused(
+        &full_v3_with(|doc| {
+            doc["glance"].as_array_mut().unwrap().push(serde_json::json!({ "id": "docket", "label": "\u{f0c78}", "text": "12", "tone": "ok" }));
+        }),
+        "a Docket chip, which could raise an Alert",
+    );
+}
+
+#[test]
+fn a_v3_ci_section_has_rows_only_for_red_and_unknown_repos_and_counts_the_green_ones() {
+    let ci = section(&full_v3_with(|_| {}), "ci");
+    let with_row = |text: &str, tone: &str| {
+        full_v3_with(|doc| {
+            doc["sections"][ci]["rows"][0] = serde_json::json!({ "kind": "text", "label": "CPT-Dawn/Factory", "text": text, "tone": tone });
+        })
+    };
+    for (text, tone) in [
+        ("red", "critical"),
+        ("red", "warn"),
+        ("unknown", "muted"),
+        ("unknown", "warn"),
+    ] {
+        assert_v3_valid(&with_row(text, tone), &format!("a {text} row in {tone}"));
+    }
+    for (text, tone) in [
+        ("green", "ok"),
+        ("green", "muted"),
+        ("red", "ok"),
+        ("passing", "ok"),
+        ("1 red", "critical"),
+    ] {
+        assert_v3_refused(
+            &with_row(text, tone),
+            &format!("a CI row {text:?} in {tone}"),
+        );
+    }
+    let meter = full_v3_with(|doc| {
+        doc["sections"][ci]["rows"][0] = serde_json::json!({ "kind": "meter", "label": "CPT-Dawn/Factory", "value": 1, "text": "red", "tone": "critical" });
+    });
+    assert_v3_refused(&meter, "a CI meter");
+    for green in [0, 31, 9999] {
+        assert_v3_valid(
+            &full_v3_with(|doc| doc["sections"][ci]["green"] = green.into()),
+            &format!("green {green}"),
+        );
+    }
+    for green in [
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+        serde_json::json!("31"),
+        serde_json::json!(10000),
+    ] {
+        assert_v3_refused(
+            &full_v3_with(|doc| doc["sections"][ci]["green"] = green.clone()),
+            &format!("green {green}"),
+        );
+    }
+    let read = full_v3_with(|doc| {
+        let section = doc["sections"][ci].as_object_mut().unwrap();
+        section.remove("error");
+        section.remove("stale_since");
+        section.remove("green");
+    });
+    assert_v3_refused(&read, "a CI section read whole with no green count");
+    let unread = full_v3_with(|doc| {
+        let section = doc["sections"][ci].as_object_mut().unwrap();
+        section.remove("stale_since");
+        section.remove("green");
+        section.insert("rows".to_string(), serde_json::json!([]));
+    });
+    assert_v3_valid(&unread, "a CI section that could not be read");
+    // Last known rows and green count come together, and say since when.
+    let ci_with = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        full_v3_with(|doc| change(doc["sections"][ci].as_object_mut().unwrap()))
+    };
+    let stale_rows_no_count = ci_with(&|s| {
+        s.remove("green");
+    });
+    assert_v3_refused(
+        &stale_rows_no_count,
+        "last known CI rows without their green count",
+    );
+    let stale_count_unstamped = ci_with(&|s| {
+        s.remove("stale_since");
+        s.insert("rows".to_string(), serde_json::json!([]));
+    });
+    assert_v3_refused(
+        &stale_count_unstamped,
+        "a last known green count with no stale_since",
+    );
+    let stale_rows_unstamped = ci_with(&|s| {
+        s.remove("stale_since");
+    });
+    assert_v3_refused(
+        &stale_rows_unstamped,
+        "last known CI rows with no stale_since",
+    );
+    let stale_count_alone = ci_with(&|s| {
+        s.insert("rows".to_string(), serde_json::json!([]));
+    });
+    assert_v3_valid(
+        &stale_count_alone,
+        "a last known green count, stamped, with no row",
+    );
+    for label in [
+        "lead-a",
+        "OWNER/REPO#1198",
+        "OWNER/REPO lead-a",
+        "owner_x/repo",
+    ] {
+        let doc = full_v3_with(|doc| doc["sections"][ci]["rows"][0]["label"] = label.into());
+        assert_v3_refused(&doc, &format!("a CI row labelled {label:?}"));
+    }
+}
+
+#[test]
+fn the_docket_carries_typed_counts_with_no_room_for_a_name_a_title_or_an_author() {
+    let docket = section(&full_v3_with(|_| {}), "docket");
+    let at = |inner: &str| format!("/sections/{docket}{inner}");
+    for place in [at(""), at("/yours"), at("/agents"), at("/repos/0")] {
+        for member in [
+            "holder", "owner", "waiter", "lead", "slot", "url", "tooltip", "note", "title",
+            "author", "issue", "issues", "rows", "label",
+        ] {
+            let doc = full_v3_with(|doc| {
+                doc.pointer_mut(&place)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .insert(member.to_string(), Value::String("lead-a".to_string()));
+            });
+            assert_v3_refused(&doc, &format!("{member} at {place}"));
+        }
+    }
+    let count_places = [
+        at("/yours/triage"),
+        at("/yours/build"),
+        at("/yours/review"),
+        at("/yours/opened_today"),
+        at("/yours/closed_today"),
+        at("/agents/waiting"),
+        at("/agents/in_progress"),
+        at("/agents/opened_today"),
+        at("/agents/closed_today"),
+        at("/parked"),
+        at("/repos/0/yours"),
+        at("/repos/0/agents"),
+    ];
+    let with =
+        |place: &str, value: Value| full_v3_with(|doc| *doc.pointer_mut(place).unwrap() = value);
+    for place in &count_places {
+        for good in [serde_json::json!(1), serde_json::json!(9999)] {
+            assert_v3_valid(&with(place, good.clone()), &format!("{good} at {place}"));
+        }
+        for bad in [
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("3"),
+            serde_json::json!(10000),
+            serde_json::json!("lead-a"),
+            Value::Null,
+        ] {
+            assert_v3_refused(&with(place, bad.clone()), &format!("{bad} at {place}"));
+        }
+        let (parent, member) = place.rsplit_once('/').unwrap();
+        let without = full_v3_with(|doc| {
+            doc.pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(member);
+        });
+        assert_v3_refused(&without, &format!("no {place}"));
+    }
+}
+
+#[test]
+fn the_docket_names_at_most_three_busy_repos_each_as_owner_slash_name() {
+    let docket = section(&full_v3_with(|_| {}), "docket");
+    let with_repo = |repo: Value| full_v3_with(|doc| doc["sections"][docket]["repos"][0] = repo);
+    let longest = format!("{}/{}", "o".repeat(39), "n".repeat(100));
+    for name in [
+        "CPT-Dawn/CockPit",
+        "a/b",
+        "OWNER/repo_with.dots-and_1",
+        longest.as_str(),
+    ] {
+        assert_v3_valid(
+            &with_repo(serde_json::json!({ "repo": name, "yours": 1, "agents": 0 })),
+            name,
+        );
+    }
+    let too_long_owner = format!("{}/repo", "o".repeat(40));
+    let too_long_name = format!("owner/{}", "n".repeat(101));
+    for name in [
+        "lead-a",
+        "OWNER/REPO#1198",
+        "OWNER/REPO fix the login bug",
+        "OWNER/REPO lead-a",
+        "OWNER/REPO/extra",
+        "owner_x/repo",
+        "/repo",
+        "owner/",
+        too_long_owner.as_str(),
+        too_long_name.as_str(),
+    ] {
+        assert_v3_refused(
+            &with_repo(serde_json::json!({ "repo": name, "yours": 1, "agents": 0 })),
+            &format!("repo {name:?}"),
+        );
+    }
+    assert_v3_refused(
+        &with_repo(serde_json::json!({ "repo": "OWNER/QUIET", "yours": 0, "agents": 0 })),
+        "a repo with nothing open",
+    );
+    assert_v3_refused(
+        &with_repo(serde_json::json!({ "repo": "OWNER/REPO", "yours": 1 })),
+        "a repo without its Agents' count",
+    );
+    let four = full_v3_with(|doc| {
+        doc["sections"][docket]["repos"] = serde_json::json!([
+            { "repo": "OWNER/A", "yours": 4, "agents": 1 },
+            { "repo": "OWNER/B", "yours": 3, "agents": 1 },
+            { "repo": "OWNER/C", "yours": 2, "agents": 1 },
+            { "repo": "OWNER/D", "yours": 1, "agents": 1 },
+        ]);
+    });
+    assert_v3_refused(&four, "four repos");
+    let none = full_v3_with(|doc| doc["sections"][docket]["repos"] = serde_json::json!([]));
+    assert_v3_valid(&none, "no repo with anything open");
+}
+
+#[test]
+fn a_docket_that_could_not_be_read_says_why_and_since_when() {
+    let docket = section(&full_v3_with(|_| {}), "docket");
+    let counts = ["yours", "agents", "parked", "repos"];
+    let with = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        full_v3_with(|doc| change(doc["sections"][docket].as_object_mut().unwrap()))
+    };
+    let stamp = |s: &mut serde_json::Map<String, Value>| {
+        s.insert("error".into(), "github unreachable".into());
+        s.insert("stale_since".into(), "2026-12-07T17:55:00.000Z".into());
+    };
+    assert_v3_valid(&with(&stamp), "last known counts, stamped");
+    assert_v3_valid(
+        &with(&|s| {
+            s.insert("error".into(), "read failed".into());
+            for c in counts {
+                s.remove(c);
+            }
+        }),
+        "no counts, with an error",
+    );
+    assert_v3_refused(
+        &with(&|s| {
+            s.insert("error".into(), "github unreachable".into());
+        }),
+        "last known counts with no stale_since",
+    );
+    assert_v3_refused(
+        &with(&|s| {
+            s.insert("stale_since".into(), "2026-12-07T17:55:00.000Z".into());
+        }),
+        "stale_since with no error",
+    );
+    for count in counts {
+        assert_v3_refused(
+            &with(&|s| {
+                s.remove(count);
+            }),
+            &format!("a Docket without {count}"),
+        );
+        assert_v3_refused(
+            &with(&|s| {
+                stamp(s);
+                s.remove(count);
+            }),
+            &format!("a stale Docket without {count}"),
+        );
+    }
+    for error in ["github down for lead-a", "rate limited", "lead-a"] {
+        assert_v3_refused(
+            &with(&|s| {
+                s.insert("error".into(), error.into());
+                s.insert("stale_since".into(), "2026-12-07T17:55:00.000Z".into());
+            }),
+            &format!("error {error:?}"),
+        );
+    }
+}
+
+#[test]
+fn no_member_or_text_of_the_v3_feed_has_room_for_a_holder_slot_owner_or_waiter() {
+    let full = full_v3_with(|_| {});
+    let mut places: Vec<String> = vec!["".into(), "/glance/0".into()];
+    let mut texts = Vec::new();
+    for (c, _) in full["glance"].as_array().unwrap().iter().enumerate() {
+        texts.push(format!("/glance/{c}/text"));
+    }
+    for (s, section) in full["sections"].as_array().unwrap().iter().enumerate() {
+        places.push(format!("/sections/{s}"));
+        texts.push(format!("/sections/{s}/error"));
+        for (r, _) in section["rows"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            places.push(format!("/sections/{s}/rows/{r}"));
+            texts.push(format!("/sections/{s}/rows/{r}/text"));
+        }
+    }
+    assert!(texts.len() > 20, "{texts:?}");
+    for place in &places {
+        for member in [
+            "holder", "owner", "waiter", "lead", "slot", "url", "tooltip", "note",
+        ] {
+            let doc = full_v3_with(|doc| {
+                doc.pointer_mut(place)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .insert(member.to_string(), "lead-a".into());
+            });
+            assert_v3_refused(&doc, &format!("{member} at {place:?}"));
+        }
+    }
+    for place in &texts {
+        for named in [
+            "lead-a",
+            "3 running lead-a",
+            "2 waiting: lead-c, lead-d",
+            "2/4 active (slot owner: lead-a)",
+            "red codex",
+            "down codex",
+            "38% codex",
+        ] {
+            let doc = full_v3_with(|doc| {
+                let (parent, member) = place.rsplit_once('/').unwrap();
+                let object = doc.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+                object.insert(member.to_string(), named.into());
+                object.insert("stale_since".to_string(), "2026-12-07T17:50:00.000Z".into());
+            });
+            assert_v3_refused(&doc, &format!("{named:?} at {place}"));
+        }
+    }
+}
+
+// Commands, version 1: what the app sends up the Link the Host dialed (ADR 0002). The Host
+// refuses every line this schema refuses.
+
+fn command_schema() -> jsonschema::Validator {
+    let path = contract_dir().join("command.v1.schema.json");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let schema: Value = serde_json::from_str(&text).unwrap();
+    jsonschema::options().build(&schema).unwrap()
+}
+
+fn command_errors(doc: &Value) -> Vec<String> {
+    command_schema()
+        .iter_errors(doc)
+        .map(|e| format!("{e} at {}", e.instance_path()))
+        .collect()
+}
+
+#[test]
+fn every_command_v1_example_is_a_valid_command_and_each_command_has_one() {
+    let found = examples("command-v1");
+    let mut named = Vec::new();
+    for (path, doc) in &found {
+        let errors = command_errors(doc);
+        assert!(errors.is_empty(), "{}: {errors:?}", path.display());
+        named.push(doc["command"].as_str().unwrap().to_string());
+    }
+    for command in [
+        "fan_mode",
+        "volume",
+        "output_mute",
+        "mic_mute",
+        "camera",
+        "play_pause",
+        "next",
+        "previous",
+    ] {
+        assert!(
+            named.iter().any(|n| n == command),
+            "no example of {command}"
+        );
+    }
+}
+
+#[test]
+fn every_refused_command_example_fails_the_command_schema() {
+    let found = examples("command-refused");
+    let names: Vec<String> = found
+        .iter()
+        .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    for wanted in [
+        "unknown-command.json",
+        "unknown-version.json",
+        "volume-too-loud.json",
+        "fan-mode-half.json",
+    ] {
+        assert!(names.contains(&wanted.to_string()), "{names:?}");
+    }
+    let validator = command_schema();
+    for (path, doc) in &found {
+        assert!(
+            !validator.is_valid(doc),
+            "{} must be refused",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn the_command_schema_takes_each_value_only_in_its_range() {
+    let command = |name: &str, args: Value| {
+        let mut doc = serde_json::json!({ "version": 1, "id": "c1", "command": name });
+        doc.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        doc
+    };
+    let validator = command_schema();
+    for good in [
+        command("fan_mode", serde_json::json!({ "mode": "auto" })),
+        command("fan_mode", serde_json::json!({ "mode": "max" })),
+        command("volume", serde_json::json!({ "level": 0 })),
+        command("volume", serde_json::json!({ "level": 1.0 })),
+        command("output_mute", serde_json::json!({ "muted": true })),
+        command("mic_mute", serde_json::json!({ "muted": false })),
+        command("camera", serde_json::json!({ "on": false })),
+        command("next", serde_json::json!({})),
+        // JSON Schema compares numbers by value, so 1.0 is version 1: the Host must take it too.
+        serde_json::json!({ "version": 1.0, "id": "c1", "command": "next" }),
+    ] {
+        assert!(validator.is_valid(&good), "{good}");
+    }
+    for wrong in [
+        command("fan_mode", serde_json::json!({ "mode": "turbo" })),
+        command("fan_mode", serde_json::json!({})),
+        command("volume", serde_json::json!({ "level": 1.01 })),
+        command("volume", serde_json::json!({ "level": -0.1 })),
+        command("volume", serde_json::json!({ "level": "0.5" })),
+        command("output_mute", serde_json::json!({ "muted": "yes" })),
+        command("camera", serde_json::json!({})),
+        // A member another command takes, or none takes, is refused.
+        command("play_pause", serde_json::json!({ "level": 0.5 })),
+        command(
+            "fan_mode",
+            serde_json::json!({ "mode": "max", "run": "rm -rf ~" }),
+        ),
+        serde_json::json!({ "version": 1, "command": "next" }),
+        serde_json::json!({ "version": 1, "id": "", "command": "next" }),
+        serde_json::json!({ "version": 1, "id": "c1" }),
+        serde_json::json!({ "version": 2, "id": "c1", "command": "next" }),
+        serde_json::json!(["next"]),
+    ] {
+        assert!(!validator.is_valid(&wrong), "{wrong}");
+    }
+}
+
+#[test]
+fn the_snapshot_schema_takes_fans_and_an_answer_only_in_their_forms() {
+    let doc = |member: &str, value: Value| {
+        serde_json::json!({
+            "version": 1,
+            "generated_at": "2026-12-06T18:00:01.250Z",
+            "system": {},
+            member: value,
+        })
+    };
+    for good in [
+        doc(
+            "fans",
+            serde_json::json!({ "mode": "max", "cpu_rpm": 5200, "gpu_rpm": 0 }),
+        ),
+        doc("fans", serde_json::json!({ "mode": "auto" })),
+        doc("fans", serde_json::json!({ "cpu_rpm": 2100 })),
+        doc("answer", serde_json::json!({ "id": "c1", "ok": true })),
+        doc(
+            "answer",
+            serde_json::json!({ "id": "c1", "ok": false, "error": "refused" }),
+        ),
+        doc(
+            "answer",
+            serde_json::json!({ "ok": false, "error": "not a Command" }),
+        ),
+    ] {
+        assert!(schema().is_valid(&good), "{good}");
+    }
+    for wrong in [
+        doc("fans", serde_json::json!({ "mode": "turbo" })),
+        doc("fans", serde_json::json!({ "cpu_rpm": -1 })),
+        doc("fans", serde_json::json!({ "gpu_rpm": 5200.5 })),
+        doc("answer", serde_json::json!({ "id": "c1" })),
+        doc("answer", serde_json::json!({ "id": "c1", "ok": false })),
+        doc(
+            "answer",
+            serde_json::json!({ "id": "c1", "ok": true, "error": "refused" }),
+        ),
+    ] {
+        assert!(!schema().is_valid(&wrong), "{wrong}");
+    }
+}

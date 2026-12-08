@@ -3,6 +3,7 @@ package dev.cptdawn.cockpit.panel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -37,31 +37,36 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.State
-import dev.cptdawn.cockpit.Alert
 import dev.cptdawn.cockpit.Disk
+import dev.cptdawn.cockpit.Fans
 import dev.cptdawn.cockpit.Gpu
 import dev.cptdawn.cockpit.Network
 import dev.cptdawn.cockpit.Ram
 import dev.cptdawn.cockpit.BarFeed
+import dev.cptdawn.cockpit.Docket
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.Readout
 import dev.cptdawn.cockpit.Row as FeedRow
 import dev.cptdawn.cockpit.Screen
+import dev.cptdawn.cockpit.TabletBattery
 import dev.cptdawn.cockpit.Section
 import dev.cptdawn.cockpit.Telemetry
 import dev.cptdawn.cockpit.Thresholds
 import dev.cptdawn.cockpit.Tone
-import dev.cptdawn.cockpit.Track
 import dev.cptdawn.cockpit.celsius
 import dev.cptdawn.cockpit.clockText
 import dev.cptdawn.cockpit.countText
 import dev.cptdawn.cockpit.countdown
-import dev.cptdawn.cockpit.criticalFirst
 import dev.cptdawn.cockpit.dateText
 import dev.cptdawn.cockpit.diskTotals
 import dev.cptdawn.cockpit.gib
@@ -75,33 +80,51 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/** Where each panel sits in the 1280x800 design space: Horizon's three bands. */
+/** Where each panel sits in the 1280x800 design space: layout E's three rows (spec #52). */
 object Grid {
-    val clock = Area(14f, 14f, 330f, 112f)
-    val playing = Area(354f, 14f, 470f, 112f)
-    val alerts = Area(834f, 14f, 432f, 112f)
-    val cpu = Area(14f, 136f, 346f, 318f)
-    val gpu = Area(370f, 136f, 262f, 318f)
-    val memory = Area(642f, 136f, 262f, 318f)
-    val network = Area(914f, 136f, 352f, 154f)
-    val disks = Area(914f, 300f, 352f, 154f)
-    val feed = listOf(Area(14f, 464f, 286f, 322f), Area(310f, 464f, 330f, 322f), Area(650f, 464f, 330f, 322f), Area(990f, 464f, 276f, 322f))
-    val all = listOf(clock, playing, alerts, cpu, gpu, memory, network, disks) + feed
+    val cpu = Area(14f, 14f, 336f, 340f)
+    val gpu = Area(360f, 14f, 270f, 340f)
+    val memory = Area(640f, 14f, 260f, 340f)
+    val network = Area(910f, 14f, 356f, 165f)
+    val disks = Area(910f, 189f, 356f, 165f)
+    val docket = Area(14f, 364f, 470f, 284f)
+    val harnesses = Area(494f, 364f, 250f, 284f)
+    val factory = Area(754f, 364f, 250f, 284f)
+    val ci = Area(1014f, 364f, 252f, 284f)
+    val clock = Area(14f, 658f, 300f, 128f)
+    val deck = Area(324f, 658f, 942f, 128f)
+    val all = listOf(cpu, gpu, memory, network, disks, docket, harnesses, factory, ci, clock, deck)
 
     /** The hero panels, which wear corner brackets. */
     val hero = listOf(cpu, gpu)
+
+    /** Where [spot] sits. */
+    fun of(spot: Spot): Area =
+        when (spot) {
+            Spot.CLOCK -> clock
+            Spot.CPU -> cpu
+            Spot.GPU -> gpu
+            Spot.MEMORY -> memory
+            Spot.DISKS -> disks
+            Spot.HARNESSES -> harnesses
+            Spot.FACTORY -> factory
+            Spot.CI -> ci
+        }
 }
 
 private const val GIB = 1_073_741_824.0
 
 /**
- * The full view: the clock, the track and the alerts on top; the reactor, the GPU and memory as
- * twin gauges, and network over disks in the middle; the factory's bar feed in four columns along the bottom.
+ * The full view, layout E: the PC's stats along the top (the reactor, the GPU and memory as twin
+ * gauges, network over disks); the Docket, the harnesses, the factory and CI across the middle; the
+ * clock and the sound deck at the foot, nearest the hand.
  *
- * No glance chips here, by the owner's decision on #1 (made on #6): the glances show on Standby
- * only, and their critical ones reach this view as alerts. Its rich motion (data-driven plus calm
- * ambient) is the owner's decision on #1 too (made on #7), in place of "no distracting loops";
- * it stays burn-in safe and never strobes.
+ * No Alerts panel: an Alert lights what it is about (see [lights]), amber for a warning, red with a
+ * halo when critical, and while anything is critical a faint red breathes along the screen's edge.
+ * Standby still lists them in words. No glance chips here, by the owner's decision on #1 (made on
+ * #6): the glances show on Standby only, and their critical ones reach this view as Alerts. Its
+ * rich motion (data-driven plus calm ambient) is the owner's decision on #1 too (made on #7), in
+ * place of "no distracting loops"; it stays burn-in safe and never strobes.
  */
 @Composable
 fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = ZoneId.systemDefault()) {
@@ -112,18 +135,22 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             // clock is read only by its countdowns, so the feed itself recomposes only when it changes.
             val now = rememberUpdatedState(readings.time)
             val feed = remember(readings.feed) { readings.feed }
+            val called = readings.called
+            val lights = remember(called, feed) { lights(called, feed) }
             // Panels with more than their room hold show it a page at a time, on the Host's clock.
             val turn = pageTurn(readings.time.epochSecond)
-            ClockPanel(clockText(readings, zone), dateText(readings, zone), readings.uptimeSeconds)
-            PlayingPanel(readings.track, telemetry)
-            AlertsPanel(readings.called, turn)
+            PanelGlows(lights.panels)
             val limits = readings.thresholds
-            CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, limits, telemetry)
-            GpuPanel(readings.gpu, limits, telemetry)
+            CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, limits, telemetry, readings.fans)
+            GpuPanel(readings.gpu, limits, telemetry, readings.fans)
             MemoryPanel(readings.ram, limits, telemetry)
             NetworkPanel(readings.network, telemetry)
             DisksPanel(readings.disks, telemetry)
-            FeedPanels(feed, now, readings.utcOffset ?: zone, telemetry, turn)
+            DocketPanel(feed?.docket, feed?.stale == true, readings.utcOffset ?: zone)
+            FeedPanels(feed, lights, now, readings.utcOffset ?: zone, telemetry, turn)
+            ClockPanel(clockText(readings, zone), dateText(readings, zone), readings.uptimeSeconds, readings.tabletBattery)
+            SoundDeck(readings.track, readings.sound?.output, readings.sound?.mic, readings.sound?.camera, telemetry)
+            if (lights.edge) EdgeLight()
         }
     }
 }
@@ -156,194 +183,259 @@ private fun Caption(text: String, color: Color = Palette.dim, modifier: Modifier
 // The top band.
 
 @Composable
-private fun ClockPanel(time: String, date: String, uptimeSeconds: Long?) {
+private fun ClockPanel(time: String, date: String, uptimeSeconds: Long?, battery: TabletBattery?) {
     Panel(Grid.clock, title = null) {
         Row(verticalAlignment = Alignment.Bottom) {
-            val hm = time.substring(0, 5)
             val glyphs = rememberGlyphs(Type.clock)
             val density = LocalDensity.current
             Rolling(
-                hm,
+                time,
                 Type.clock,
-                with(density) { Modifier.padding(top = 6.dp).size(glyphs.width("00:00").toDp(), glyphs.inkHeight.toDp()) }.then(auditedText(hm)),
+                with(density) { Modifier.padding(top = 6.dp).size(glyphs.width("00:00").toDp(), glyphs.inkHeight.toDp()) }.then(auditedText(time)),
                 alpha = { i -> if (i == 2) 0.7f else 1f },
             )
-            val seconds = ":" + time.substring(6, 8)
-            val small = rememberGlyphs(Type.seconds)
-            Rolling(seconds, Type.seconds, with(density) { Modifier.padding(start = 6.dp).size(small.width(":00").toDp(), small.inkHeight.toDp()) }.then(auditedText(seconds)))
+            // The tablet's battery beside the clock, level with its foot.
+            if (battery != null) Box(Modifier.padding(start = 10.dp, bottom = 6.dp)) { BatteryIcon(battery) }
         }
         Spacer(Modifier.weight(1f))
+        // The date over the uptime: side by side they would not fit beside each other at their longest.
+        Txt(date, Type.body)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Txt(date, Type.body)
-            Spacer(Modifier.weight(1f))
             Caption("Up", Palette.muted, Modifier.padding(end = 6.dp, bottom = 2.dp))
             Txt(uptimeSeconds?.let(::uptime) ?: "--", Type.value.copy(color = Palette.dim))
         }
     }
 }
 
+/**
+ * The tablet's battery as an icon, no percentage: mint while it is fine, amber when warm, red when
+ * hot or unhealthy (the tablet's own battery Alerts), with a bolt while it is on its cable.
+ */
 @Composable
-private fun PlayingPanel(track: Track?, telemetry: Telemetry) {
-    val title = when {
-        track == null -> "Nothing playing"
-        track.playing -> "Now playing"
-        else -> "Paused"
-    }
-    Panel(Grid.playing, title = title, accent = if (track?.playing == true) Palette.mint else Palette.muted) {
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Equaliser(track?.playing == true, Modifier.size(20.dp, 18.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Txt(withGlyphs(track?.title ?: "—"), Type.title.copy(color = if (track == null) Palette.muted else Palette.text), shrink = true)
-                Spacer(Modifier.height(4.dp))
-                val by = listOfNotNull(track?.artists?.joinToString(", ")?.ifEmpty { null }, track?.album).joinToString("  ·  ")
-                Txt(withGlyphs(by.ifEmpty { if (track == null) "The PC's players are quiet" else "Unknown artist" }), Type.body, shrink = true)
-            }
-        }
-        Spacer(Modifier.weight(1f))
-        PlaybackBar(telemetry.playback, Modifier.fillMaxWidth().height(14.dp))
-    }
-}
-
-@Composable
-private fun AlertsPanel(alerts: List<Alert>, turn: Long) {
-    val ordered = alerts.criticalFirst()
-    // The panel's width less its padding. More than two lines take turns, the marker in the caption.
-    val room = Grid.alerts.width - 28f
-    val paging = rememberAlertPaging(ordered, room, lines = 2, gap = 8f, turn = turn, inlineMarker = false)
-    val marker: (@Composable () -> Unit)? = if (paging.pages.size > 1) ({ AlertPageMarker(paging, Modifier, Type.label) }) else null
-    Panel(Grid.alerts, title = "Alerts", accent = if (alerts.isEmpty()) Palette.mint else (ordered.first().tone.color()), trailing = if (alerts.isEmpty()) "none active" else "${alerts.size} active", marker = marker) {
-        Spacer(Modifier.height(8.dp))
-        if (alerts.isEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AllClear(Modifier.size(52.dp))
-                Spacer(Modifier.width(14.dp))
-                Column {
-                    Txt("ALL CLEAR", Type.reading.copy(color = Palette.mint, letterSpacing = Type.label.letterSpacing))
-                    Spacer(Modifier.height(2.dp))
-                    Txt("No alerts from the Host", Type.feed.copy(color = Palette.muted))
-                }
-            }
-        } else {
-            AlertStrip(ordered, paging, room = room, lines = 2, gap = 8f, inlineMarker = false)
-        }
-    }
-}
-
-/** The quiet positive: a mint beacon with a slow radar sweep. */
-@Composable
-fun AllClear(modifier: Modifier = Modifier) {
-    val motion = LocalMotion.current
-    Box(modifier) {
-        Spacer(
-            Modifier.fillMaxSize().turning(motion, 8.0) {
-                val c = Offset(size.width / 2, size.height / 2)
-                val r = size.minDimension / 2 - 2.dp.toPx()
-                val sweep = Brush.sweepGradient(0f to Color.Transparent, 0.75f to Color.Transparent, 1f to Palette.mint.copy(alpha = 0.35f), center = c)
-                onDrawBehind { drawCircle(sweep, r, c) }
-            },
-        )
-        AllClearBeacon(Modifier.fillMaxSize())
-    }
-}
-
-@Composable
-private fun AllClearBeacon(modifier: Modifier) {
-    val motion = LocalMotion.current
+private fun BatteryIcon(battery: TabletBattery) {
+    val color = if (battery.tone == Tone.OK) Palette.mint else battery.tone.color()
+    val mark = "battery:" + battery.tone.name.lowercase(Locale.ROOT) + if (battery.charging) ":charging" else ""
     Spacer(
-        modifier.live {
-            val c = Offset(size.width / 2, size.height / 2)
-            val r = size.minDimension / 2 - 2.dp.toPx()
-            val hair = Stroke(1.dp.toPx())
+        Modifier.size(26.dp, 13.dp).then(auditedMark(mark)).still {
+            val hair = 1.2.dp.toPx()
+            val nub = 2.5.dp.toPx()
+            val body = Size(size.width - nub - hair, size.height - hair)
+            val corner = CornerRadius(2.5.dp.toPx())
+            val inset = 2.2.dp.toPx()
+            val bolt = Path().apply {
+                val cx = body.width / 2 + hair / 2
+                val h = size.height
+                moveTo(cx + 1.6.dp.toPx(), h * 0.14f)
+                lineTo(cx - 3.2.dp.toPx(), h * 0.56f)
+                lineTo(cx - 0.2.dp.toPx(), h * 0.56f)
+                lineTo(cx - 1.6.dp.toPx(), h * 0.86f)
+                lineTo(cx + 3.2.dp.toPx(), h * 0.44f)
+                lineTo(cx + 0.2.dp.toPx(), h * 0.44f)
+                close()
+            }
             onDrawBehind {
-                drawCircle(Palette.mint.copy(alpha = 0.16f), r, c, style = hair)
-                drawCircle(Palette.mint.copy(alpha = 0.10f), r * 0.6f, c, style = hair)
-                val ripple = motion.cycle(3.2)
-                val grow = 1f + (r / 4.dp.toPx() - 1f) * ripple
-                scale(grow, c) { drawCircle(Palette.mint.copy(alpha = 0.35f * (1f - ripple)), 4.dp.toPx(), c, style = Stroke(1.dp.toPx() / grow)) }
-                drawCircle(Palette.mint.copy(alpha = 0.25f), 6.dp.toPx(), c)
-                drawCircle(Palette.mint.copy(alpha = 0.6f + 0.3f * motion.breathe(3.2)), 3.5.dp.toPx(), c)
+                drawRoundRect(color.copy(alpha = 0.9f), topLeft = Offset(hair / 2, hair / 2), size = body, cornerRadius = corner, style = Stroke(hair))
+                drawRoundRect(color.copy(alpha = 0.85f), topLeft = Offset(inset, inset), size = Size(body.width + hair - 2 * inset, body.height + hair - 2 * inset), cornerRadius = CornerRadius(1.dp.toPx()))
+                drawRoundRect(color.copy(alpha = 0.9f), topLeft = Offset(size.width - nub, size.height * 0.3f), size = Size(nub, size.height * 0.4f), cornerRadius = CornerRadius(1.dp.toPx()))
+                if (battery.charging) drawPath(bolt, Palette.void)
             }
         },
     )
 }
 
 /**
- * An alert in its tone: a stadium with a breathing border, a dot (or a triangle when critical)
- * and its text. On [arrival] its fill lifts and settles; one that sweeps in also sends a light
- * along its border, and a critical one a glow that fades over 2 s. Nothing repeats: after
- * that only the border breathes, slower than once in two seconds.
+ * The Docket: the owner's open issues and PRs in counts, from the feed v3. Yours (mint) against
+ * Agents' (cyan), each with its parts and today's opened and closed counts; a split bar of the
+ * parts; the busiest repos as chips, by name; Parked muted in the caption. Never amber or red for a
+ * count, as a pile of work is no Alert: a stale Docket says why and since when in its note, and its
+ * counts fade. A feed without a Docket (v1 or v2) leaves it waiting for the factory.
  */
 @Composable
-fun AlertPill(alert: Alert, arrival: Arrival? = null, maxWidth: Float = Float.POSITIVE_INFINITY, modifier: Modifier = Modifier) {
-    val motion = LocalMotion.current
-    val tone = alert.tone.color()
-    val critical = alert.tone == Tone.CRITICAL
-    Row(
-        modifier
-            .height(30.dp)
-            .widthIn(max = maxWidth.dp)
-            .live {
-                val radius = CornerRadius(size.height / 2, size.height / 2)
-                val glyph = Path().apply {
-                    val cx = 14.dp.toPx()
-                    val cy = size.height / 2
-                    val s = 4.5.dp.toPx()
-                    moveTo(cx, cy - s)
-                    lineTo(cx + s, cy + s * 0.8f)
-                    lineTo(cx - s, cy + s * 0.8f)
-                    close()
-                }
-                val hair = Stroke(1.dp.toPx())
-                onDrawBehind {
-                    val age = arrival?.let { (motion.seconds() - it.since).toFloat() } ?: Float.MAX_VALUE
-                    // The arrival: the fill lifts to 0.3 and settles to its 0.12 over 0.8 s.
-                    val lift = 0.18f * (1f - (age / ARRIVAL_FILL).coerceIn(0f, 1f))
-                    drawRoundRect(tone.copy(alpha = 0.12f + lift), cornerRadius = radius)
-                    val breath = 0.55f + 0.35f * motion.breathe(if (critical) 2.4 else 3.2)
-                    drawRoundRect(tone.copy(alpha = breath), cornerRadius = radius, style = hair)
-                    if (arrival?.sweep == true && age < ARRIVAL_SWEEP) {
-                        // A short light runs once along the border, left to right.
-                        val x = size.width * (age / ARRIVAL_SWEEP)
-                        val band = 36.dp.toPx()
-                        val light = Brush.horizontalGradient(
-                            0f to Color.Transparent, 0.5f to Palette.text.copy(alpha = 0.35f), 1f to Color.Transparent,
-                            startX = x - band, endX = x + band,
-                        )
-                        drawRoundRect(light, cornerRadius = radius, style = Stroke(2.dp.toPx()))
-                    }
-                    if (critical && arrival?.sweep == true && age < ARRIVAL_GLOW) {
-                        // Two wider, fainter strokes stand in for a glow, which 8.1 cannot blur cheaply.
-                        val fade = 1f - age / ARRIVAL_GLOW
-                        for ((grow, alpha) in GLOW) {
-                            val g = grow.dp.toPx()
-                            drawRoundRect(
-                                tone.copy(alpha = alpha * fade),
-                                topLeft = Offset(-g / 2, -g / 2),
-                                size = Size(size.width + g, size.height + g),
-                                cornerRadius = CornerRadius(radius.x + g / 2, radius.y + g / 2),
-                                style = Stroke(g / 2),
-                            )
-                        }
-                    }
-                    if (critical) drawPath(glyph, tone) else drawCircle(tone, 3.5.dp.toPx(), Offset(14.dp.toPx(), size.height / 2))
-                }
+private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
+    val counts = docket?.counts
+    Panel(Grid.docket, title = "Docket", trailing = counts?.let { "${it.parked} parked" }) {
+        if (docket == null) {
+            Spacer(Modifier.weight(1f))
+            Txt("Waiting for the factory", Type.body.copy(color = Palette.muted), Modifier.align(Alignment.CenterHorizontally))
+            Spacer(Modifier.weight(1f))
+            return@Panel
+        }
+        val notes = listOfNotNull(docket.error, docket.staleSince?.let { "stale since " + hourMinute.format(it.atZone(zone)) }, "feed stale".takeIf { feedStale })
+        if (notes.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (note in notes) Txt(note, Type.small.copy(color = Palette.amber))
             }
-            .padding(start = 26.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Txt(withGlyphs(alert.text), Type.body.copy(color = tone), Modifier.weight(1f, fill = false), shrink = true)
+        }
+        if (counts == null) {
+            Spacer(Modifier.weight(1f))
+            Txt("No counts yet", Type.body.copy(color = Palette.muted), Modifier.align(Alignment.CenterHorizontally))
+            Spacer(Modifier.weight(1f))
+            return@Panel
+        }
+        val fade = if (notes.isEmpty()) 1f else STALE_FADE
+        val yours = counts.yours
+        val agents = counts.agents
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth()) {
+            DocketGroup("Yours", yours.total, listOf("${yours.triage} triage", "${yours.build} build", "${yours.review} review"), Palette.mint, fade, end = false)
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(SIDE_GAP))
+            DocketGroup("Agents'", agents.total, listOf("${agents.waiting} waiting", "${agents.inProgress} in progress"), Palette.cyan, fade, end = true)
+        }
+        // Today's counts under each side, the word between them once.
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            val today = Type.small.copy(color = Palette.dim.copy(alpha = fade))
+            Txt("${yours.openedToday} opened · ${yours.closedToday} closed", today)
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(SIDE_GAP))
+            Caption("Today", Palette.muted)
+            Spacer(Modifier.width(SIDE_GAP))
+            Spacer(Modifier.weight(1f))
+            Txt("${agents.openedToday} opened · ${agents.closedToday} closed", today)
+        }
+        Spacer(Modifier.height(8.dp))
+        SplitBar(listOf(yours.triage, yours.build, yours.review), listOf(agents.waiting, agents.inProgress), fade)
+        Spacer(Modifier.height(10.dp))
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (repo in counts.repos) RepoChip(repo, fade)
+        }
     }
 }
 
-/** How long a pill's fill takes to settle, its border light to run, and a critical glow to fade, in seconds. */
-private const val ARRIVAL_FILL = 0.8f
-private const val ARRIVAL_SWEEP = 0.5f
-private const val ARRIVAL_GLOW = 2f
+/** The least room between Yours' side of the Docket and Agents'. */
+private val SIDE_GAP = 12.dp
 
-/** The glow's strokes: how much wider than the pill, in dp, and how strong at first. */
-private val GLOW = listOf(8f to 0.06f, 4f to 0.12f)
+/** How much a stale Docket's counts fade: still readable, plainly not live. */
+private const val STALE_FADE = 0.55f
+
+private val docketNumber = Type.hero.copy(fontSize = 34.sp)
+
+/** One side of the Docket: its caption, its total large, and its parts beside it; Agents' mirrors Yours from the [end]. */
+@Composable
+private fun DocketGroup(caption: String, total: Int, parts: List<String>, accent: Color, fade: Float, end: Boolean) {
+    Column(horizontalAlignment = if (end) Alignment.End else Alignment.Start) {
+        Caption(caption, accent.copy(alpha = 0.9f * fade))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val number = @Composable { Txt(total.toString(), docketNumber.copy(color = accent.copy(alpha = fade))) }
+            val list = @Composable {
+                Column(horizontalAlignment = if (end) Alignment.End else Alignment.Start) {
+                    for (part in parts) Txt(part, Type.small.copy(color = accent.copy(alpha = 0.8f * fade)))
+                }
+            }
+            if (end) {
+                list()
+                Spacer(Modifier.width(10.dp))
+                number()
+            } else {
+                number()
+                Spacer(Modifier.width(10.dp))
+                list()
+            }
+        }
+    }
+}
+
+/**
+ * The Docket's parts as one bar: Yours' from the left in mint, Agents' after them in cyan, each part
+ * a shade of its side, as wide as its share. Empty, it is a faint track.
+ */
+@Composable
+private fun SplitBar(yours: List<Int>, agents: List<Int>, fade: Float) {
+    val parts = yours.mapIndexed { i, n -> n to Palette.mint.copy(alpha = SHADES[i]) } + agents.mapIndexed { i, n -> n to Palette.cyan.copy(alpha = SHADES.reversed().drop(1)[i]) }
+    val name = "docket:bar:" + yours.joinToString(",") + ":" + agents.joinToString(",")
+    Spacer(
+        Modifier.fillMaxWidth().height(6.dp).then(auditedMark(name)).still {
+            val gap = 2.dp.toPx()
+            val corner = CornerRadius(3.dp.toPx())
+            val shown = parts.filter { it.first > 0 }
+            val total = shown.sumOf { it.first }.toFloat()
+            onDrawBehind {
+                drawRoundRect(Palette.faint, cornerRadius = corner)
+                val room = size.width - gap * (shown.size - 1).coerceAtLeast(0)
+                var x = 0f
+                for ((n, color) in shown) {
+                    val w = room * n / total
+                    drawRoundRect(color.copy(alpha = color.alpha * fade), topLeft = Offset(x, 0f), size = Size(w, size.height), cornerRadius = corner)
+                    x += w + gap
+                }
+            }
+        },
+    )
+}
+
+/** Each part's shade, strongest first: Yours' triage, build and review; Agents' in progress, then waiting. */
+private val SHADES = listOf(1f, 0.7f, 0.45f)
+
+/** One of the busiest repos: its name (its owner left off), then its Yours and Agents' counts. A long name wraps rather than being cut. */
+@Composable
+private fun RepoChip(repo: Docket.Repo, fade: Float) {
+    Row(
+        Modifier.drawBehind { drawRoundRect(Palette.faint.copy(alpha = 0.6f), cornerRadius = CornerRadius(4.dp.toPx())) }.padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(repo.repo.substringAfter('/'), Type.small.copy(color = Palette.dim.copy(alpha = fade)), Modifier.weight(1f, fill = false), lines = 3)
+        Spacer(Modifier.width(10.dp))
+        Txt(repo.yours.toString(), Type.small.copy(color = Palette.mint.copy(alpha = fade)))
+        Spacer(Modifier.width(10.dp))
+        Txt(repo.agents.toString(), Type.small.copy(color = Palette.cyan.copy(alpha = fade)))
+    }
+}
+
+// The Alerts' glows.
+
+/** Each lit panel's edge in its tone: amber for a warning, red with a halo when critical. Still: it changes only with the Alerts. */
+@Composable
+private fun PanelGlows(panels: Map<Spot, Tone>) {
+    for ((spot, tone) in panels) {
+        val color = tone.color()
+        val critical = tone == Tone.CRITICAL
+        Spacer(
+            Modifier.at(Grid.of(spot)).then(auditedMark("glow:" + spot.name.lowercase(Locale.ROOT) + ":" + tone.name.lowercase(Locale.ROOT), contained = false)).still {
+                val radius = 12.dp.toPx()
+                val edge = 1.5.dp.toPx()
+                onDrawBehind {
+                    if (critical) {
+                        // Wider, fainter strokes outside the edge stand in for a halo, which 8.1 cannot blur cheaply.
+                        for ((grow, alpha) in HALO) {
+                            val g = grow.dp.toPx()
+                            drawRoundRect(color.copy(alpha = alpha), topLeft = Offset(-g / 2, -g / 2), size = Size(size.width + g, size.height + g), cornerRadius = CornerRadius(radius + g / 2), style = Stroke(g / 2))
+                        }
+                    }
+                    drawRoundRect(color.copy(alpha = if (critical) 0.85f else 0.7f), topLeft = Offset(edge / 2, edge / 2), size = Size(size.width - edge, size.height - edge), cornerRadius = CornerRadius(radius), style = Stroke(edge))
+                }
+            },
+        )
+    }
+}
+
+/** A critical panel's halo: how much wider than the panel each stroke stands, in dp, and how strong. */
+private val HALO = listOf(16f to 0.05f, 9f to 0.08f, 4f to 0.14f)
+
+/** How far in from the screen's edge its light fades out, in design dp. */
+private const val EDGE_BAND = 28f
+
+/** A faint red breathing along the screen's edge while anything is critical (see [edgeGlow]); only it moves, in the live pass. */
+@Composable
+private fun EdgeLight() {
+    val motion = LocalMotion.current
+    Spacer(
+        Modifier.fillMaxSize().then(auditedMark("edge", contained = false)).live {
+            val band = EDGE_BAND.dp.toPx()
+            val red = Palette.crit
+            val top = Brush.verticalGradient(listOf(red, Color.Transparent), startY = 0f, endY = band)
+            val bottom = Brush.verticalGradient(listOf(Color.Transparent, red), startY = size.height - band, endY = size.height)
+            val left = Brush.horizontalGradient(listOf(red, Color.Transparent), startX = 0f, endX = band)
+            val right = Brush.horizontalGradient(listOf(Color.Transparent, red), startX = size.width - band, endX = size.width)
+            onDrawBehind {
+                val alpha = edgeGlow(motion.seconds())
+                drawRect(top, size = Size(size.width, band), alpha = alpha)
+                drawRect(bottom, topLeft = Offset(0f, size.height - band), size = Size(size.width, band), alpha = alpha)
+                drawRect(left, size = Size(band, size.height), alpha = alpha)
+                drawRect(right, topLeft = Offset(size.width - band, 0f), size = Size(band, size.height), alpha = alpha)
+            }
+        },
+    )
+}
 
 // The instruments band.
 
@@ -383,7 +475,7 @@ private fun heroWidth(digits: Glyphs, unit: Glyphs, gap: Float): Float = digits.
 private fun percentText(percent: Double?): String = percent?.let { "%.0f%%".format(Locale.ROOT, it) } ?: "--%"
 
 @Composable
-private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Double?, limits: Thresholds, telemetry: Telemetry) {
+private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Double?, limits: Thresholds, telemetry: Telemetry, fans: Fans?) {
     // The Host's own alert thresholds, so the gauge turns as the CPU's alert does.
     val heat = remember(limits.cpuWarnCelsius, limits.cpuCriticalCelsius) { limits.cpuHeat() }
     val heatTone = heat.tone(temperatureCelsius)
@@ -391,22 +483,33 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
     Panel(Grid.cpu, title = "CPU", trailing = if (cores > 0) "$cores cores" else "cores --") {
         val room = rememberReadoutRoom()
         val density = LocalDensity.current
-        Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, Modifier.fillMaxSize(), room = with(density) { room.radius.toDp() }) { free ->
-            // The GPU's readout at the GPU's size, set where it sits widest in the free circle. No
-            // temperature trace: too short to read in the middle, and the CPU's history graph shows the trend.
+        // A PC with fan control ends the panel in its CPU fan's bay.
+        val dial = if (fans == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth().weight(1f)
+        Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, dial, room = with(density) { room.radius.toDp() }) { free ->
+            // The GPU's readout at the GPU's size, with its temperature trace, set where it sits widest in the free circle.
             val shift = remember(room, free, density) { with(density) { room.shift(free.toPx()).toDp() } }
             Column(Modifier.offset(y = shift), horizontalAlignment = Alignment.CenterHorizontally) {
                 HeroNumber(telemetry.cpu.glide, 100f, percentText(loadPercent))
                 Caption("Load", Palette.muted)
                 Spacer(Modifier.height(READOUT_GAP))
                 Temperature(telemetry.cpuTemperature, temperatureCelsius, heatTone)
+                Spacer(Modifier.height(TRACE_GAP))
+                TemperatureTrace(telemetry.cpuTemperature, "cpu-temperature")
             }
         }
+        if (fans != null) FanBay("cpu", fans.cpuRpm, fans, Palette.mint)
     }
 }
 
 /** Between a readout's caption and its temperature. */
 private val READOUT_GAP = 4.dp
+
+/** Between a temperature and its trace. */
+private val TRACE_GAP = 3.dp
+
+/** A temperature trace's size under its readout. */
+private val TRACE_WIDTH = 52.dp
+private val TRACE_HEIGHT = 12.dp
 
 /** The CPU readout's rows in px, each centred under the last, and the radius of the smallest circle that holds them whole. */
 private class ReadoutRoom(val rows: List<Size>, val radius: Float) {
@@ -431,6 +534,8 @@ private fun rememberReadoutRoom(): ReadoutRoom {
                 Size(caption.width.toFloat(), caption.height.toFloat()),
                 Size(0f, READOUT_GAP.toPx()),
                 Size(value.width("100") + value.width(" °C"), value.height),
+                Size(0f, TRACE_GAP.toPx()),
+                Size(TRACE_WIDTH.toPx(), TRACE_HEIGHT.toPx()),
             )
             // From a radius too small for the widest row to one that holds every row, halved to within a quarter pixel.
             var lo = rows.maxOf { it.width } / 2
@@ -473,15 +578,15 @@ private fun Temperature(reading: dev.cptdawn.cockpit.Reading, celsiusNow: Double
     Counter(reading.glide, Readout(celsius(celsiusNow), "°C"), { Readout(celsius(it.toDouble()), "°C") }, Readout("100", "°C"), Type.value, Type.value, color = color, unitColor = color, align = TextAlign.Center)
 }
 
-/** A temperature's last ten minutes as a slim line under its readout, scaled to the range it moved in. */
+/** A temperature's last five minutes as a slim line under its readout, scaled to the range it moved in; [name] marks it for a test's audit. */
 @Composable
-private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading) {
+private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading, name: String) {
     val series = remember(reading) { listOf(Series(reading.history, reading.glide, Palette.cyan.copy(alpha = 0.7f))) }
     val history = reading.history
     Graph(
         series,
         scale = { max(history.max().orZero() + 2f, history.min().orZero() + 6f) },
-        modifier = Modifier.width(52.dp).height(12.dp),
+        modifier = Modifier.width(TRACE_WIDTH).height(TRACE_HEIGHT).then(auditedMark("trace:$name")),
         floor = { history.min().orZero() - 2f },
         fill = false,
         grid = false,
@@ -492,7 +597,7 @@ private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading) {
 private fun Float.orZero() = if (isNaN()) 0f else this
 
 @Composable
-private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
+private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry, fans: Fans?) {
     val heat = remember(limits.gpuWarnCelsius, limits.gpuCriticalCelsius) { limits.gpuHeat() }
     val heatTone = heat.tone(gpu?.temperatureCelsius)
     Panel(Grid.gpu, title = "GPU", accent = Palette.violet, trailing = if (gpu == null) "none" else null) {
@@ -503,8 +608,8 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
                 Caption("Load", Palette.muted)
                 Spacer(Modifier.height(4.dp))
                 Temperature(telemetry.gpuTemperature, gpu?.temperatureCelsius, heatTone)
-                Spacer(Modifier.height(3.dp))
-                TemperatureTrace(telemetry.gpuTemperature)
+                Spacer(Modifier.height(TRACE_GAP))
+                TemperatureTrace(telemetry.gpuTemperature, "gpu-temperature")
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
@@ -530,7 +635,7 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
             Caption("GPU", Palette.violet, Modifier.padding(end = 6.dp))
             Caption("VRAM", Palette.cyan)
             Spacer(Modifier.weight(1f))
-            Caption("10 min", Palette.muted)
+            Caption("5 min", Palette.muted)
         }
         Spacer(Modifier.height(6.dp))
         val series = remember(telemetry) {
@@ -543,6 +648,10 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry) {
         // Behind the CPU's line, each core's own, faint: together a haze as wide as the cores spread.
         val cores = remember(telemetry) { Haze({ telemetry.coreHistories }, Palette.mint.copy(alpha = 0.16f)) }
         Graph(series, { 1f }, Modifier.fillMaxWidth().weight(1f), haze = cores, fill = false)
+        if (fans != null) {
+            Spacer(Modifier.height(4.dp))
+            FanBay("gpu", fans.gpuRpm, fans, Palette.violet)
+        }
     }
 }
 
@@ -551,7 +660,7 @@ private val GAUGE: Dp = 186.dp
 
 /**
  * RAM as the GPU's twin: a gauge of the share in use with what that is in GiB, then what is still
- * available, and the last ten minutes. It turns amber where the Host's RAM alert arises.
+ * available, and the last five minutes. It turns amber where the Host's RAM alert arises.
  */
 @Composable
 private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
@@ -595,7 +704,7 @@ private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
         Row(Modifier.fillMaxWidth()) {
             Caption("RAM in use", ramColor)
             Spacer(Modifier.weight(1f))
-            Caption("10 min", Palette.muted)
+            Caption("5 min", Palette.muted)
         }
         Spacer(Modifier.height(6.dp))
         val ramSeries = remember(telemetry, ramColor) { listOf(Series(telemetry.ram.history, telemetry.ram.glide, ramColor)) }
@@ -614,7 +723,7 @@ private fun ScaleLabel(scale: Glide) {
 private class Flow(val caption: String, val color: Color, val reading: dev.cptdawn.cockpit.Reading, val bytesPerSecond: Double?)
 
 /**
- * Two rates and their last ten minutes: network down and up, or disk read and write. The rates
+ * Two rates and their last five minutes: network down and up, or disk read and write. The rates
  * stand on the left, counting as they glide; the graph takes the rest, scaled to [scale].
  */
 @Composable
@@ -679,179 +788,243 @@ private fun DisksPanel(disks: List<Disk>?, telemetry: Telemetry) {
 
 // The bar feed.
 
+/** The feed's panels, each showing its sections a page at a time. */
 @Composable
-private fun FeedPanels(feed: BarFeed?, now: State<Instant>, zone: ZoneId, telemetry: Telemetry, turn: Long) {
+private fun FeedPanels(feed: BarFeed?, lights: Lights, now: State<Instant>, zone: ZoneId, telemetry: Telemetry, turn: Long) {
+    val places = remember(feed) { feedPlaces(feed?.sections.orEmpty().map(::withGreenCount)) }
+    FeedPanel(Spot.HARNESSES, "Harnesses", feed, places[Spot.HARNESSES].orEmpty(), lights, now, zone, telemetry, turn)
+    FeedPanel(Spot.FACTORY, "Factory", feed, places[Spot.FACTORY].orEmpty(), lights, now, zone, telemetry, turn)
+    FeedPanel(Spot.CI, "CI", feed, places[Spot.CI].orEmpty(), lights, now, zone, telemetry, turn)
+}
+
+@Composable
+private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<IndexedValue<Section>>, lights: Lights, now: State<Instant>, zone: ZoneId, telemetry: Telemetry, turn: Long) {
     val stale = feed?.stale == true
-    val columns = feedColumns(feed?.sections.orEmpty(), Grid.feed.size, stale)
-    Grid.feed.forEachIndexed { i, area ->
-        val column = columns.getOrNull(i)
-        Panel(area, title = null) {
-            if (feed == null && i == 0) {
-                Caption("Factory", Palette.muted)
-                Spacer(Modifier.height(6.dp))
-                Txt("No bar feed from the Host yet", Type.feed.copy(color = Palette.muted))
+    val area = Grid.of(spot)
+    val fit = rememberFeedFit(area.width - 2 * 14f)
+    val pages = remember(sections, stale, fit) { feedPages(sections, stale, fit) }
+    Panel(area, title = null) {
+        if (sections.isEmpty()) {
+            Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) { Caption(name, Palette.muted) }
+            Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
+                Txt(if (feed == null) "No bar feed from the Host yet" else "Nothing in the feed", Type.feed.copy(color = Palette.muted))
             }
-            if (stale && i == 0) {
-                Txt("FEED STALE", Type.label.copy(color = Palette.amber))
-                Spacer(Modifier.height(4.dp))
+        }
+        if (stale) {
+            Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) { Txt("FEED STALE", Type.label.copy(color = Palette.amber)) }
+        }
+        val page = pageAt(turn, pages.size)
+        pages.getOrNull(page)?.forEachIndexed { k, block ->
+            if (k > 0) Spacer(Modifier.height(SECTION_GAP))
+            SectionHeader(block, stale, zone, lights.sections[block.index], fit)
+            // Changes only when a reset time changes its form, not each minute.
+            val resets by remember(block.section, now) { derivedStateOf { resetRoom(block.section, now.value) } }
+            val labels = meterLabelWidth(block.section)
+            block.rows.forEachIndexed { r, row ->
+                val at = block.first + r
+                FeedLine(row, now, telemetry.feedMeter(block.index, at), labels, resets, lights.rows[block.index to at], block.section.id, fit.row(row))
             }
-            val page = column?.let { pageAt(turn, it.pages.size) } ?: 0
-            column?.pages?.get(page)?.forEachIndexed { k, block ->
-                if (k > 0) Spacer(Modifier.height(SECTION_GAP))
-                SectionHeader(block, stale, zone)
-                // Changes only when a reset time changes its form, not each second.
-                val resets by remember(block.section, now) { derivedStateOf { resetRoom(block.section, now.value) } }
-                val labels = meterLabelWidth(block.section)
-                block.rows.forEachIndexed { r, row -> FeedLine(row, now, telemetry.feedMeter(block.index, block.first + r), labels, resets) }
-            }
-            if (column != null && column.pages.size > 1) {
+        }
+        if (pages.size > 1) {
+            Spacer(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.weight(1f))
-                Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.weight(1f))
-                    PageMarker(page, column.pages.size, Type.small, Palette.dim)
-                }
+                PageMarker(page, pages.size, Type.small, Palette.dim)
             }
         }
     }
 }
 
-/** Rows a feed column holds (a section header counts as one), less the gaps between its sections. */
-private const val FEED_ROWS = 16
+/**
+ * [section] with its count of green repos (the feed v3's CI) as a quiet line under its rows: "31
+ * others green" ("none green") under the red and unknown ones, "all 31 green" ("no repos watched")
+ * alone. Added after the feed's own rows, so their places (which Alerts light) stay as they are.
+ */
+private fun withGreenCount(section: Section): Section {
+    // A system that is up has no row, so a Systems section with none and no error is every system up.
+    if (section.id == "systems" && section.rows.isEmpty() && section.error == null) return section.copy(rows = listOf(FeedRow.Quiet("all up")))
+    val green = section.green ?: return section
+    val line = when {
+        section.rows.isNotEmpty() -> if (green == 0) "none green" else "$green others green"
+        green == 0 -> "no repos watched"
+        else -> "all $green green"
+    }
+    return section.copy(rows = section.rows + FeedRow.Quiet(line))
+}
 
-/** A feed row's and a gap's height, in design dp, and a column's room in all. */
+/** A feed row's and a gap's height, in design dp. */
 private const val ROW_DP = 17f
 private const val GAP_DP = 6f
-private const val COLUMN_DP = FEED_ROWS * ROW_DP
+
+/** The room a feed panel has for its sections, in design dp: its height less its padding. */
+private const val PANEL_DP = 284f - 2 * 10f
 
 /**
- * A run of one section's rows as a feed column shows it: a section taller than a column goes on in
+ * A run of one section's rows as a feed panel shows it: a section taller than a page goes on in
  * the next. [index] is the section's place in the feed, [first] its first row's place in the section.
  */
 data class FeedBlock(val section: Section, val index: Int, val first: Int, val rows: List<FeedRow>, val continued: Boolean)
-
-/**
- * One feed column, as pages of blocks. Only the last column can have more than one: it then
- * shows them in turn (see [pageAt]), so every row of the feed shows and none is only counted.
- */
-data class FeedColumn(val pages: List<List<FeedBlock>>) {
-    /** Its first page: all a column that does not page shows. */
-    val blocks: List<FeedBlock> get() = pages.first()
-}
 
 private val SECTION_GAP: Dp = GAP_DP.dp
 private val ROW: Dp = ROW_DP.dp
 
 /**
- * The rows a block's header takes: its title's, and a line of its own for the section's error,
- * stale time and note, which a title's line has no room for beside it. A continued block says only
- * "continued", on its title's line.
+ * How many lines a text row takes: one, its [label] and its value side by side ([value] 0), or when
+ * they do not fit, its label's lines over its value's, so a long one wraps rather than being cut.
  */
-private fun headerRows(section: Section, continued: Boolean): Int =
-    if (!continued && (section.error != null || section.staleSince != null || section.note != null)) 2 else 1
+data class Lines(val label: Int, val value: Int) {
+    val total: Int get() = label + value
+}
 
-private val FeedBlock.headerRows: Int get() = headerRows(section, continued)
-
-/** How tall [blocks] stand in a column: each header and row, and the gaps between the blocks. */
-private fun heightOf(blocks: List<FeedBlock>): Float = blocks.sumOf { it.headerRows + it.rows.size } * ROW_DP + (blocks.size - 1).coerceAtLeast(0) * GAP_DP
+private val ONE_LINE = Lines(1, 0)
 
 /**
- * The feed's sections in [count] columns of [FEED_ROWS] rows each (a header takes one, the gaps
- * between sections take their share, and a [stale] feed's first column gives a row to its
- * notice), in the factory's order. When whole sections fit,
- * they split where the tallest column is shortest. When they do not, the rows flow on from column
- * to column, a section going on in the next under its header again; what the last column cannot
- * hold goes on in pages of it, each giving a row to its page marker, so no row is ever lost.
+ * The most lines a wrapped label, value and header note take: a row at its most (twelve) under a
+ * continued header fills the thirteen lines of a stale feed's paged panel, and a header at its
+ * most (ten) fits one too. GitHub's longest repository name, in its widest letters, takes eight.
  */
-fun feedColumns(sections: List<Section>, count: Int, stale: Boolean = false): List<FeedColumn> {
-    if (sections.isEmpty() || count <= 0) return emptyList()
-    val room = List(count) { if (it == 0 && stale) COLUMN_DP - ROW_DP else COLUMN_DP }
-    val whole = sections.mapIndexed { s, section -> FeedBlock(section, s, 0, section.rows, continued = false) }
-    val balanced = balance(whole, count)
-    if (balanced.withIndex().all { (j, column) -> heightOf(column) <= room[j] }) return balanced.map { FeedColumn(listOf(it)) }
-    val flowed = flow(sections, room)
-    if (flowed.size <= count) return flowed.map { FeedColumn(listOf(it)) }
-    // Paged: the last column's pages each give a row to the marker.
-    val paged = flow(sections, room.dropLast(1) + (room.last() - ROW_DP))
-    return paged.take(count - 1).map { FeedColumn(listOf(it)) } + FeedColumn(paged.drop(count - 1))
+private const val LABEL_LINES = 10
+private const val VALUE_LINES = 2
+private const val NOTE_LINES = 3
+
+/** How many lines each text of a feed panel takes at its width; one each by default, where nothing is measured. */
+open class FeedFit {
+    open fun row(row: FeedRow): Lines = ONE_LINE
+
+    open fun note(text: String): Int = 1
 }
 
-/** Whole blocks in at most [count] columns, cut where the tallest column is shortest. */
-private fun balance(blocks: List<FeedBlock>, count: Int): List<List<FeedBlock>> {
-    val n = blocks.size
-    val k = minOf(count, n)
-    val cost = blocks.map { it.rows.size + it.headerRows + 0.4 }
-    val prefix = DoubleArray(n + 1).also { p -> for (i in 0 until n) p[i + 1] = p[i] + cost[i] }
-    // best[j][i]: the least tallest column for the first i blocks in j columns.
-    val best = Array(k + 1) { DoubleArray(n + 1) { Double.MAX_VALUE } }
-    val cut = Array(k + 1) { IntArray(n + 1) }
-    best[0][0] = 0.0
-    for (j in 1..k) for (i in j..n) for (m in j - 1 until i) {
-        val tallest = maxOf(best[j - 1][m], prefix[i] - prefix[m])
-        if (tallest < best[j][i]) {
-            best[j][i] = tallest
-            cut[j][i] = m
-        }
-    }
-    val out = ArrayList<List<FeedBlock>>()
-    var end = n
-    for (j in k downTo 1) {
-        val start = cut[j][end]
-        out.add(0, blocks.subList(start, end))
-        end = start
-    }
-    return out
+/** The lines under a section's title: its error, stale time and note, each in as many lines as it takes. */
+private fun notes(section: Section, stale: (Instant) -> String): List<String> = listOfNotNull(section.error, section.staleSince?.let(stale), section.note)
+
+/** A stale time's widest form, for measuring before a zone formats it. */
+private fun staleTemplate(at: Instant) = "stale since 00:00"
+
+/**
+ * The rows a block's header takes: its title's, and the lines of the section's error, stale time
+ * and note, each on its own, as a narrow panel has no room for them side by side. A continued
+ * block says only "continued", on its title's line.
+ */
+private fun headerRows(section: Section, continued: Boolean, fit: FeedFit): Int =
+    if (continued) 1 else 1 + notes(section, ::staleTemplate).sumOf { fit.note(it) }
+
+/** How tall [blocks] stand in a panel: each header and row, and the gaps between the blocks. */
+private fun heightOf(blocks: List<FeedBlock>, fit: FeedFit): Float =
+    blocks.sumOf { block -> headerRows(block.section, block.continued, fit) + block.rows.sumOf { fit.row(it).total } } * ROW_DP + (blocks.size - 1).coerceAtLeast(0) * GAP_DP
+
+/**
+ * A feed panel's [sections] (each with its place in the feed) as pages of blocks, in order: one
+ * page when they fit whole, else the rows flow on from page to page, a section going on under its
+ * header again, each page giving a row to its page marker, so no row is ever lost. A [stale]
+ * feed's panels give a row to its notice. [fit] says how many lines each text takes.
+ */
+fun feedPages(sections: List<IndexedValue<Section>>, stale: Boolean = false, fit: FeedFit = FeedFit()): List<List<FeedBlock>> {
+    if (sections.isEmpty()) return emptyList()
+    val room = PANEL_DP - if (stale) ROW_DP else 0f
+    val whole = sections.map { (s, section) -> FeedBlock(section, s, 0, section.rows, continued = false) }
+    if (heightOf(whole, fit) <= room) return listOf(whole)
+    return flow(sections, room - ROW_DP, fit)
 }
 
-/** Every row in order, filling each column's [room] (in dp) before the next; past the last column, more of its room, as many as it takes. */
-private fun flow(sections: List<Section>, room: List<Float>): List<List<FeedBlock>> {
-    fun roomOf(column: Int) = room[minOf(column, room.lastIndex)]
-    val columns = mutableListOf(ArrayList<FeedBlock>())
-    var left = roomOf(0)
-    for ((s, section) in sections.withIndex()) {
+/** Every row in order, filling each page's [room] (in dp) before the next. */
+private fun flow(sections: List<IndexedValue<Section>>, room: Float, fit: FeedFit): List<List<FeedBlock>> {
+    val pages = mutableListOf(ArrayList<FeedBlock>())
+    var left = room
+    fun tall(row: FeedRow) = fit.row(row).total * ROW_DP
+    for ((s, section) in sections) {
         var first = 0
+        var started = false
         do {
-            // A block under another stands a gap below it; a header needs a row under it, unless the section has none.
-            var gap = if (columns.last().isEmpty()) 0f else GAP_DP
-            val header = headerRows(section, continued = first > 0)
-            val need = gap + ROW_DP * (header + if (section.rows.size > first) 1 else 0)
-            if (left < need) {
-                columns += ArrayList<FeedBlock>()
-                left = roomOf(columns.lastIndex)
+            // A block under another stands a gap below it; a header needs its next row under it, unless the section has none.
+            var gap = if (pages.last().isEmpty()) 0f else GAP_DP
+            val header = headerRows(section, continued = started, fit) * ROW_DP
+            if (pages.last().isNotEmpty() && left < gap + header + (section.rows.getOrNull(first)?.let(::tall) ?: 0f)) {
+                pages += ArrayList<FeedBlock>()
+                left = room
                 gap = 0f
             }
-            val take = minOf(section.rows.size - first, ((left - gap) / ROW_DP).toInt() - header)
-            columns.last().add(FeedBlock(section, s, first, section.rows.subList(first, first + take), continued = first > 0))
-            left -= gap + (header + take) * ROW_DP
-            first += take
+            val fresh = pages.last().isEmpty()
+            left -= gap + header
+            var end = first
+            // Past the line limits a row could outgrow even a page of its own: it goes there anyway, so the flow moves on.
+            while (end < section.rows.size && (tall(section.rows[end]) <= left || (fresh && started && end == first))) {
+                left -= tall(section.rows[end])
+                end++
+            }
+            pages.last().add(FeedBlock(section, s, first, section.rows.subList(first, end), continued = started))
+            started = true
+            // A row too tall for what is left under a long header goes on the next page, under its header again.
+            if (end == first && end < section.rows.size) left = -1f
+            first = end
         } while (first < section.rows.size)
     }
-    return columns
+    return pages
 }
 
+/** The gap between a text row's label and its value, and the indent of a header's notes. */
+private val VALUE_GAP: Dp = 10.dp
+private val NOTE_INDENT: Dp = 13.dp
+
+/** Measures a feed panel's texts at its [width] (in dp, less its padding), each row once. */
+private class TextFit(private val measurer: TextMeasurer, density: Density, width: Float) : FeedFit() {
+    private val room = with(density) { width.dp.roundToPx() }
+    private val gap = with(density) { VALUE_GAP.roundToPx() }
+    private val noteRoom = with(density) { (width.dp - NOTE_INDENT).roundToPx() }
+    private val rows = HashMap<FeedRow, Lines>()
+
+    private fun width(text: String, style: TextStyle) = measurer.measure(withGlyphs(text), style, maxLines = 1, softWrap = false).size.width
+
+    private fun lines(text: String, style: TextStyle, room: Int, most: Int) =
+        measurer.measure(withGlyphs(text), style, softWrap = true, constraints = Constraints(maxWidth = room)).lineCount.coerceIn(1, most)
+
+    override fun row(row: FeedRow): Lines =
+        if (row !is FeedRow.Text) {
+            ONE_LINE
+        } else {
+            rows.getOrPut(row) {
+                if (width(row.label, Type.feed) + gap + width(row.text, Type.feed) <= room) ONE_LINE else Lines(lines(row.label, Type.feed, room, LABEL_LINES), lines(row.text, Type.feed, room, VALUE_LINES))
+            }
+        }
+
+    override fun note(text: String): Int = if (width(text, Type.small) <= noteRoom) 1 else lines(text, Type.small, noteRoom, NOTE_LINES)
+}
+
+/** How a feed panel [width] dp wide inside its padding fits its texts. */
+@Composable
+private fun rememberFeedFit(width: Float): FeedFit {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(width, measurer, density) { TextFit(measurer, density, width) }
+}
 
 private val hourMinute = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
 @Composable
-private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId) {
+private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId, lit: Tone?, fit: FeedFit) {
     val section = block.section
     val trouble = section.error != null || section.staleSince != null || feedStale
     val dot = when {
+        lit != null -> lit.color()
         section.error != null -> Palette.crit
         trouble -> Palette.amber
         else -> Palette.mint
     }
-    Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
-        Spacer(Modifier.size(6.dp).drawBehind { drawCircle(dot.copy(alpha = if (trouble) 1f else 0.7f)) })
+    // A lit section's title takes its Alert's tone.
+    val mark = if (lit == null) Modifier else auditedMark("glow:section:" + section.id + ":" + lit.name.lowercase(Locale.ROOT))
+    Row(Modifier.fillMaxWidth().height(ROW).then(mark), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.size(6.dp).drawBehind { drawCircle(dot.copy(alpha = if (trouble || lit != null) 1f else 0.7f)) })
         Spacer(Modifier.width(7.dp))
-        Txt(section.title.uppercase(Locale.ROOT), Type.label.copy(color = Palette.cyan.copy(alpha = 0.9f)))
+        Txt(section.title.uppercase(Locale.ROOT), Type.label.copy(color = lit?.color() ?: Palette.cyan.copy(alpha = 0.9f)))
         Spacer(Modifier.weight(1f))
         if (block.continued) Txt("continued", Type.small.copy(color = Palette.muted, textAlign = TextAlign.End), Modifier.padding(start = 8.dp))
     }
-    if (block.headerRows > 1) {
-        val note = listOfNotNull(section.error, section.staleSince?.let { "stale since " + hourMinute.format(it.atZone(zone)) }, section.note).joinToString(" · ")
-        Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.width(13.dp))
-            Txt(withGlyphs(note), Type.small.copy(color = if (trouble) Palette.amber else Palette.muted), shrink = true)
+    if (!block.continued) {
+        for (note in notes(section) { "stale since " + hourMinute.format(it.atZone(zone)) }) {
+            val lines = fit.note(note)
+            Row(Modifier.fillMaxWidth().height(ROW * lines), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(NOTE_INDENT))
+                Txt(withGlyphs(note), Type.small.copy(color = if (trouble) Palette.amber else Palette.muted), shrink = lines == 1, lines = lines)
+            }
         }
     }
 }
@@ -870,8 +1043,30 @@ private fun meterLabelWidth(section: Section): Dp {
 private val METER_LABEL: Dp = 52.dp
 
 @Composable
-private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth: Dp, resets: String?) {
-    Row(Modifier.fillMaxWidth().height(ROW), verticalAlignment = Alignment.CenterVertically) {
+private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth: Dp, resets: String?, lit: Tone?, sectionId: String, lines: Lines) {
+    // A row an Alert is about glows in its tone behind it.
+    val glow = if (lit == null) {
+        Modifier
+    } else {
+        val color = lit.color()
+        auditedMark("glow:row:" + sectionId + "/" + row.label + ":" + lit.name.lowercase(Locale.ROOT)).still {
+            val corner = CornerRadius(4.dp.toPx())
+            val hair = 1.dp.toPx()
+            onDrawBehind {
+                drawRoundRect(color.copy(alpha = 0.14f), topLeft = Offset(-4.dp.toPx(), 0f), size = Size(size.width + 8.dp.toPx(), size.height), cornerRadius = corner)
+                drawRoundRect(color.copy(alpha = 0.4f), topLeft = Offset(-4.dp.toPx() + hair / 2, hair / 2), size = Size(size.width + 8.dp.toPx() - hair, size.height - hair), cornerRadius = corner, style = Stroke(hair))
+            }
+        }
+    }
+    if (row is FeedRow.Text && lines.value > 0) {
+        // Too long for one line: the label, wrapped, over its value at the end.
+        Column(Modifier.fillMaxWidth().height(ROW * lines.total).then(glow), verticalArrangement = Arrangement.SpaceEvenly) {
+            Txt(withGlyphs(row.label), Type.feed, Modifier.fillMaxWidth(), lines = lines.label)
+            Txt(withGlyphs(countingText(row.text)), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.fillMaxWidth(), lines = lines.value)
+        }
+        return
+    }
+    Row(Modifier.fillMaxWidth().height(ROW).then(glow), verticalAlignment = Alignment.CenterVertically) {
         when (row) {
             is FeedRow.Meter -> {
                 Txt(withGlyphs(row.label), Type.feed, Modifier.width(labelWidth))
@@ -883,10 +1078,11 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
                 val until = row.until
                 if (until != null) Countdown(until, now, resets) else if (resets != null) ResetRoom(resets)
             }
+            is FeedRow.Quiet -> Txt(row.text, Type.feed.copy(color = Palette.muted), shrink = true)
             is FeedRow.Text -> {
-                Txt(withGlyphs(row.label), Type.feed, shrink = true)
-                Spacer(Modifier.weight(1f))
-                Txt(withGlyphs(countingText(row.text)), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 10.dp), shrink = true)
+                // The value keeps its room; a long label (a repository's name) gives way first, shrinking as it must.
+                Txt(withGlyphs(row.label), Type.feed, Modifier.weight(1f), shrink = true)
+                Txt(withGlyphs(countingText(row.text)), Type.feed.copy(color = if (row.tone == Tone.MUTED) Palette.muted else row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = VALUE_GAP), shrink = true)
             }
         }
     }
@@ -925,7 +1121,7 @@ internal fun countingText(text: String): String {
     return shown
 }
 
-/** A reset time's form, every digit a 0: "0h 00m 00s" for any time between one hour and a day. */
+/** A reset time's form, every digit a 0: "0h 00m" for any time under ten hours, "00h 00m" up to a hundred. */
 private fun resetForm(until: Instant, now: Instant): String = countdown(until, now).replace(Regex("[0-9]"), "0")
 
 /** The room the widest reset time among [section]'s meters takes, in the form it reads now; null when none has one. */
@@ -935,7 +1131,7 @@ private fun resetRoom(section: Section, now: Instant): String? =
 
 /**
  * A usage window's reset, ticking with the Host's clock: the only part of the feed that changes each
- * second. It takes the room of [room], its section's widest form, so the row moves only when that changes.
+ * minute. It takes the room of [room], its section's widest form, so the row moves only when that changes.
  */
 @Composable
 private fun Countdown(until: Instant, now: State<Instant>, room: String?) {

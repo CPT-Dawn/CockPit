@@ -23,11 +23,13 @@ import dev.cptdawn.cockpit.panel.Pass
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.time.ZoneId
 
 /**
  * Shows the CockPit. The link runs while the activity is visible and keeps no state of its own.
- * As device owner it pins itself in lock-task mode (Kiosk). It acts on no touch or key Android
- * hands it; the power button never reaches an app.
+ * As device owner it pins itself in lock-task mode (Kiosk). Only the full view takes touch, for its
+ * Controls (ADR 0002); Standby and the black screen swallow every touch, and every key is
+ * swallowed; the power button never reaches an app.
  */
 class MainActivity : ComponentActivity() {
     private var screen by mutableStateOf<Screen>(Screen.LinkLost)
@@ -62,36 +64,49 @@ class MainActivity : ComponentActivity() {
     /** The tablet's own alerts, from its battery; they join the Host's on every screen with readings. */
     private val battery = Battery()
     private var tabletAlerts = emptyList<Alert>()
+    private var tabletBattery: TabletBattery? = null
 
     /** Android sends the battery's state when it changes, and its last at once on registering. */
     private val batteryWatch = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val tenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
             val health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, -1).takeIf { it != -1 }
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1).takeIf { it != -1 }
             tabletAlerts = battery.alerts(tenths, health)
-            show(screen.withTablet(tabletAlerts))
+            tabletBattery = battery.icon(tenths, health, status)
+            show(screen.withTablet(tabletAlerts, tabletBattery))
         }
     }
 
-    private val link = Link { event ->
+    /** The full view's Controls, whose Commands go up the current link. */
+    private val controls = Controls(send = { link.send(it) })
+
+    private val link: Link = Link { event ->
         val heardAt = SystemClock.elapsedRealtime()
         runOnUiThread {
-            show(screen.after(event).withTablet(tabletAlerts))
+            show(screen.after(event).withTablet(tabletAlerts, tabletBattery))
+            controls.after(event, screen)
             (screen as? Screen.Readings)?.let {
                 clock.heard(it.generatedAt, heardAt)
                 telemetry.heard(it)
             }
+            // The new readings may bring another offset or reset time: the next wake follows them.
+            if (started) wakes.plan(screen, clock.now(SystemClock.elapsedRealtime()))
         }
     }
 
     private val ticker = Handler(Looper.getMainLooper())
+    private val wakes = Wakes(post = { ticker.postDelayed(tick, it) }, cancel = { ticker.removeCallbacks(tick) }, zone = ZoneId::systemDefault)
 
-    /** Moves the clock and the countdowns on each second of the Host's time, between Snapshots too. */
-    private val tick = object : Runnable {
+    /** Between onStart and onStop, while the ticker runs. */
+    private var started = false
+
+    /** Moves the clock, the countdowns and the page turns on with the Host's time, between Snapshots too (see [Wakes]). */
+    private val tick: Runnable = object : Runnable {
         override fun run() {
             val now = clock.now(SystemClock.elapsedRealtime())
             now?.let { screen = screen.at(it) }
-            ticker.postDelayed(this, 1_000 - (now?.toEpochMilli()?.mod(1_000L) ?: 0L))
+            wakes.plan(screen, now)
         }
     }
 
@@ -108,10 +123,10 @@ class MainActivity : ComponentActivity() {
         // The still view keeps its pixels in a hardware layer; the live view on top draws what moves.
         val still = ComposeView(this).apply {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(screen, telemetry) } }
+            setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(screen, telemetry, controls = controls) } }
         }
         val live = ComposeView(this).apply {
-            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(screen, telemetry, scrim) } }
+            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(screen, telemetry, scrim, controls) } }
         }
         val stillFrame = FrameLayout(this).apply {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
@@ -126,6 +141,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         link.start()
+        started = true
         ticker.post(tick)
         registerReceiver(batteryWatch, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
@@ -142,14 +158,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         link.stop()
+        started = false
         ticker.removeCallbacks(tick)
         unregisterReceiver(batteryWatch)
         show(Screen.LinkLost)
         super.onStop()
     }
 
-    // The CockPit only shows: every touch, swipe and key that reaches it ends here, unhandled.
-    override fun dispatchTouchEvent(event: MotionEvent) = true
+    // Only the full view's Controls take touch; every other touch, swipe and key ends here, unhandled.
+    override fun dispatchTouchEvent(event: MotionEvent) = if (screen.view == dev.cptdawn.cockpit.View.FULL) super.dispatchTouchEvent(event) else true
 
     override fun dispatchGenericMotionEvent(event: MotionEvent) = true
 

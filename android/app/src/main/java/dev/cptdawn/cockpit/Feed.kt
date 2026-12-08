@@ -1,6 +1,7 @@
 package dev.cptdawn.cockpit
 
 import java.time.Instant
+import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -8,16 +9,73 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 
 /**
- * The feed versions this app reads: 1, `factory bar`'s, and 2, `factory cockpit`'s, which keeps 1's
- * shape (see contract/README.md). The factory owns the feed.
+ * The feed versions this app reads: 1, `factory bar`'s; 2, `factory cockpit`'s, which keeps 1's
+ * shape; and 3, which drops 2's Host section, counts CI's green repos and adds the Docket (see
+ * contract/README.md). CockPit owns the contract; the factory makes the feed.
  */
-val FEED_VERSIONS = setOf(1.0, 2.0)
+val FEED_VERSIONS = setOf(1.0, 2.0, 3.0)
 
 /** The factory's judgment of a chip or row, in the bar feed's own words. */
 enum class Tone { OK, BUSY, WARN, CRITICAL, MUTED }
 
-/** The factory's bar feed as the Host relayed it. [stale] means the runs since it failed. */
-data class BarFeed(val stale: Boolean, val chips: List<Chip>, val sections: List<Section>)
+/**
+ * The factory's bar feed as the Host relayed it. [stale] means the runs since it failed. [sources]
+ * holds each row's place (its section's and its own) by the name the Host's Alerts give it; a
+ * feed read off the Link is named over every row the Host saw, including any the app skips.
+ */
+data class BarFeed(
+    val stale: Boolean,
+    val chips: List<Chip>,
+    val sections: List<Section>,
+    val sources: Map<String, Pair<Int, Int>> = rowSources(sections),
+    /** The feed v3's Docket, kept out of [sections]: it has its own panel. Null in a feed without one. */
+    val docket: Docket? = null,
+)
+
+/**
+ * The feed v3's count of the owner's open issues and PRs across their repos: [counts] null when the
+ * factory could not read them (its [error] says why) or the app cannot; with an [error] and counts,
+ * they are the last known ones, from [staleSince].
+ */
+data class Docket(val counts: Counts?, val error: String? = null, val staleSince: Instant? = null) {
+    data class Counts(val yours: Yours, val agents: Agents, val parked: Int, val repos: List<Repo>)
+
+    /** What waits on the owner, and how much of it opened and closed today. */
+    data class Yours(val triage: Int, val build: Int, val review: Int, val openedToday: Int, val closedToday: Int) {
+        val total: Int get() = triage + build + review
+    }
+
+    /** What is queued for the agents, and how much of it opened and closed today. */
+    data class Agents(val waiting: Int, val inProgress: Int, val openedToday: Int, val closedToday: Int) {
+        val total: Int get() = waiting + inProgress
+    }
+
+    /** One of the busiest repos, [repo] as owner/name, with its Yours and Agents' counts. */
+    data class Repo(val repo: String, val yours: Int, val agents: Int)
+}
+
+/**
+ * Names feed items as the Host names their Alert sources: `<kind>:<part>:<part>`, each part with `%`
+ * and `:` escaped, and an item sharing its name with an earlier one gets `:2`, `:3` after it,
+ * counted over every item of the kind (see the contract's README).
+ */
+private class SourceNames {
+    private val seen = HashMap<String, Int>()
+
+    fun name(kind: String, vararg parts: String): String {
+        val name = kind + parts.joinToString("") { ":" + it.replace("%", "%25").replace(":", "%3A") }
+        val count = seen.merge(name, 1, Int::plus)!!
+        return if (count > 1) "$name:$count" else name
+    }
+}
+
+/** The Host's names for [sections]' rows, as it would give them had it sent just these. */
+fun rowSources(sections: List<Section>): Map<String, Pair<Int, Int>> {
+    val names = SourceNames()
+    val sources = HashMap<String, Pair<Int, Int>>()
+    sections.forEachIndexed { s, section -> section.rows.forEachIndexed { r, row -> sources[names.name("feed", section.id, row.label)] = s to r } }
+    return sources
+}
 
 /** One glance chip. Its [label] is a Nerd Font glyph. */
 data class Chip(val id: String, val label: String, val text: String, val tone: Tone)
@@ -29,6 +87,10 @@ data class Section(
     val error: String? = null,
     /** When the section's numbers went old. */
     val staleSince: Instant? = null,
+    /** What the factory calls the section, which Alert sources name it by. */
+    val id: String = title.lowercase(Locale.ROOT),
+    /** How many repos the feed v3's CI counts green, which it sends no row for; null in any other section or feed. */
+    val green: Int? = null,
 )
 
 sealed interface Row {
@@ -40,12 +102,19 @@ sealed interface Row {
     data class Meter(override val label: String, val value: Double, override val text: String, override val tone: Tone, val until: Instant?) : Row
 
     data class Text(override val label: String, override val text: String, override val tone: Tone) : Row
+
+    /** A quiet line the app sets under a section's rows, such as CI's count of its green repos; the feed never sends one. */
+    data class Quiet(override val text: String) : Row {
+        override val label: String get() = ""
+        override val tone: Tone get() = Tone.MUTED
+    }
 }
 
 /**
  * What a media player on the PC plays, and where it has got to: [positionMs] true at the
  * Snapshot's time (null when the player gives none), [lengthMs] null for a live stream or a player
- * that gives none, [rate] 1 at normal speed.
+ * that gives none, [rate] 1 at normal speed, [colours] the glow's opaque ARGB colours, most dominant
+ * first: empty when the Host sends none, or none the app can read.
  */
 data class Track(
     val title: String,
@@ -55,6 +124,7 @@ data class Track(
     val positionMs: Long? = null,
     val lengthMs: Long? = null,
     val rate: Double = 1.0,
+    val colours: List<Int> = emptyList(),
 )
 
 /**
@@ -65,11 +135,60 @@ internal fun barFeed(barFeed: JsonObject): BarFeed? {
     val stale = (barFeed["stale"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: return null
     val feed = barFeed["feed"] as? JsonObject ?: return null
     if (feed.number("version")?.doubleOrNull !in FEED_VERSIONS) return null
+    // Rows are named over every section and row the Host walked, read or not, so a row the app
+    // cannot read never shifts the names of those after it.
+    val names = SourceNames()
+    val sources = HashMap<String, Pair<Int, Int>>()
+    val sections = ArrayList<Section>()
+    var docket: Docket? = null
+    for (raw in feed["sections"] as? JsonArray ?: JsonArray(emptyList())) {
+        if (raw is JsonObject && raw.text("id") == "docket") {
+            docket = docket ?: readDocket(raw)
+            continue
+        }
+        val read = (raw as? JsonObject)?.let(::section)
+        var kept = 0
+        for (rawRow in (raw as? JsonObject)?.get("rows") as? JsonArray ?: JsonArray(emptyList())) {
+            val name = names.name("feed", (raw as? JsonObject)?.text("id").orEmpty(), (rawRow as? JsonObject)?.text("label").orEmpty())
+            if (read != null && (rawRow as? JsonObject)?.let(::row) != null) sources[name] = sections.size to kept++
+        }
+        if (read != null) sections += read
+    }
     return BarFeed(
         stale = stale,
         chips = feed.objects("glance").mapNotNull(::chip),
-        sections = feed.objects("sections").mapNotNull(::section),
+        sections = sections,
+        sources = sources,
+        docket = docket,
     )
+}
+
+private fun readDocket(docket: JsonObject): Docket {
+    fun JsonObject.group(key: String): JsonObject? = this[key] as? JsonObject
+    val counts = run {
+        val yours = docket.group("yours") ?: return@run null
+        val agents = docket.group("agents") ?: return@run null
+        Docket.Counts(
+            yours = Docket.Yours(
+                triage = yours.count("triage") ?: return@run null,
+                build = yours.count("build") ?: return@run null,
+                review = yours.count("review") ?: return@run null,
+                openedToday = yours.count("opened_today") ?: return@run null,
+                closedToday = yours.count("closed_today") ?: return@run null,
+            ),
+            agents = Docket.Agents(
+                waiting = agents.count("waiting") ?: return@run null,
+                inProgress = agents.count("in_progress") ?: return@run null,
+                openedToday = agents.count("opened_today") ?: return@run null,
+                closedToday = agents.count("closed_today") ?: return@run null,
+            ),
+            parked = docket.count("parked") ?: return@run null,
+            repos = docket.objects("repos").mapNotNull { repo ->
+                Docket.Repo(repo.text("repo") ?: return@mapNotNull null, repo.count("yours") ?: return@mapNotNull null, repo.count("agents") ?: return@mapNotNull null)
+            },
+        )
+    }
+    return Docket(counts, error = docket.text("error"), staleSince = docket.text("stale_since")?.let(::instantOrNull))
 }
 
 internal fun track(track: JsonObject): Track? {
@@ -81,8 +200,22 @@ internal fun track(track: JsonObject): Track? {
         positionMs = track.number("position_ms")?.doubleOrNull?.takeIf { it >= 0 && it.isFinite() }?.toLong(),
         lengthMs = track.number("length_ms")?.doubleOrNull?.takeIf { it > 0 && it.isFinite() }?.toLong(),
         rate = track.number("rate")?.doubleOrNull?.takeIf { it.isFinite() } ?: 1.0,
+        colours = colours(track["colours"]),
     )
 }
+
+/** A track's two or three `#rrggbb` colours as opaque ARGB; none when any is not one. */
+private fun colours(colours: Any?): List<Int> {
+    val list = colours as? JsonArray ?: return emptyList()
+    if (list.size !in 2..3) return emptyList()
+    return list.map { item ->
+        val text = (item as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return emptyList()
+        if (!COLOUR.matches(text)) return emptyList()
+        (0xFF shl 24) or text.substring(1).toInt(16)
+    }
+}
+
+private val COLOUR = Regex("#[0-9a-fA-F]{6}")
 
 private fun chip(chip: JsonObject): Chip? {
     return Chip(
@@ -94,12 +227,15 @@ private fun chip(chip: JsonObject): Chip? {
 }
 
 private fun section(section: JsonObject): Section? {
+    val title = section.text("title") ?: return null
     return Section(
-        title = section.text("title") ?: return null,
+        title = title,
         rows = section.objects("rows").mapNotNull(::row),
         note = section.text("note"),
         error = section.text("error"),
         staleSince = section.text("stale_since")?.let(::instantOrNull),
+        id = section.text("id") ?: title.lowercase(Locale.ROOT),
+        green = section.count("green"),
     )
 }
 
@@ -121,5 +257,8 @@ private fun tone(item: JsonObject): Tone =
         "critical" -> Tone.CRITICAL
         else -> Tone.MUTED
     }
+
+/** A whole count at [key]: null when it is missing, below 0, fractional or past what an Int holds. */
+private fun JsonObject.count(key: String): Int? = number(key)?.doubleOrNull?.takeIf { it >= 0 && it <= Int.MAX_VALUE && it == Math.floor(it) }?.toInt()
 
 private fun JsonObject.objects(key: String): List<JsonObject> = (this[key] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()

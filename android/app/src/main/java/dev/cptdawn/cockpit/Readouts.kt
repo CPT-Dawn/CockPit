@@ -37,28 +37,21 @@ fun gib(bytes: Long): String = "%.1f".format(Locale.ROOT, bytes / GIB)
 /** A temperature in whole degrees, "--" when unknown. */
 fun celsius(value: Double?): String = value?.let { "%.0f".format(Locale.ROOT, it) } ?: "--"
 
-/** How long the PC has been up: hours and minutes, or days and hours past a day. */
-fun uptime(seconds: Long): String {
-    val days = seconds / 86_400
-    val hours = seconds % 86_400 / 3_600
-    val minutes = seconds % 3_600 / 60
-    return if (days > 0) "$days d $hours h" else "$hours h $minutes min"
-}
+/** A duration as hours and minutes, the one form every duration on the CockPit takes: `62h 14m`, hours past a day. */
+private fun hoursMinutes(minutes: Long): String = "%dh %02dm".format(Locale.ROOT, minutes / 60, minutes % 60)
+
+/** How long the PC has been up, in whole minutes: `74h 12m`. */
+fun uptime(seconds: Long): String = hoursMinutes(seconds / 60)
 
 /**
- * How long until a usage window resets, short enough for a feed row. It always ends in seconds, so it
- * ticks each second however far away the reset is, as the contract says the app counts down.
+ * How long until a usage window resets, as hours and minutes rounded up, so the last minute reads
+ * `0h 01m` and the reset shows "now". It changes once a minute, however far away the reset is.
  */
 fun countdown(until: Instant, now: Instant): String {
     val left = Duration.between(now, until)
     if (left.isNegative || left.isZero) return "now"
-    val s = left.seconds
-    val ms = "%02dm %02ds".format(Locale.ROOT, s % 3_600 / 60, s % 60)
-    return when {
-        s < 3_600 -> "%dm %02ds".format(Locale.ROOT, s / 60, s % 60)
-        s < 86_400 -> "${s / 3_600}h $ms"
-        else -> "${s / 86_400}d %02dh $ms".format(Locale.ROOT, s % 86_400 / 3_600)
-    }
+    val wholeMinutes = left.toMinutes()
+    return hoursMinutes(if (left == Duration.ofMinutes(wholeMinutes)) wholeMinutes else wholeMinutes + 1)
 }
 
 /**
