@@ -155,10 +155,11 @@ enum Event {
     /// A link to the app has ended, from either side.
     Hangup,
     /// A Command from the link whose outbox is `link`, carried out on a thread of its own, has
-    /// ended: how, and the default output as it left it.
+    /// ended: how, and the sound as it left it, which must show `part`, what it set.
     Carried {
         link: Arc<Outbox>,
         id: String,
+        part: sound::Part,
         result: Result<(), String>,
         reading: sound::Reading,
     },
@@ -173,7 +174,7 @@ enum Event {
         result: Result<Box<RawValue>, String>,
     },
     Track(Option<Track>),
-    /// The default output as PipeWire's subscriber read it on a change.
+    /// The default output and the mic as PipeWire's subscriber read them on a change.
     Sound(sound::Reading),
     /// Whether the seat has gone without input for the configured time.
     Idle(bool),
@@ -649,17 +650,15 @@ impl Host {
             Event::Carried {
                 link,
                 id,
+                part,
                 result,
                 reading,
             } => {
                 self.carrying = false;
                 self.read_output(reading);
-                // Ok only when the read after the set worked, and in a Snapshot that shows the
-                // output: when a later read found none, the Command cannot be seen done either.
-                let result = result.and_then(|()| match self.output.output {
-                    Some(_) => Ok(()),
-                    None => Err("cannot read the output".to_string()),
-                });
+                // Ok only when the read after the set worked, and in a Snapshot that shows what
+                // it set: when a later read found none, the Command cannot be seen done either.
+                let result = result.and_then(|()| part.shown_in(&self.output));
                 // Its answer goes only to the link that asked; a link dialled since starts with none.
                 if self.hears(&link) {
                     self.answer_with(match result {
@@ -790,7 +789,8 @@ impl Host {
             Ok(command) => command,
             Err(refused) => return self.answer_with(Answer::failed(refused.id, refused.error)),
         };
-        let set: Box<dyn FnOnce() -> Result<(), String> + Send> = match command.action {
+        type Set = Box<dyn FnOnce() -> Result<(), String> + Send>;
+        let (part, set): (sound::Part, Set) = match command.action {
             command::Action::FanMode(mode) => {
                 let answer = match fans::set(&self.root, mode) {
                     Ok(()) => Answer::ok(command.id),
@@ -798,16 +798,27 @@ impl Host {
                 };
                 return self.answer_with(answer);
             }
-            command::Action::Volume(level) => Box::new(move || sound::set_volume(level)),
-            command::Action::OutputMute(muted) => Box::new(move || sound::set_muted(muted)),
+            command::Action::Volume(level) => (
+                sound::Part::Output,
+                Box::new(move || sound::set_volume(level)),
+            ),
+            command::Action::OutputMute(muted) => (
+                sound::Part::Output,
+                Box::new(move || sound::set_muted(muted)),
+            ),
+            command::Action::MicMute(muted) => (
+                sound::Part::Mic,
+                Box::new(move || sound::set_mic_muted(muted)),
+            ),
             _ => return self.answer_with(Answer::failed(Some(command.id), "not supported yet")),
         };
         let (events, id) = (self.events.clone(), command.id.clone());
         let run = thread::Builder::new().spawn(move || {
-            let (result, reading) = sound::set_and_read(set);
+            let (result, reading) = sound::set_and_read(part, set);
             let _ = events.send(Event::Carried {
                 link,
                 id,
+                part,
                 result,
                 reading,
             });
@@ -831,12 +842,12 @@ impl Host {
         self.tell();
     }
 
-    /// Takes in a reading of the default output, unless a later one is in already.
+    /// Takes in a reading of the default output and the mic, unless a later one is in already.
     fn read_output(&mut self, reading: sound::Reading) {
         if !reading.later_than(&self.output) {
             return;
         }
-        let changed = reading.output != self.output.output;
+        let changed = reading.output != self.output.output || reading.mic != self.output.mic;
         self.output = reading;
         if changed {
             self.tell();
@@ -1050,11 +1061,7 @@ impl Host {
                         thresholds: self.judge.thresholds(),
                         fans,
                         answer: self.answer.as_ref(),
-                        sound: self
-                            .output
-                            .output
-                            .as_ref()
-                            .map(|output| sound::Sound { output }),
+                        sound: sound::Sound::of(&self.output),
                     };
                     send(&mut self.app, &snapshot, self.unsent);
                     self.unsent = false;

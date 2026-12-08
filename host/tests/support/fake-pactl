@@ -5,8 +5,15 @@
 # after it starts, and what is written before goes unheard. Each start is logged to `subscribers`.
 # `pactl info` is a client coming and going, which a subscriber that hears prints; each is logged
 # to `infos`.
+# The PC's sources (capture devices and the outputs' monitors) are the lines of `sources`, each
+# "<index> <name>"; a source is muted while `source-muted-<name>` is there. The streams that
+# record are the lines of `source-outputs`, each "<index> <source index>". Every other call is
+# logged to `pactl-calls`. A mute set tells the subscriber through `events`, as PipeWire would;
+# with `fail` there it fails, and with `unreadable` there every read of a source fails.
 set -u
 dir="${FAKE_SOUND_DIR:?FAKE_SOUND_DIR is not set}"
+unreadable() { [ -f "$dir/unreadable" ] && { echo "fake pactl: told to fail reads" >&2; exit 1; }; return 0; }
+index_of() { awk -v n="$1" '$2 == n { print $1 }' "$dir/sources" 2>/dev/null; }
 case "$*" in
 info)
   echo "$(date +%s.%N)" >> "$dir/infos"
@@ -18,6 +25,39 @@ subscribe)
   [ -f "$dir/register-delay" ] && sleep "$(cat "$dir/register-delay")"
   touch "$dir/events"
   exec tail -n 0 --pid="$PPID" -F "$dir/events" 2>/dev/null
+  ;;
+'list short sources')
+  echo "$*" >> "$dir/pactl-calls"
+  unreadable
+  [ -f "$dir/sources" ] || exit 0
+  while read -r index name; do
+    printf '%s\t%s\tPipeWire\ts32le 2ch 48000Hz\tSUSPENDED\n' "$index" "$name"
+  done < "$dir/sources"
+  ;;
+'list short source-outputs')
+  echo "$*" >> "$dir/pactl-calls"
+  unreadable
+  [ -f "$dir/source-outputs" ] || exit 0
+  while read -r index source; do
+    printf '%s\t%s\t42\tPipeWire\tfloat32le 1ch 48000Hz\n' "$index" "$source"
+  done < "$dir/source-outputs"
+  ;;
+get-source-mute\ *)
+  echo "$*" >> "$dir/pactl-calls"
+  unreadable
+  [ "$#" = 2 ] && [ -n "$(index_of "$2")" ] || { echo "Failure: No such entity" >&2; exit 1; }
+  if [ -f "$dir/source-muted-$2" ]; then echo 'Mute: yes'; else echo 'Mute: no'; fi
+  ;;
+set-source-mute\ *)
+  echo "$*" >> "$dir/pactl-calls"
+  [ "$#" = 3 ] && [ -n "$(index_of "$2")" ] || { echo "Failure: No such entity" >&2; exit 1; }
+  [ -f "$dir/fail" ] && { echo "fake pactl: told to fail" >&2; exit 1; }
+  case "$3" in
+  1) touch "$dir/source-muted-$2" ;;
+  0) rm -f "$dir/source-muted-$2" ;;
+  *) echo "fake pactl: unsupported mute: $3" >&2; exit 2 ;;
+  esac
+  echo "Event 'change' on source #$(index_of "$2")" >> "$dir/events"
   ;;
 *) echo "fake pactl: unsupported call: $*" >&2; exit 2 ;;
 esac
