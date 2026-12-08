@@ -113,7 +113,8 @@ sealed interface Row {
 /**
  * What a media player on the PC plays, and where it has got to: [positionMs] true at the
  * Snapshot's time (null when the player gives none), [lengthMs] null for a live stream or a player
- * that gives none, [rate] 1 at normal speed.
+ * that gives none, [rate] 1 at normal speed, [colours] the glow's opaque ARGB colours, most dominant
+ * first: empty when the Host sends none, or none the app can read.
  */
 data class Track(
     val title: String,
@@ -123,6 +124,7 @@ data class Track(
     val positionMs: Long? = null,
     val lengthMs: Long? = null,
     val rate: Double = 1.0,
+    val colours: List<Int> = emptyList(),
 )
 
 /**
@@ -198,8 +200,22 @@ internal fun track(track: JsonObject): Track? {
         positionMs = track.number("position_ms")?.doubleOrNull?.takeIf { it >= 0 && it.isFinite() }?.toLong(),
         lengthMs = track.number("length_ms")?.doubleOrNull?.takeIf { it > 0 && it.isFinite() }?.toLong(),
         rate = track.number("rate")?.doubleOrNull?.takeIf { it.isFinite() } ?: 1.0,
+        colours = colours(track["colours"]),
     )
 }
+
+/** A track's two or three `#rrggbb` colours as opaque ARGB; none when any is not one. */
+private fun colours(colours: Any?): List<Int> {
+    val list = colours as? JsonArray ?: return emptyList()
+    if (list.size !in 2..3) return emptyList()
+    return list.map { item ->
+        val text = (item as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return emptyList()
+        if (!COLOUR.matches(text)) return emptyList()
+        (0xFF shl 24) or text.substring(1).toInt(16)
+    }
+}
+
+private val COLOUR = Regex("#[0-9a-fA-F]{6}")
 
 private fun chip(chip: JsonObject): Chip? {
     return Chip(

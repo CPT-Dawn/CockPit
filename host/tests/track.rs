@@ -173,11 +173,11 @@ fn song_a() -> Player {
     }
 }
 
-/// The track as a listing: what plays, less where it has got to.
+/// The track as a listing: what plays, less where it has got to and its colours (see tests/art.rs).
 fn listing(track: &Value) -> Value {
     let mut track = track.clone();
     if let Some(fields) = track.as_object_mut() {
-        for playback in ["position_ms", "length_ms", "rate"] {
+        for playback in ["position_ms", "length_ms", "rate", "colours"] {
             fields.remove(playback);
         }
     }

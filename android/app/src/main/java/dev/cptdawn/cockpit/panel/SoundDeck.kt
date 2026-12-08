@@ -24,9 +24,18 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -34,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import dev.cptdawn.cockpit.AlbumGlow
 import dev.cptdawn.cockpit.Command
 import dev.cptdawn.cockpit.ControlState
 import dev.cptdawn.cockpit.LocalControls
@@ -74,6 +84,7 @@ fun SoundDeck(track: Track?, output: Output?, mic: Mic?, telemetry: Telemetry) {
         track.playing -> "Now playing"
         else -> "Paused"
     }
+    TrackGlow(telemetry.glow, lit = track?.colours?.isNotEmpty() == true)
     Panel(Grid.deck, title = title, accent = if (track?.playing == true) Palette.mint else Palette.muted) {
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth().weight(1f)) {
@@ -86,6 +97,46 @@ fun SoundDeck(track: Track?, output: Output?, mic: Mic?, telemetry: Telemetry) {
             }
         }
     }
+}
+
+/** How finely [AlbumGlow.reach] is drawn across the deck. */
+private const val REACH_STOPS = 12
+
+/**
+ * The glow behind the deck in the track's colours (see [AlbumGlow]): soft spots of each colour,
+ * thinned over the Controls, inside the panel's rounded glass. Always there, so it fades out rather
+ * than vanishing; [lit] while the Snapshot's track has colours.
+ */
+@Composable
+private fun TrackGlow(glow: AlbumGlow, lit: Boolean) {
+    val motion = LocalMotion.current
+    Spacer(
+        Modifier.at(Grid.deck).then(if (lit) auditedMark("albumglow") else Modifier).live {
+            val edge = Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(12.dp.toPx()))) }
+            val stops = List(REACH_STOPS + 1) { i -> i.toFloat() / REACH_STOPS to Color.White.copy(alpha = AlbumGlow.reach(i.toFloat() / REACH_STOPS)) }
+            val reach = Brush.horizontalGradient(*stops.toTypedArray(), endX = size.width)
+            val layer = Paint()
+            onDrawBehind {
+                motion.frame()
+                val spots = glow.spots()
+                if (spots.isEmpty()) return@onDrawBehind
+                clipPath(edge) {
+                    drawIntoCanvas { it.saveLayer(Rect(Offset.Zero, size), layer) }
+                    for (spot in spots) {
+                        val centre = Offset(spot.x * size.width, spot.y * size.height)
+                        val color = Color(spot.color)
+                        drawCircle(
+                            Brush.radialGradient(listOf(color.copy(alpha = spot.alpha), color.copy(alpha = spot.alpha * 0.4f), Color.Transparent), centre, spot.radius * size.width),
+                            spot.radius * size.width,
+                            centre,
+                        )
+                    }
+                    drawRect(reach, blendMode = BlendMode.DstIn)
+                    drawIntoCanvas { it.restore() }
+                }
+            }
+        },
+    )
 }
 
 /**
