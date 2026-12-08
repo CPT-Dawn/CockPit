@@ -102,6 +102,24 @@ class AlbumGlowTest {
     }
 
     @Test
+    fun aNewTrackKeepsTheLastColoursUntilItsOwnArriveWithNoDipBetween() {
+        val glow = AlbumGlow()
+        glow.heard(song)
+        val lit = frames(glow, 3f).last()
+        val full = lit.maxOf { it.alpha }
+        // The Host sends the next track before it has read its colours.
+        glow.heard(other.copy(colours = emptyList()))
+        val waiting = frames(glow, 2f)
+        assertTrue("the glow holds while the colours are read", waiting.all { f -> f.size == lit.size && f.all { it.alpha >= full * 0.99f } })
+        assertEquals(song.colours.toSet(), waiting.last().map { it.color }.toSet())
+        // Then they arrive and the glow fades to them, still lit throughout.
+        glow.heard(other)
+        val blending = frames(glow, 3f)
+        assertTrue("no dip while blending", blending.all { f -> f.all { it.alpha >= full * 0.99f } })
+        assertEquals(other.colours.toSet(), blending.last().map { it.color }.toSet())
+    }
+
+    @Test
     fun itThinsOutBehindTheSwitchesSoTheirLiveGlowReads() {
         val glow = AlbumGlow()
         glow.heard(song)
