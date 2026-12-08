@@ -60,11 +60,19 @@ private const val MINUTE_MS = 60_000L
  * moves the pending wake rather than leaving it where the old readings put it.
  */
 class Wakes(private val post: (delayMs: Long) -> Unit, private val cancel: () -> Unit, private val zone: () -> ZoneId) {
-    /** [screen] shows now, at the Host's time [now] (null before any Snapshot): drops the pending wake and plans the next. */
+    /**
+     * [screen] shows now, at the Host's time [now] (null before any Snapshot): drops the pending wake
+     * and plans the next, at the next change of the time the screen shows or of [now], whichever comes first.
+     */
     fun plan(screen: Screen, now: Instant?) {
         cancel()
         val readings = screen as? Screen.Readings
         // Before readings and the Host's time, nothing shown keeps time: look again in a second.
-        post(if (now != null && readings != null) readings.untilNextTick(now, zone()) else 1_000L)
+        if (now == null || readings == null) return post(1_000L)
+        // A Snapshot shows the time it was generated, a little before now. The next change of what it
+        // shows may have come already (its minute ended on the way): then the wake comes at once.
+        val shown = readings.time
+        val due = shown.toEpochMilli() + readings.untilNextTick(shown, zone()) - now.toEpochMilli()
+        post(minOf(due, readings.untilNextTick(now, zone())).coerceAtLeast(0L))
     }
 }

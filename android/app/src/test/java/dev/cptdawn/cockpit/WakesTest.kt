@@ -40,6 +40,15 @@ class WakesTest {
     }
 
     @Test
+    fun aSnapshotFromJustBeforeTheMinuteWakesAtOnceWhenTheMinuteHasPassed() {
+        // A Snapshot generated 5 ms before the minute is shown 10 ms after it: the screen still reads
+        // the old minute, so the wake comes at once, not at the page turn 4 s on.
+        val generated = Instant.ofEpochMilli(minute * 1_000 - 5)
+        wakes.plan(full.copy(utcOffset = ZoneOffset.UTC, feed = null, time = generated, generatedAt = generated), Instant.ofEpochMilli(minute * 1_000 + 10))
+        assertEquals(listOf(0L), pending)
+    }
+
+    @Test
     fun withoutReadingsOrTheHostsTimeItLooksAgainInASecond() {
         wakes.plan(Screen.LinkLost, Instant.ofEpochSecond(minute))
         assertEquals(listOf(1_000L), pending)
