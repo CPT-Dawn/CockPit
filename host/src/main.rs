@@ -3,6 +3,7 @@
 
 mod adb;
 mod alerts;
+mod art;
 mod camera;
 mod command;
 mod config;
@@ -182,6 +183,11 @@ enum Event {
         result: Result<Box<RawValue>, String>,
     },
     Track(Option<Track>),
+    /// The colours read or derived for the track `for`, on a thread of its own.
+    Colours {
+        track: art::Identity,
+        colours: Vec<String>,
+    },
     /// The default output and the mic as PipeWire's subscriber read them on a change.
     Sound(sound::Reading),
     /// Whether the seat has gone without input for the configured time.
@@ -225,6 +231,7 @@ fn run() -> Result<(), String> {
     let mut host = Host {
         events,
         track: None,
+        colours: Colours::default(),
         track_beats,
         remote,
         feed: Feed::default(),
@@ -303,6 +310,15 @@ struct Feed {
     next: Option<Instant>,
 }
 
+/// The colours of the track the Host sends: whose they are, and what they are once read.
+#[derive(Default)]
+struct Colours {
+    /// The track whose colours are read, or being read; None without a track.
+    track: Option<art::Identity>,
+    /// Its colours, once read; None until then.
+    colours: Option<Vec<String>>,
+}
+
 struct Host {
     /// For the work the Host hands to other threads, such as the bar feed's runs.
     events: Sender<Event>,
@@ -311,6 +327,8 @@ struct Host {
     /// How often the Host measures and sends while the PC is in use.
     cadence: Duration,
     track: Option<Track>,
+    /// The track's colours, as far as the Host has them.
+    colours: Colours,
     /// Asks the track's player where it is, at each beat while the PC is in use.
     track_beats: track::Beats,
     /// Presses play, pause or skip on the track's player, for a Command.
@@ -663,7 +681,16 @@ impl Host {
                 // about the track, a seek included, is news.
                 let news = track::news(self.track.as_ref(), track.as_ref(), Instant::now());
                 self.track = track;
+                self.colour_track();
                 if news {
+                    self.tell();
+                }
+            }
+            Event::Colours { track, colours } => {
+                // Only the track the Host still sends takes them: a read for a track since left
+                // behind is dropped.
+                if self.colours.track.as_ref() == Some(&track) {
+                    self.colours.colours = Some(colours);
                     self.tell();
                 }
             }
@@ -1000,6 +1027,35 @@ impl Host {
 
     /// Notes news for the app and wakes the Host, so the app hears it at once, in Standby too,
     /// where nothing else would send it.
+    /// Reads the colours of the track sent, once per track: a new track, or new art for it, is read
+    /// on a thread of its own, since art from the web may take seconds. Until its read is in, a
+    /// new song has no colours, and new art for the same song keeps the colours it had.
+    fn colour_track(&mut self) {
+        let identity = self.track.as_ref().map(Track::identity);
+        if identity == self.colours.track {
+            return;
+        }
+        let same_song = match (&identity, &self.colours.track) {
+            (Some(new), Some(old)) => new.same_song(old),
+            _ => false,
+        };
+        if !same_song {
+            self.colours.colours = None;
+        }
+        self.colours.track = identity.clone();
+        let Some(track) = identity else {
+            return;
+        };
+        let events = self.events.clone();
+        let read = thread::Builder::new().spawn(move || {
+            let colours = art::colours(&track);
+            let _ = events.send(Event::Colours { track, colours });
+        });
+        if let Err(e) = read {
+            eprintln!("cockpit-host: cannot read the track's colours: {e}");
+        }
+    }
+
     fn tell(&mut self) {
         self.news = true;
         self.wake();
@@ -1132,7 +1188,10 @@ impl Host {
                             stale: self.feed.stale,
                             feed,
                         }),
-                        track: self.track.as_ref().map(|track| track.at(instant)),
+                        track: self.track.as_ref().map(|track| track::Shown {
+                            colours: self.colours.colours.as_deref(),
+                            ..track.at(instant)
+                        }),
                         alerts: &alerts,
                         thresholds: self.judge.thresholds(),
                         fans,
