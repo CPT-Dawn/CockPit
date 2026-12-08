@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,9 +40,12 @@ import dev.cptdawn.cockpit.LocalControls
 import dev.cptdawn.cockpit.Mic
 import dev.cptdawn.cockpit.OUTPUT_MUTE_CONTROL
 import dev.cptdawn.cockpit.Output
+import dev.cptdawn.cockpit.PLAYBACK_CONTROL
+import dev.cptdawn.cockpit.Screen
 import dev.cptdawn.cockpit.Telemetry
 import dev.cptdawn.cockpit.Track
 import dev.cptdawn.cockpit.VOLUME_CONTROL
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** The track's share of the deck, as layout E gives it: about 380 of its 942. */
@@ -52,6 +56,9 @@ private val TOUCH = 40.dp
 
 /** The least time between two volume Commands of one drag: about 10 a second. */
 private const val VOLUME_THROTTLE_MILLIS = 100L
+
+/** How far a finger must travel across the track area, more across than up or down, to skip. */
+private val SWIPE = 48.dp
 
 /**
  * The sound deck along the foot of the full view (layout E): the playing track with its playback
@@ -81,15 +88,62 @@ fun SoundDeck(track: Track?, output: Output?, mic: Mic?, telemetry: Telemetry) {
     }
 }
 
-/** The track, its artists and album, and its playback bar; a dash with nothing playing. */
+/**
+ * The track, its artists and album, and its playback bar; a dash with nothing playing. With a
+ * track it is a Control: a tap plays or pauses, a swipe left skips to the next track and a swipe
+ * right goes back. With nothing playing a touch sends nothing. Pending, the title dims; a failed or
+ * unanswered Command flashes it red.
+ */
 @Composable
 private fun TrackArea(track: Track?, telemetry: Telemetry, modifier: Modifier) {
-    Column(modifier) {
+    val controls = LocalControls.current
+    val state = controls?.state(PLAYBACK_CONTROL) ?: ControlState.Idle
+    // Read when the finger lifts, so a Snapshot that comes during a gesture does not end it.
+    val current by rememberUpdatedState(track)
+    val touch = if (controls != null && LocalPass.current != Pass.STILL) {
+        Modifier.pointerInput(controls) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                var last = down.position
+                while (true) {
+                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                    last = change.position
+                    if (!change.pressed) break
+                }
+                val touched = current ?: return@awaitEachGesture
+                val (dx, dy) = last - down.position
+                val command = when {
+                    abs(dx) >= SWIPE.toPx() && abs(dx) > abs(dy) -> if (dx < 0) Command.next else Command.previous
+                    abs(dx) < viewConfiguration.touchSlop && abs(dy) < viewConfiguration.touchSlop -> Command.playPause
+                    else -> return@awaitEachGesture
+                }
+                controls.touch(PLAYBACK_CONTROL, command) { readings -> shows(command, touched, readings) }
+            }
+        }
+    } else {
+        Modifier
+    }
+    val described = when (state) {
+        is ControlState.Pending -> "pending"
+        is ControlState.Flash -> "flash"
+        ControlState.Idle -> when {
+            track == null -> "nothing"
+            track.playing -> "playing"
+            else -> "paused"
+        }
+    }
+    val titleColor = when {
+        track == null -> Palette.muted
+        state is ControlState.Flash -> Palette.crit
+        state is ControlState.Pending -> Palette.dim
+        else -> Palette.text
+    }
+    Column(modifier.testTag("track").semantics { stateDescription = described }.then(touch)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Equaliser(track?.playing == true, Modifier.size(20.dp, 18.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                NameTxt(track?.title ?: "—", Type.title.copy(color = if (track == null) Palette.muted else Palette.text))
+                NameTxt(track?.title ?: "—", Type.title.copy(color = titleColor))
                 Spacer(Modifier.height(4.dp))
                 val by = listOfNotNull(track?.artists?.joinToString(", ")?.ifEmpty { null }, track?.album).joinToString("  ·  ")
                 NameTxt(by.ifEmpty { if (track == null) "The PC's players are quiet" else "Unknown artist" }, Type.body)
@@ -98,6 +152,21 @@ private fun TrackArea(track: Track?, telemetry: Telemetry, modifier: Modifier) {
         Spacer(Modifier.weight(1f))
         PlaybackBar(telemetry.playback, Modifier.fillMaxWidth().height(14.dp))
     }
+}
+
+/**
+ * Whether [readings] show [command], sent while [touched] played, done. Any of them is done once
+ * the track area shows another track, or none: the Host follows another player once the touched
+ * one pauses while another plays, or quits. Otherwise a play or pause flips whether it plays, and a
+ * skip either way shows the same track from further back, as a player that goes back to the start
+ * of its track does.
+ */
+private fun shows(command: Command, touched: Track, readings: Screen.Readings): Boolean {
+    val now = readings.track ?: return true
+    val same = now.title == touched.title && now.artists == touched.artists && now.album == touched.album && now.lengthMs == touched.lengthMs
+    if (!same) return true
+    if (command == Command.playPause) return now.playing != touched.playing
+    return now.positionMs != null && touched.positionMs != null && now.positionMs < touched.positionMs
 }
 
 /** The default output's Controls: the speaker icon, its name and volume over the slider. */

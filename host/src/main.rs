@@ -163,6 +163,13 @@ enum Event {
         result: Result<(), String>,
         reading: sound::Reading,
     },
+    /// A `play_pause`, `next` or `previous` Command from the link whose outbox is `link`,
+    /// carried out on a thread of its own, has ended, and how.
+    Pressed {
+        link: Arc<Outbox>,
+        id: String,
+        result: Result<(), String>,
+    },
     /// A link's writer has taken the Snapshot that answers the last Command: the next may go
     /// ahead.
     AnswerTaken,
@@ -204,7 +211,7 @@ fn run() -> Result<(), String> {
         tablet.send(Event::Tablet(present)).is_ok()
     });
     let tracks = events.clone();
-    let track_beats = track::watch(move |track| tracks.send(Event::Track(track)).is_ok());
+    let (track_beats, remote) = track::watch(move |track| tracks.send(Event::Track(track)).is_ok());
     let idle = events.clone();
     presence::watch_idle(config.idle_after(), move |now| {
         idle.send(Event::Idle(now)).is_ok()
@@ -217,6 +224,7 @@ fn run() -> Result<(), String> {
         events,
         track: None,
         track_beats,
+        remote,
         feed: Feed::default(),
         feed_timeout: Duration::from_secs(config.feed_timeout_seconds),
         cadence: config.cadence(),
@@ -300,6 +308,8 @@ struct Host {
     track: Option<Track>,
     /// Asks the track's player where it is, at each beat while the PC is in use.
     track_beats: track::Beats,
+    /// Presses play, pause or skip on the track's player, for a Command.
+    remote: track::Remote,
     serial: String,
     root: PathBuf,
     gpu: GpuSource,
@@ -668,6 +678,17 @@ impl Host {
                 }
                 self.next_command();
             }
+            Event::Pressed { link, id, result } => {
+                self.carrying = false;
+                // Its answer goes only to the link that asked; a link dialled since starts with none.
+                if self.hears(&link) {
+                    self.answer_with(match result {
+                        Ok(()) => Answer::ok(id),
+                        Err(e) => Answer::failed(Some(id), e),
+                    });
+                }
+                self.next_command();
+            }
             Event::Idle(idle) => {
                 let was = self.presence();
                 self.idle = Some(idle);
@@ -810,6 +831,13 @@ impl Host {
                 sound::Part::Mic,
                 Box::new(move || sound::set_mic_muted(muted)),
             ),
+            command::Action::PlayPause => {
+                return self.press(link, command.id, track::Button::PlayPause);
+            }
+            command::Action::Next => return self.press(link, command.id, track::Button::Next),
+            command::Action::Previous => {
+                return self.press(link, command.id, track::Button::Previous);
+            }
             _ => return self.answer_with(Answer::failed(Some(command.id), "not supported yet")),
         };
         let (events, id) = (self.events.clone(), command.id.clone());
@@ -829,6 +857,24 @@ impl Host {
                 Some(command.id),
                 format!("cannot start: {e}"),
             )),
+        }
+    }
+
+    /// Presses `button` on the track's player for the Command `id` from `link`, on a thread of its
+    /// own, since a player may be slow to answer, and answers when it ends (`Event::Pressed`).
+    fn press(&mut self, link: Arc<Outbox>, id: String, button: track::Button) {
+        let (events, remote, pressed) = (self.events.clone(), self.remote.clone(), id.clone());
+        let run = thread::Builder::new().spawn(move || {
+            let result = remote.press(button);
+            let _ = events.send(Event::Pressed {
+                link,
+                id: pressed,
+                result,
+            });
+        });
+        match run {
+            Ok(_) => self.carrying = true,
+            Err(e) => self.answer_with(Answer::failed(Some(id), format!("cannot start: {e}"))),
         }
     }
 
