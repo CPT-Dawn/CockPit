@@ -633,6 +633,16 @@ impl Host {
         &self.seen
     }
 
+    /// The most memory the Host has held in RAM so far (its VmHWM), in kB.
+    pub fn peak_memory_kb(&self) -> u64 {
+        let status = fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|kb| kb.trim().trim_end_matches("kB").trim().parse().ok())
+            .unwrap_or_else(|| panic!("no VmHWM in the Host's status: {status}"))
+    }
+
     /// The app, listening on the tablet for the links the Host dials.
     pub fn app(&self) -> App {
         App {

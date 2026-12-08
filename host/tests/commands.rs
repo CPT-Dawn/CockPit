@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -276,31 +277,120 @@ fn numbers_are_read_exactly_as_the_schema_compares_them() {
 }
 
 #[test]
-fn a_flood_of_commands_answers_each_one_it_keeps_in_turn_and_the_link_lives_on() {
-    let rig = rig_with_fans();
+fn a_flood_heard_while_the_host_measures_waits_64_deep_and_each_of_those_is_answered_in_turn() {
+    let rig = Rig::new();
+    rig.write_config(&format!(
+        "{}{SLOW}fake_gpu = \"{}\"\n",
+        rig.base_config(),
+        rig.gpu_file().display()
+    ));
+    rig.write_fan_speed("0,0");
+    let slow = rig.serve_gpu_slowly();
     let host = rig.start();
     let mut app = host.app();
     rig.tablet_present();
     app.next_snapshot();
     app.catch_up();
 
-    let flood: Vec<String> = (0..500)
+    // The Host takes 5 s to measure the Snapshot that answers c0, and the flood comes meanwhile:
+    // 30 000 Commands of 1000 bytes each, 30 MB were the Host to keep them all.
+    slow.store(5000, Ordering::SeqCst);
+    app.send(r#"{"version":1,"id":"c0","command":"fan_mode","mode":"max"}"#);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while slow.load(Ordering::SeqCst) != 0 {
+        assert!(Instant::now() < deadline, "the Host never measured for c0");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let before = host.peak_memory_kb();
+    let flood: Vec<String> = (0..30_000)
+        .map(|n| {
+            format!(
+                "{:<1000}",
+                format!(r#"{{"version":1,"id":"f{n}","command":"next"}}"#)
+            )
+        })
+        .collect();
+    app.send(&flood.join("\n"));
+    let grown = host.peak_memory_kb().saturating_sub(before);
+    assert!(
+        grown < 10_000,
+        "the Host grew by {grown} kB while the flood waited"
+    );
+
+    // c0, then the first 64 of the flood, each in a Snapshot of its own, in turn; the rest went
+    // past the waiting room and are never answered.
+    let mut answered = Vec::new();
+    // The first once the Host has measured, then each within a second of the one before.
+    let mut within = Duration::from_secs(8);
+    while let Some(line) = app.next_line(within) {
+        answered.push(
+            check_snapshot(&line)["answer"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+        within = Duration::from_secs(1);
+    }
+    let wanted: Vec<String> = std::iter::once("c0".to_string())
+        .chain((0..64).map(|n| format!("f{n}")))
+        .collect();
+    assert_eq!(answered, wanted);
+    assert_eq!(rig.fan_speed(), "100,100");
+
+    // The link lives on, and takes the next Command.
+    app.send(r#"{"version":1,"id":"after","command":"fan_mode","mode":"auto"}"#);
+    assert_eq!(sent_at_once(&mut app)["answer"]["id"], "after");
+}
+
+#[test]
+fn over_a_slow_link_answers_wait_their_turn_in_the_host_not_in_its_memory() {
+    let rig = rig_with_fans();
+    rig.use_fake_factory();
+    // A bar feed of 1 MB, so each answer goes out in a Snapshot of more than that.
+    let padding = "x".repeat(1 << 20);
+    std::fs::write(
+        rig.factory_dir().join("feed.json"),
+        format!(r#"{{"version":1,"glance":[],"sections":[],"padding":"{padding}"}}"#),
+    )
+    .unwrap();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+    app.catch_up();
+    let before = host.peak_memory_kb();
+
+    // 64 Commands at once, whose 64 MB of answers the app reads at about 2 MB/s for 2 s: a link
+    // that keeps moving, but far slower than the Host answers.
+    let flood: Vec<String> = (0..64)
         .map(|n| format!(r#"{{"version":1,"id":"f{n}","command":"next"}}"#))
         .collect();
     app.send(&flood.join("\n"));
-
     let mut answered = Vec::new();
-    while let Some(line) = app.next_line(Duration::from_secs(1)) {
-        let snapshot = check_snapshot(&line);
-        let id = snapshot["answer"]["id"].as_str().unwrap().to_string();
-        if answered.last() != Some(&id) {
-            answered.push(id);
-        }
+    let slowly = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < slowly {
+        let line = app
+            .next_line(Duration::from_secs(5))
+            .expect("the link stalled");
+        answered.push(answer_id(&line));
+        std::thread::sleep(Duration::from_millis(500));
     }
-    let numbers: Vec<u32> = answered.iter().map(|id| id[1..].parse().unwrap()).collect();
-    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "{answered:?}");
-    assert_eq!(numbers.first(), Some(&0));
+    let grown = host.peak_memory_kb().saturating_sub(before);
+    assert!(
+        grown < 16_000,
+        "the Host grew by {grown} kB for answers the link had yet to take"
+    );
 
-    app.send(r#"{"version":1,"id":"after","command":"fan_mode","mode":"max"}"#);
-    assert_eq!(sent_at_once(&mut app)["answer"]["id"], "after");
+    // Read at full speed from here, every answer comes, each once and in turn, the newest last.
+    while let Some(line) = app.next_line(Duration::from_secs(2)) {
+        answered.push(answer_id(&line));
+    }
+    let wanted: Vec<String> = (0..64).map(|n| format!("f{n}")).collect();
+    assert_eq!(answered, wanted);
+}
+
+/// The id of the answer a Snapshot line carries, read without checking the rest of the line.
+fn answer_id(line: &str) -> String {
+    let snapshot: Value = serde_json::from_str(line).expect("a Snapshot line is JSON");
+    snapshot["answer"]["id"].as_str().unwrap().to_string()
 }
