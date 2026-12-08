@@ -10,6 +10,8 @@ import dev.cptdawn.cockpit.panel.StandbyView
 import java.io.File
 import java.time.ZoneOffset
 import kotlin.math.sin
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -114,6 +116,28 @@ class FullViewShotTest {
         val readings = base.copy(alerts = alerts).withTablet(emptyList(), TabletBattery(Tone.WARN, charging = true)) as Screen.Readings
         val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
         save("full-view-glows") { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
+    }
+
+    /**
+     * The cockpit feed v3: the Docket and CI as its exceptions plus the green count. COCKPIT_SHOT_FEED
+     * names another v3 example to show (such as docket-longest.json or docket-stale.json).
+     */
+    @Test
+    fun theFullViewWithTheDocket() {
+        assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
+        val example = System.getenv("COCKPIT_SHOT_FEED")
+        val snapshot = File(contract, "examples/v1/cockpit-feed-v3.json").readText()
+        val line = if (example == null) {
+            snapshot
+        } else {
+            val feed = File(contract, "examples/cockpit-feed-v3/$example").readText()
+            val json = Json.parseToJsonElement(snapshot) as JsonObject
+            val barFeed = JsonObject((json.getValue("bar_feed") as JsonObject) + ("feed" to Json.parseToJsonElement(feed)))
+            JsonObject(json + ("bar_feed" to barFeed)).toString()
+        }
+        val readings = Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings
+        val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
+        save("full-view-docket" + (example?.removeSuffix(".json")?.let { "-$it" } ?: "")) { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
     }
 
     /** Standby with the Lab's glance as the factory sends it. */

@@ -90,6 +90,46 @@ fn relays_the_cockpit_feed_v2_and_alerts_its_critical_rows() {
     );
 }
 
+/// The contract's v3 examples, as `factory cockpit --json` prints them: each relayed as it came, the
+/// Docket raising no Alert however long it is, and the critical CI and Systems rows alerting as in v2.
+#[test]
+fn relays_the_cockpit_feed_v3_unchanged_and_the_docket_raises_no_alert() {
+    for name in ["full.json", "docket-longest.json"] {
+        let rig = Rig::new();
+        rig.use_fake_factory();
+        let example = contract_dir().join("examples/cockpit-feed-v3").join(name);
+        std::fs::copy(&example, rig.factory_dir().join("feed.json")).unwrap();
+        let expected: Value =
+            serde_json::from_str(&std::fs::read_to_string(&example).unwrap()).unwrap();
+        let host = rig.start();
+        let mut app = host.app();
+        rig.tablet_present();
+
+        let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+
+        assert_eq!(snapshot["bar_feed"]["stale"], false, "{name}");
+        assert_eq!(snapshot["bar_feed"]["feed"], expected, "{name}");
+        let feed_alerts: Vec<&str> = snapshot["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["source"].as_str())
+            .filter(|s| s.starts_with("feed:") || s.starts_with("glance:"))
+            .collect();
+        assert!(
+            feed_alerts.iter().all(|s| !s.contains("docket")),
+            "{name}: {feed_alerts:?}"
+        );
+        if name == "full.json" {
+            assert_eq!(
+                feed_alerts,
+                vec!["feed:systems:docker", "feed:ci:OWNER/REPO"],
+                "{name}"
+            );
+        }
+    }
+}
+
 #[test]
 fn runs_no_factory_while_the_tablet_is_absent() {
     let rig = Rig::new();

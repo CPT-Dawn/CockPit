@@ -21,6 +21,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -37,7 +38,11 @@ class LayoutAudit {
     internal class Placed(val text: String, val area: Area?, val screen: Area?) {
         var bounds: Rect? = null
         var cutShort = false
+        var color: Color = Color.Unspecified
     }
+
+    /** A text on screen: where it sits once laid out, and the colour it is drawn in (Unspecified where the audit cannot tell). */
+    data class Shown(val text: String, val bounds: Rect?, val color: Color)
 
     /** Where a panel or the screen sits, once laid out; a [round] area is the circle inscribed in its bounds. */
     class Area(val round: Boolean = false) {
@@ -63,6 +68,9 @@ class LayoutAudit {
 
     /** Every text on screen now. */
     fun texts(): List<String> = shown.map { it.text }
+
+    /** Every text on screen now, with where it sits and its colour. */
+    fun shown(): List<Shown> = shown.map { Shown(it.text, it.bounds, it.color) }
 
     /** Every text on screen now that must stay inside a ring (see [Area.round]). */
     fun ringed(): List<String> = shown.filter { it.area?.round == true }.map { it.text }
@@ -154,6 +162,7 @@ fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, 
         val area = LocalArea.current
         val screen = LocalScreen.current
         val placed = remember(text.text) { LayoutAudit.Placed(text.text, area, screen) }
+        placed.color = style.color
         DisposableEffect(placed) {
             audit.add(placed)
             onDispose { audit.remove(placed) }

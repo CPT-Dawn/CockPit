@@ -8,9 +8,13 @@ import dev.cptdawn.cockpit.panel.LayoutAudit
 import dev.cptdawn.cockpit.panel.LocalAudit
 import dev.cptdawn.cockpit.panel.PAGE_SECONDS
 import dev.cptdawn.cockpit.panel.Area
+import dev.cptdawn.cockpit.panel.Palette
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -326,6 +330,125 @@ class FullViewTest {
     fun nothingPlayingShowsNoBar() {
         val texts = shown(readings("v1/full.json").copy(track = null))
         assertTrue(texts.toString(), "NOTHING PLAYING" in texts && texts.none { it == "LIVE" || it == "3:35" || it.startsWith("1:0") })
+    }
+
+    /** The v3 Snapshot example with its feed swapped for the cockpit feed v3 example [name]. */
+    private fun withFeedV3(name: String): Screen.Readings {
+        val snapshot = Json.parseToJsonElement(File(contract, "examples/v1/cockpit-feed-v3.json").readText()).jsonObject
+        val feed = Json.parseToJsonElement(File(contract, "examples/cockpit-feed-v3/$name").readText())
+        val barFeed = JsonObject(snapshot.getValue("bar_feed").jsonObject + ("feed" to feed))
+        return Screen.LinkLost.after(LinkEvent.Line(JsonObject(snapshot + ("bar_feed" to barFeed)).toString())) as Screen.Readings
+    }
+
+    /** Every text the Docket's panel shows, with where it sits and its colour. */
+    private fun docketTexts(audit: LayoutAudit): List<LayoutAudit.Shown> = audit.shown().filter { shown -> shown.bounds?.let { E.docket.holds(it) } == true }
+
+    @Test
+    fun aV2FeedLeavesTheDocketWaitingForTheFactory() {
+        val audit = laidOut(readings("v1/cockpit-feed.json"))
+        assertIn(audit, "Waiting for the factory", E.docket)
+        assertEquals(emptyList<String>(), audit.texts().filter { it == "YOURS" || (it.endsWith("green") && it != "green") })
+    }
+
+    @Test
+    fun theCockpitFeedV3ShowsTheDocketAndCiAsItsExceptionsAndTheGreenCount() {
+        val turns = overTurns(readings("v1/cockpit-feed-v3.json"), 3) { it.shown() }
+        val texts = turns.flatten().map { it.text }
+        val expected = listOf(
+            // The Docket: Yours and Agents' totals, their parts, today's counts, the busiest repos by name, and the Parked count.
+            "DOCKET", "3 PARKED", "YOURS", "9", "4 triage", "2 build", "3 review", "2 opened · 5 closed", "TODAY",
+            "AGENTS'", "8", "6 waiting", "2 in progress", "3 opened · 4 closed",
+            "REPO", "OTHER-REPO", "THIRD-REPO",
+            // CI: only its red and unknown repos, then the green ones as one quiet line.
+            "CI", "OWNER/REPO", "red", "OWNER/OTHER-REPO", "unknown", "31 others green",
+        )
+        assertEquals(emptyList<String>(), expected.filterNot { it in texts })
+        assertEquals(emptyList<String>(), texts.filter { it == "Waiting for the factory" || it == "HOST" || it == "green" })
+        val first = turns.first()
+        for (text in listOf("YOURS", "AGENTS'", "4 triage", "2 in progress", "REPO", "3 PARKED")) {
+            assertTrue("'$text' sits in the Docket", first.any { it.text == text && it.bounds?.let { b -> E.docket.holds(b) } == true })
+        }
+        assertTrue("the green count sits in CI", turns.flatten().any { it.text == "31 others green" && it.bounds?.let { b -> E.ci.holds(b) } == true })
+    }
+
+    @Test
+    fun theDocketsSplitBarShowsEachPart() {
+        val audit = laidOut(readings("v1/cockpit-feed-v3.json"))
+        // Yours' triage, build and review, then Agents' waiting and in progress.
+        assertTrue(audit.marks().toString(), "docket:bar:4,2,3:6,2" in audit.marks())
+        assertTrue("the split bar sits in the Docket", E.docket.holds(audit.markBounds("docket:bar:4,2,3:6,2")!!))
+    }
+
+    @Test
+    fun aDocketAtItsLongestShowsWhole() {
+        val docket = docketTexts(laidOut(withFeedV3("docket-longest.json"))).map { it.text }
+        val name = { c: Char -> c + "W".repeat(99) }
+        val expected = listOf(
+            "29997", "19998", "9999 triage", "9999 build", "9999 review", "9999 waiting", "9999 in progress",
+            "9999 opened · 9999 closed", "TODAY", "9999 PARKED", name('A'), name('B'), name('C'),
+            // In the PC's zone, +05:30.
+            "vps runners unreachable", "stale since 23:25",
+        )
+        assertEquals(emptyList<String>(), expected.filterNot { it in docket })
+        // Each of the three repos shows its two counts.
+        assertEquals(6, docket.count { it == "9999" })
+    }
+
+    @Test
+    fun noTwoTextsOfTheDocketRunTogetherAtItsLongest() {
+        val shown = docketTexts(laidOut(withFeedV3("docket-longest.json")))
+        val touching = shown.flatMapIndexed { i, a ->
+            // Lines may sit flush one over another; side by side they keep a gap wider than a space, so two never read as one.
+            val room = a.bounds!!.let { androidx.compose.ui.geometry.Rect(it.left - 9.5f, it.top + 1f, it.right + 9.5f, it.bottom - 1f) }
+            shown.drop(i + 1).filter { b -> room.overlaps(b.bounds!!) }.map { b -> a.text.take(12) + " / " + b.text.take(12) }
+        }
+        assertEquals(emptyList<String>(), touching)
+    }
+
+    @Test
+    fun theCiPanelsLongestFormsShowWhole() {
+        val longest = shownOverTurns(withFeedV3("docket-longest.json"), 3).flatten()
+        val label = { c: Char -> "W".repeat(39) + "/" + c + "W".repeat(99) }
+        assertEquals(emptyList<String>(), listOf(label('D'), "unknown", label('E'), "red", "9999 others green").filterNot { it in longest })
+    }
+
+    @Test
+    fun aCiThatCountsNoGreenRepoSaysSoToo() {
+        val base = readings("v1/cockpit-feed-v3.json")
+        fun ci(vararg rows: Row) = base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("CI", rows.toList(), id = "ci", green = 0))))
+        val (red, none) = each(ci(Row.Text("OWNER/REPO", "red", Tone.CRITICAL)), ci()) { it.texts() }
+        assertTrue("one red, none green: $red", "none green" in red)
+        assertTrue("nothing watched: $none", "no repos watched" in none)
+    }
+
+    @Test
+    fun aCiWithNoRedOrUnknownRepoSaysAllAreGreen() {
+        val green = shown(withFeedV3("ci-all-green.json"))
+        assertTrue("all green: $green", "all 32 green" in green)
+    }
+
+    @Test
+    fun aStaleDocketSaysWhyAndSinceWhenAndKeepsItsCounts() {
+        val (texts, never) = each(withFeedV3("docket-stale.json"), withFeedV3("daemon-down.json")) { audit -> docketTexts(audit).map { it.text } }
+        // In the PC's zone, +05:30.
+        assertEquals(emptyList<String>(), listOf("github unreachable", "stale since 23:05", "9", "8", "4 triage").filterNot { it in texts })
+        assertEquals(emptyList<String>(), listOf("daemon down", "No counts yet").filterNot { it in never })
+        assertEquals(emptyList<String>(), never.filter { it == "YOURS" })
+    }
+
+    @Test
+    fun theDocketNeverColoursItsCountsAmberOrRed() {
+        val examples = listOf("full.json", "docket-longest.json", "docket-stale.json")
+        val each = each(*examples.map(::withFeedV3).toTypedArray()) { docketTexts(it) }
+        for ((example, shown) in examples.zip(each)) {
+            val counts = shown.filter { it.text.any(Char::isDigit) && !it.text.startsWith("stale since") }
+            assertTrue("$example: ${shown.map { it.text }}", counts.size >= 10)
+            fun rgb(shown: LayoutAudit.Shown) = shown.color.copy(alpha = 1f)
+            assertEquals(example, emptyList<String>(), counts.filter { rgb(it) == Palette.amber || rgb(it) == Palette.crit }.map { it.text })
+            val (yours, agents) = if (example == "docket-longest.json") "29997" to "19998" else "9" to "8"
+            assertEquals(example, Palette.mint, rgb(counts.first { it.text == yours }))
+            assertEquals(example, Palette.cyan, rgb(counts.first { it.text == agents }))
+        }
     }
 
     @Test
