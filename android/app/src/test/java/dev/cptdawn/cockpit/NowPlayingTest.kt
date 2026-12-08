@@ -85,6 +85,28 @@ class NowPlayingTest : AppOnLinkTest() {
     }
 
     @Test
+    fun aPauseThatHandsTheTrackAreaToAnotherPlayingPlayerShowsItDone() {
+        connect().use { host ->
+            host.send(with("Song A", playing = true))
+            trackArea.performTouchInput { click() }
+            settle()
+            val command = host.command()
+            assertEquals("play_pause", command.name)
+
+            // Another player was playing too: once Song A pauses, the Host follows it instead.
+            host.send(with("Song B", playing = true, answer = ok(command)))
+            trackArea.assert(state("playing"))
+
+            // And a pause after which no player is followed is done too.
+            trackArea.performTouchInput { click() }
+            settle()
+            val again = host.command()
+            host.send(with(title = null, answer = ok(again)))
+            trackArea.assert(state("nothing"))
+        }
+    }
+
+    @Test
     fun aSwipeLeftSkipsToTheNextTrackAndASwipeRightGoesBack() {
         connect().use { host ->
             host.send(with("Song A"))

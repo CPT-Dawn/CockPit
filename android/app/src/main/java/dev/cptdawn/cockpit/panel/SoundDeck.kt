@@ -149,17 +149,18 @@ private fun TrackArea(track: Track?, telemetry: Telemetry, modifier: Modifier) {
 }
 
 /**
- * Whether [readings] show [command], sent while [touched] played, done: a play or pause flips
- * whether it plays; a skip either way brings another track, none, or the same one from further
- * back, as a player that goes back to the start of its track does.
+ * Whether [readings] show [command], sent while [touched] played, done. Any of them is done once
+ * the track area shows another track, or none: the Host follows another player once the touched
+ * one pauses while another plays, or quits. Otherwise a play or pause flips whether it plays, and a
+ * skip either way shows the same track from further back, as a player that goes back to the start
+ * of its track does.
  */
 private fun shows(command: Command, touched: Track, readings: Screen.Readings): Boolean {
-    val now = readings.track
-    if (command == Command.playPause) return now != null && now.playing != touched.playing
-    if (now == null) return true
+    val now = readings.track ?: return true
     val same = now.title == touched.title && now.artists == touched.artists && now.album == touched.album && now.lengthMs == touched.lengthMs
-    val back = now.positionMs != null && touched.positionMs != null && now.positionMs < touched.positionMs
-    return !same || back
+    if (!same) return true
+    if (command == Command.playPause) return now.playing != touched.playing
+    return now.positionMs != null && touched.positionMs != null && now.positionMs < touched.positionMs
 }
 
 /** The default output's Controls: the speaker icon, its name and volume over the slider. */
