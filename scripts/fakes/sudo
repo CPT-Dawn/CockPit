@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fake sudo for the install test: records each call and runs nothing as root. A file it is asked
+# to install is copied into the log folder under its destination's name, for the test to read.
+set -eu
+printf '%s\n' "$*" >> "${FAKE_LOG:?}/sudo"
+if [ "$1" = install ]; then
+  cp "${@: -2:1}" "$FAKE_LOG/installed-$(basename "${@: -1}")"
+fi

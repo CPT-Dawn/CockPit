@@ -1,0 +1,6 @@
+# The CockPit's camera switch: the one permission the owner loosened (ADR 0002). bun run
+# host:install fills @GROUP@ with the running user's group and installs this as
+# /etc/udev/rules.d/70-cockpit-camera.rules. As a USB camera's video interface is added (at each
+# plug and boot), the group may write the camera's authorized file, which turns it off for real
+# (0) or on (1), and nothing else: no device node, no other attribute, no other USB device.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="0e", RUN+="/usr/bin/chgrp @GROUP@ /sys%p/../authorized", RUN+="/usr/bin/chmod g+w /sys%p/../authorized"

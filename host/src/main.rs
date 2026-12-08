@@ -3,6 +3,7 @@
 
 mod adb;
 mod alerts;
+mod camera;
 mod command;
 mod config;
 mod fans;
@@ -212,6 +213,7 @@ fn run() -> Result<(), String> {
     presence::watch_logind(move |news| login.send(Event::Login(news)).is_ok());
     let outputs = events.clone();
     sound::watch(move |output| outputs.send(Event::Sound(output)).is_ok());
+    let camera = camera::Camera::start(config.root.clone());
     let mut host = Host {
         events,
         track: None,
@@ -240,6 +242,9 @@ fn run() -> Result<(), String> {
         fan_mode: None,
         output: sound::Reading::default(),
         carrying: false,
+        camera,
+        camera_in_use: false,
+        camera_told: None,
     };
     loop {
         let event = match &host.live {
@@ -348,6 +353,12 @@ struct Host {
     output: sound::Reading,
     /// A Command runs on a thread of its own: the next waits for it to end.
     carrying: bool,
+    /// The camera switch, which keeps the camera to the owner's last choice on a thread of its own.
+    camera: Arc<camera::Camera>,
+    /// Whether a process held a video device open at the last beat the camera was on at.
+    camera_in_use: bool,
+    /// The camera the app last heard of: a change, made here or elsewhere, is news.
+    camera_told: Option<camera::State>,
 }
 
 /// The link to the app. A thread of its own writes its lines, so an app that reads slowly or
@@ -798,6 +809,13 @@ impl Host {
                 };
                 return self.answer_with(answer);
             }
+            command::Action::Camera(on) => {
+                let answer = match self.camera.set(on) {
+                    Ok(()) => Answer::ok(command.id),
+                    Err(e) => Answer::failed(Some(command.id), e),
+                };
+                return self.answer_with(answer);
+            }
             command::Action::Volume(level) => Box::new(move || sound::set_volume(level)),
             command::Action::OutputMute(muted) => Box::new(move || sound::set_muted(muted)),
             _ => return self.answer_with(Answer::failed(Some(command.id), "not supported yet")),
@@ -1017,9 +1035,21 @@ impl Host {
                 let alerts = self.judge.judge(&system, self.feed.last.as_deref());
                 let fans = fans::read(&self.root);
                 let fan_mode = fans.as_ref().and_then(|fans| fans.mode);
+                // Who holds a video device is looked for only at the beat, and only while the
+                // camera is on: off, nothing can hold it.
+                let camera = self.camera.read().map(|mut camera| {
+                    if !camera.on {
+                        self.camera_in_use = false;
+                    } else if beat {
+                        self.camera_in_use = camera::in_use(&self.root);
+                    }
+                    camera.in_use = self.camera_in_use;
+                    camera
+                });
                 if alerts::called(&alerts) != self.called
                     || system.backlight_fraction != self.backlight
                     || fan_mode != self.fan_mode
+                    || camera != self.camera_told
                 {
                     self.news = true;
                 }
@@ -1031,6 +1061,7 @@ impl Host {
                         self.called = alerts::called(&alerts);
                         self.backlight = system.backlight_fraction;
                         self.fan_mode = fan_mode;
+                        self.camera_told = camera;
                     }
                     // The track's position is true at the Snapshot's time.
                     let instant = Instant::now();
@@ -1050,11 +1081,7 @@ impl Host {
                         thresholds: self.judge.thresholds(),
                         fans,
                         answer: self.answer.as_ref(),
-                        sound: self
-                            .output
-                            .output
-                            .as_ref()
-                            .map(|output| sound::Sound { output }),
+                        sound: sound::Sound::of(self.output.output.as_ref(), camera),
                     };
                     send(&mut self.app, &snapshot, self.unsent);
                     self.unsent = false;

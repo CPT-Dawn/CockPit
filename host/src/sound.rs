@@ -63,7 +63,20 @@ static READS: Mutex<u64> = Mutex::new(0);
 /// The PC's sound as a Snapshot carries it.
 #[derive(Debug, Serialize)]
 pub struct Sound<'a> {
-    pub output: &'a Output,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<&'a Output>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<crate::camera::State>,
+}
+
+impl<'a> Sound<'a> {
+    /// The sound to send: None when there is nothing of it to tell.
+    pub fn of(
+        output: Option<&'a Output>,
+        camera: Option<crate::camera::State>,
+    ) -> Option<Sound<'a>> {
+        (output.is_some() || camera.is_some()).then_some(Sound { output, camera })
+    }
 }
 
 /// Follows the default output on a thread of its own: reports a reading once its subscriber

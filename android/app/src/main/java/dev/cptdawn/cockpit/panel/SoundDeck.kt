@@ -26,13 +26,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import dev.cptdawn.cockpit.CAMERA_CONTROL
+import dev.cptdawn.cockpit.Camera
 import dev.cptdawn.cockpit.Command
 import dev.cptdawn.cockpit.ControlState
 import dev.cptdawn.cockpit.LocalControls
@@ -49,17 +54,21 @@ private val TRACK_ROOM = 366.dp
 /** A fingertip: the speaker icon's touch target, and the slider's height. */
 private val TOUCH = 40.dp
 
+/** The camera switch's width, as layout E gives each switch: about 62 across. */
+private val SWITCH = 62.dp
+
 /** The least time between two volume Commands of one drag: about 10 a second. */
 private const val VOLUME_THROTTLE_MILLIS = 100L
 
 /**
  * The sound deck along the foot of the full view (layout E): the playing track with its playback
  * bar, a divider, then the PC's default output: the speaker icon that mutes it, its name, its
- * volume and the slider that sets it, from 0 to 100 % and never louder (ADR 0002). With nothing
- * playing the track area says so and the Controls stay; a PC without a default output gets none.
+ * volume and the slider that sets it, from 0 to 100 % and never louder (ADR 0002); then the camera
+ * switch. With nothing playing the track area says so and the Controls stay; a PC without a
+ * default output gets no output Controls, and one without a camera no switch.
  */
 @Composable
-fun SoundDeck(track: Track?, output: Output?, telemetry: Telemetry) {
+fun SoundDeck(track: Track?, output: Output?, camera: Camera?, telemetry: Telemetry) {
     val title = when {
         track == null -> "Nothing playing"
         track.playing -> "Now playing"
@@ -71,6 +80,10 @@ fun SoundDeck(track: Track?, output: Output?, telemetry: Telemetry) {
             TrackArea(track, telemetry, Modifier.width(TRACK_ROOM).fillMaxHeight())
             Box(Modifier.padding(horizontal = 18.dp).width(1.dp).fillMaxHeight().still { onDrawBehind { drawRect(Palette.faint) } })
             OutputArea(output, Modifier.weight(1f).fillMaxHeight())
+            if (camera != null) {
+                Spacer(Modifier.width(14.dp))
+                CameraSwitch(camera, Modifier.width(SWITCH).fillMaxHeight())
+            }
         }
     }
 }
@@ -260,4 +273,86 @@ private fun Speaker(muted: Boolean) {
                 }
             },
     )
+}
+
+/**
+ * The camera switch: a tap turns the camera off for real, or on. It glows red and reads LIVE while
+ * some app holds a video device open; off, its camera is crossed out. Pending, it dims and its
+ * glyph breathes; a failed or unanswered Command flashes it red.
+ */
+@Composable
+private fun CameraSwitch(camera: Camera, modifier: Modifier) {
+    val controls = LocalControls.current
+    val motion = LocalMotion.current
+    val state = controls?.state(CAMERA_CONTROL) ?: ControlState.Idle
+    val live = camera.on && camera.inUse
+    val described = when (state) {
+        is ControlState.Pending -> "pending"
+        is ControlState.Flash -> "flash"
+        ControlState.Idle -> if (live) "live" else if (camera.on) "on" else "off"
+    }
+    val touch = if (controls != null && LocalPass.current != Pass.STILL) {
+        Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
+            controls.touch(CAMERA_CONTROL, Command.camera(!camera.on)) { it.sound?.camera?.on == !camera.on }
+        }
+    } else {
+        Modifier
+    }
+    val color = when (state) {
+        is ControlState.Flash -> Palette.crit
+        is ControlState.Pending -> Palette.muted
+        ControlState.Idle -> if (live) Palette.crit else if (camera.on) Palette.dim else Palette.muted
+    }
+    val pending = state is ControlState.Pending
+    Column(
+        modifier
+            .testTag("camera")
+            .semantics { stateDescription = described }
+            .then(auditedMark(if (live) "camera:live" else if (camera.on) "camera:on" else "camera:off"))
+            .then(touch)
+            .still {
+                onDrawBehind {
+                    // Red and steady while watched: a glow, never a strobe.
+                    if (live) drawRoundRect(Palette.crit.copy(alpha = 0.16f), cornerRadius = CornerRadius(12.dp.toPx()))
+                    drawRoundRect(if (live) Palette.crit.copy(alpha = 0.7f) else Palette.faint, cornerRadius = CornerRadius(12.dp.toPx()), style = Stroke(1.dp.toPx()))
+                }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            Modifier.size(TOUCH).live {
+                onDrawBehind {
+                    val glow = if (pending) 0.35f + 0.5f * motion.breathe(1.2) else 1f
+                    drawCamera(color.copy(alpha = glow), crossed = !camera.on)
+                }
+            },
+        )
+        Txt(if (live) "LIVE" else if (camera.on) "ON" else "OFF", Type.label.copy(color = color))
+    }
+}
+
+/** Standby's small camera icon, shown while the camera is on: red while some app holds it. */
+@Composable
+fun CameraIcon(inUse: Boolean, modifier: Modifier = Modifier) {
+    Box(modifier.still { onDrawBehind { drawCamera(if (inUse) Palette.crit else Palette.amber, crossed = false) } })
+}
+
+/** A camera glyph filling the square it is drawn in: a body with its lens, and a slash when [crossed] out. */
+private fun DrawScope.drawCamera(color: Color, crossed: Boolean) {
+    val u = size.minDimension / 24f
+    val cx = size.width / 2
+    val cy = size.height / 2
+    val stroke = Stroke(1.6f * u)
+    drawRoundRect(color, Offset(cx - 10 * u, cy - 6 * u), Size(15 * u, 12 * u), CornerRadius(2.5f * u), style = stroke)
+    drawCircle(color, 3 * u, Offset(cx - 2.5f * u, cy), style = stroke)
+    val lens = Path().apply {
+        moveTo(cx + 6 * u, cy - 2 * u)
+        lineTo(cx + 10 * u, cy - 5 * u)
+        lineTo(cx + 10 * u, cy + 5 * u)
+        lineTo(cx + 6 * u, cy + 2 * u)
+        close()
+    }
+    drawPath(lens, color)
+    if (crossed) drawLine(color, Offset(cx - 10 * u, cy - 9 * u), Offset(cx + 10 * u, cy + 9 * u), 1.6f * u, StrokeCap.Round)
 }

@@ -92,8 +92,11 @@ enum class FanMode { AUTO, MAX }
 /** The PC's fans: [mode] is null for a custom speed set elsewhere, a speed null when the Host could not read it. */
 data class Fans(val mode: FanMode?, val cpuRpm: Int?, val gpuRpm: Int?)
 
-/** The PC's sound as the Host follows it: [output] is null without a default output. */
-data class Sound(val output: Output?)
+/** The PC's sound deck as the Host follows it: [output] is null without a default output, [camera] without a camera. */
+data class Sound(val output: Output?, val camera: Camera? = null)
+
+/** The PC's USB camera: [on] unless the Host has turned it off for real, [inUse] while some app holds a video device open. */
+data class Camera(val on: Boolean, val inUse: Boolean)
 
 /** The PC's default output: its [name] ("Headphones"), its [volume] from 0 to 1, and whether it is [muted]. */
 data class Output(val name: String, val volume: Double, val muted: Boolean)
@@ -318,7 +321,13 @@ private fun sound(sound: JsonObject): Sound {
         val muted = output.number("muted")?.booleanOrNull
         if (name == null || volume == null || muted == null) null else Output(name, volume.coerceIn(0.0, 1.0), muted)
     }
-    return Sound(output)
+    // A camera without both its members is none.
+    val camera = (sound["camera"] as? JsonObject)?.let { camera ->
+        val on = camera.number("on")?.booleanOrNull
+        val inUse = camera.number("in_use")?.booleanOrNull
+        if (on == null || inUse == null) null else Camera(on, inUse)
+    }
+    return Sound(output, camera)
 }
 
 /** The fans the Host sent; a mode the app does not know reads as a custom speed. */

@@ -320,7 +320,7 @@
       }
     },
     "sound": {
-      "description": "The PC's sound, from PipeWire, which the Host follows on change through one long-lived subscriber rather than polling at the beat. Absent when the PC has no default output or PipeWire cannot say. Hosts before it sent none.",
+      "description": "The PC's sound deck: its default output, from PipeWire, which the Host follows on change through one long-lived subscriber rather than polling at the beat, and its camera. Absent when the PC has none of them to tell of. Hosts before it sent none.",
       "type": "object",
       "properties": {
         "output": {
@@ -345,6 +345,24 @@
             },
             "muted": {
               "description": "True while the output is muted, whatever its volume.",
+              "type": "boolean"
+            }
+          }
+        },
+        "camera": {
+          "description": "The PC's USB camera, which the app's camera switch turns off or on through camera Commands. Absent when the Host finds no camera.",
+          "type": "object",
+          "required": [
+            "on",
+            "in_use"
+          ],
+          "properties": {
+            "on": {
+              "description": "True while the camera's USB authorized file lets it work; false once the Host has turned it off for real, when no app can open it.",
+              "type": "boolean"
+            },
+            "in_use": {
+              "description": "True while some process holds a video device open, as the Host found at its last beat while the camera was on; always false while it is off.",
               "type": "boolean"
             }
           }

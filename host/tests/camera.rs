@@ -1,0 +1,155 @@
+//! The camera switch (spec #52's sound deck): a `camera` Command turns the USB camera off or on for
+//! real through its `authorized` file, the Host remembers that choice and keeps to it across its
+//! own restarts and the camera's replugs, and a process holding a video device open makes the
+//! camera `in_use`. The test plays the app on the link the Host dialed, over a fake sysfs and
+//! /proc under the rig's root.
+
+mod support;
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use support::*;
+
+/// A cadence long enough that a Snapshot within a second of a Command was sent for it.
+const SLOW: &str = "cadence_ms = 60000\n";
+
+fn rig_with_camera(config: &str) -> Rig {
+    let rig = Rig::new();
+    rig.write_config(&(rig.base_config() + config));
+    rig.plug_camera();
+    rig
+}
+
+/// The Host on `rig`, its link dialled, and its first Snapshot that shows the camera.
+fn linked(rig: &Rig) -> (Host, App, Value) {
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    let first = app.snapshot_where(Duration::from_secs(5), |s| {
+        s["sound"].get("camera").is_some()
+    });
+    app.catch_up();
+    (host, app, first)
+}
+
+fn camera(app: &mut App, id: &str, on: bool) -> Value {
+    app.send(&format!(
+        r#"{{"version":1,"id":"{id}","command":"camera","on":{on}}}"#
+    ));
+    app.snapshot_where(Duration::from_secs(1), |s| s["answer"]["id"] == id)
+}
+
+#[test]
+fn a_camera_command_writes_the_cameras_authorized_file_and_the_snapshot_sent_at_once_shows_it() {
+    let rig = rig_with_camera(SLOW);
+    let (_host, mut app, first) = linked(&rig);
+    assert_eq!(
+        first["sound"]["camera"],
+        json!({ "on": true, "in_use": false })
+    );
+
+    let off = camera(&mut app, "k1", false);
+    assert_eq!(off["answer"], json!({ "id": "k1", "ok": true }));
+    assert_eq!(
+        off["sound"]["camera"],
+        json!({ "on": false, "in_use": false })
+    );
+    assert_eq!(rig.camera_authorized(), "0");
+    assert_eq!(rig.keyboard_authorized(), "1", "only the camera goes off");
+
+    // Off, the kernel takes the camera's interfaces away; the Host still knows it.
+    rig.deauthorize_camera_interfaces();
+    let on = camera(&mut app, "k2", true);
+    assert_eq!(on["answer"], json!({ "id": "k2", "ok": true }));
+    assert_eq!(on["sound"]["camera"]["on"], true);
+    assert_eq!(rig.camera_authorized(), "1");
+}
+
+#[test]
+fn a_pc_without_a_camera_sends_none_and_refuses_the_command() {
+    let rig = Rig::new();
+    rig.write_config(&(rig.base_config() + SLOW));
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    let first = app.next_snapshot();
+    assert!(first["sound"].get("camera").is_none(), "{first}");
+
+    let answered = camera(&mut app, "k1", false);
+    assert_eq!(
+        answered["answer"],
+        json!({ "id": "k1", "ok": false, "error": "no camera" })
+    );
+}
+
+#[test]
+fn a_process_holding_a_video_device_open_makes_the_camera_in_use_at_the_beat() {
+    let rig = rig_with_camera("cadence_ms = 200\n");
+    // Some other device open elsewhere counts for nothing.
+    rig.open_device(311, 3, "/dev/null");
+    let (_host, mut app, _) = linked(&rig);
+    let idle = app.snapshot_where(Duration::from_secs(2), |s| s["sound"]["camera"].is_object());
+    assert_eq!(idle["sound"]["camera"]["in_use"], false);
+
+    rig.open_device(4242, 27, "/dev/video0");
+    app.snapshot_where(Duration::from_secs(3), |s| {
+        s["sound"]["camera"] == json!({ "on": true, "in_use": true })
+    });
+
+    rig.end_process(4242);
+    app.snapshot_where(Duration::from_secs(3), |s| {
+        s["sound"]["camera"] == json!({ "on": true, "in_use": false })
+    });
+
+    // Off, nothing can hold it: it is never in use.
+    rig.open_device(4243, 9, "/dev/video0");
+    let off = camera(&mut app, "k1", false);
+    assert_eq!(
+        off["sound"]["camera"],
+        json!({ "on": false, "in_use": false })
+    );
+    app.assert_silent_or(Duration::from_secs(1), |s| {
+        s["sound"]["camera"] == json!({ "on": false, "in_use": false })
+    });
+}
+
+#[test]
+fn the_choice_is_reapplied_when_the_host_starts_again() {
+    let rig = rig_with_camera(SLOW);
+    {
+        let (_host, mut app, _) = linked(&rig);
+        camera(&mut app, "k1", false);
+        assert_eq!(rig.camera_authorized(), "0");
+    }
+    // The PC reboots: the kernel lets the camera work again.
+    rig.unplug_camera();
+    rig.plug_camera();
+    rig.tablet_absent();
+
+    // The Host keeps the camera off from its start, tablet or none.
+    let _host = rig.start();
+    rig.wait_camera_authorized("0", Duration::from_secs(3));
+}
+
+#[test]
+fn the_choice_is_reapplied_whenever_the_camera_reappears() {
+    let rig = rig_with_camera(SLOW);
+    let (_host, mut app, _) = linked(&rig);
+    camera(&mut app, "k1", false);
+
+    // Replugged, the camera comes back working, and the Host turns it off again.
+    rig.unplug_camera();
+    std::thread::sleep(Duration::from_millis(300));
+    rig.plug_camera();
+    rig.wait_camera_authorized("0", Duration::from_secs(3));
+    assert_eq!(rig.keyboard_authorized(), "1");
+
+    // Turned on, it stays on through a replug too.
+    camera(&mut app, "k2", true);
+    rig.unplug_camera();
+    rig.plug_camera();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(rig.camera_authorized(), "1");
+}

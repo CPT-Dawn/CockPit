@@ -292,11 +292,13 @@ class FullViewTest {
         val decks = each(
             full,
             full.copy(track = null),
-            full.copy(track = track, sound = Sound(Output(longest, volume = 1.0, muted = true))),
+            full.copy(track = track, sound = Sound(Output(longest, volume = 1.0, muted = true), Camera(on = true, inUse = true))),
         ) { audit ->
             val texts = audit.shown().filter { shown -> shown.bounds?.let { E.deck.holds(it) } == true }.map { it.text }
             val speaker = audit.marks().filter { it.startsWith("speaker:") }
             assertTrue("the speaker icon lies in the deck", speaker.all { mark -> audit.markBounds(mark)?.let { E.deck.holds(it) } == true })
+            val camera = audit.marks().filter { it.startsWith("camera:") }
+            assertEquals("one camera switch, in the deck", 1, camera.count { mark -> audit.markBounds(mark)?.let { E.deck.holds(it) } == true })
             Triple(texts, speaker, audit)
         }
 
@@ -314,10 +316,14 @@ class FullViewTest {
         assertEquals("the title, its byline and the output's name: $long", 3, cut.size)
         assertTrue(cut.toString(), cut.all { it.endsWith("…") && it.length < longest.length })
         assertTrue("100%" in long)
+        assertTrue("the camera switch reads LIVE beside it: $long", "LIVE" in long && "ON" in decks[0].first)
         assertEquals(listOf("speaker:muted"), longSpeaker)
         val title = audit.bounds(cut.first())!!
         val icon = audit.markBounds("speaker:muted")!!
         assertTrue("the track keeps to its side of the divider: $title, $icon", title.right < icon.left)
+        val name = audit.bounds(cut.last())!!
+        val switch = audit.markBounds("camera:live")!!
+        assertTrue("the output's name keeps clear of the camera switch: $name, $switch", name.right < switch.left)
     }
 
     @Test

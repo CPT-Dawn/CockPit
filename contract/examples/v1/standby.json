@@ -60,6 +60,10 @@
       "name": "Headphones",
       "volume": 0.4,
       "muted": true
+    },
+    "camera": {
+      "on": true,
+      "in_use": false
     }
   },
   "track": {
