@@ -76,7 +76,7 @@ class LightsTest {
             listOf(Alert(Tone.CRITICAL, "claude weekly 99%", "feed:harnesses:claude weekly"), Alert(Tone.WARN, "harnesses", "glance:harnesses"), Alert(Tone.CRITICAL, "CI red", "feed:ci:OWNER/REPO")),
             feed(v2),
         )
-        // Only the row's percentage turns (see meterBarTone); the CI row, its title and its frame still light.
+        // Only the row's percentage and bar turn, in its own tone; the CI row, its title and its frame still light.
         assertEquals(mapOf(Spot.CI to Tone.CRITICAL), lights.panels)
         assertEquals(mapOf(6 to Tone.CRITICAL), lights.sections)
         assertEquals(mapOf((6 to 0) to Tone.CRITICAL), lights.rows)
