@@ -260,6 +260,7 @@ fn run() -> Result<(), String> {
         carrying: false,
         camera,
         camera_in_use: false,
+        camera_look: Instant::now(),
         camera_told: None,
     };
     loop {
@@ -384,8 +385,10 @@ struct Host {
     carrying: bool,
     /// The camera switch, which keeps the camera to the owner's last choice on a thread of its own.
     camera: Arc<camera::Camera>,
-    /// Whether a process held a video device open at the last beat the camera was on at.
+    /// Whether a process held a video device open at the last look while the camera was on.
     camera_in_use: bool,
+    /// When Standby may next look who holds a video device: at the pace it looks for alerts.
+    camera_look: Instant,
     /// The camera the app last heard of: a change, made here or elsewhere, is news.
     camera_told: Option<camera::State>,
 }
@@ -1153,13 +1156,15 @@ impl Host {
                 let alerts = self.judge.judge(&system, self.feed.last.as_deref());
                 let fans = fans::read(&self.root);
                 let fan_mode = fans.as_ref().and_then(|fans| fans.mode);
-                // Who holds a video device is looked for only at the beat, and only while the
-                // camera is on: off, nothing can hold it.
+                // Who holds a video device is looked for only while the camera is on (off,
+                // nothing can hold it): at the beat in use, and in Standby at the slow pace it
+                // looks for alerts, so the app still hears when the camera goes live.
                 let camera = self.camera.read().map(|mut camera| {
                     if !camera.on {
                         self.camera_in_use = false;
-                    } else if beat {
+                    } else if beat || (standby && now >= self.camera_look) {
                         self.camera_in_use = camera::in_use(&self.root);
+                        self.camera_look = now + STANDBY_WATCH;
                     }
                     camera.in_use = self.camera_in_use;
                     camera

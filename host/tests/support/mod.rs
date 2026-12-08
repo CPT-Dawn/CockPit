@@ -428,10 +428,17 @@ impl Rig {
     }
 
     /// Plugs a USB camera in, as the kernel shows one: a device with its ids, an `authorized`
-    /// file (`1` lets it work, as the kernel sets it at each plug) and a video interface. A USB
-    /// keyboard beside it is no camera.
+    /// file (`1` lets it work, as the kernel sets it at each plug), a `devnum` the bus gives anew
+    /// at each plug, and a video interface. A USB keyboard beside it is no camera.
     pub fn plug_camera(&self) {
         let usb = self.root().join("sys/bus/usb/devices");
+        let plugs = self.dir.path().join("usb-plugs");
+        let plug: u32 = fs::read_to_string(&plugs)
+            .ok()
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0)
+            + 1;
+        fs::write(&plugs, plug.to_string()).unwrap();
         for (device, vendor, product, class) in
             [("1-2", "046d", "c31c", "03"), ("3-6", "04f2", "b7d8", "0e")]
         {
@@ -440,6 +447,7 @@ impl Rig {
             fs::write(dir.join("idVendor"), format!("{vendor}\n")).unwrap();
             fs::write(dir.join("idProduct"), format!("{product}\n")).unwrap();
             fs::write(dir.join("authorized"), "1\n").unwrap();
+            fs::write(dir.join("devnum"), format!("{}\n", plug * 2 + 1)).unwrap();
             fs::write(
                 dir.join(format!("{device}:1.0/bInterfaceClass")),
                 format!("{class}\n"),

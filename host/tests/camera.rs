@@ -154,3 +154,65 @@ fn the_choice_is_reapplied_whenever_the_camera_reappears() {
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(rig.camera_authorized(), "1");
 }
+
+#[test]
+fn an_outside_write_is_left_alone_until_the_camera_reappears() {
+    let rig = rig_with_camera(SLOW);
+    let (_host, mut app, _) = linked(&rig);
+    camera(&mut app, "k1", false);
+
+    // Something else on the PC turns the camera back on: the Host leaves it be.
+    std::fs::write(rig.camera_dir().join("authorized"), "1\n").unwrap();
+    // Past the keeper's next look (once a second) with the camera still on proves it.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(rig.camera_authorized(), "1");
+
+    // Replugged, it is the CockPit's choice that comes back.
+    rig.unplug_camera();
+    rig.plug_camera();
+    rig.wait_camera_authorized("0", Duration::from_secs(3));
+}
+
+#[test]
+fn in_standby_a_process_opening_the_camera_still_makes_it_in_use() {
+    let rig = Rig::new();
+    rig.plug_camera();
+    rig.tablet_present();
+    let compositor = rig.compositor();
+    let host = rig.start_on_wayland();
+    let mut app = host.app();
+    compositor.wait_notifications(1);
+    compositor.idle();
+    let idle = app.snapshot_where(Duration::from_secs(5), |s| {
+        s["presence"] == "idle" && s["sound"]["camera"].is_object()
+    });
+    assert_eq!(idle["sound"]["camera"]["in_use"], false);
+
+    // In Standby only news is sent, and the camera is looked at slowly: no Snapshot may come
+    // for a while.
+    rig.open_device(4242, 27, "/dev/video0");
+    let live = news_where(&mut app, Duration::from_secs(10), |s| {
+        s["sound"]["camera"] == json!({ "on": true, "in_use": true })
+    });
+    assert_eq!(live["presence"], "idle");
+
+    rig.end_process(4242);
+    news_where(&mut app, Duration::from_secs(10), |s| {
+        s["sound"]["camera"] == json!({ "on": true, "in_use": false })
+    });
+}
+
+/// The first Snapshot within `within` that `wanted` holds for, however long the quiet before it.
+fn news_where(app: &mut App, within: Duration, wanted: impl Fn(&Value) -> bool) -> Value {
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let line = app
+            .next_line(left)
+            .unwrap_or_else(|| panic!("no wanted Snapshot within {within:?}"));
+        let snapshot = check_snapshot(&line);
+        if wanted(&snapshot) {
+            return snapshot;
+        }
+    }
+}
