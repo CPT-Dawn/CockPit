@@ -145,6 +145,7 @@ fn a_change_made_on_the_pc_shows_in_the_next_snapshot_with_no_process_run_at_the
 
     // Twenty beats and more with nothing changed: no wpctl, no pactl, and still one subscriber.
     let calls = rig.wpctl_calls().len();
+    let reads = rig.pactl_calls().len();
     let probes = rig.pactl_probes();
     let watched = Instant::now() + Duration::from_secs(2);
     let mut beats = 0;
@@ -156,6 +157,7 @@ fn a_change_made_on_the_pc_shows_in_the_next_snapshot_with_no_process_run_at_the
     }
     assert!(beats >= 10, "only {beats} beats in 2 s");
     assert_eq!(rig.wpctl_calls().len(), calls, "{:?}", rig.wpctl_calls());
+    assert_eq!(rig.pactl_calls().len(), reads, "{:?}", rig.pactl_calls());
     assert_eq!(rig.pactl_probes(), probes);
     assert_eq!(rig.subscribers(), 1);
 
@@ -344,4 +346,119 @@ fn a_slow_set_holds_up_neither_the_redial_nor_the_beat() {
         s["sound"]["output"]["volume"] == 0.65
     });
     assert!(set.get("answer").is_none(), "{set}");
+}
+
+/// A PC with two capture sources, the second muted, and its output's monitor, which is no mic.
+fn rig_with_mics() -> Rig {
+    let rig = rig_with_output();
+    rig.write_sources(&[
+        (50, "alsa_input.fake.analog-stereo", false),
+        (51, "alsa_input.usb-fake-camera.mono", true),
+        (52, "alsa_output.fake.HiFi__sink.monitor", false),
+    ]);
+    rig
+}
+
+#[test]
+fn the_mic_reads_muted_only_when_every_capture_source_is() {
+    let rig = rig_with_mics();
+    let (_host, mut app, first) = linked(&rig);
+    // One of two capture sources muted: the owner can still be heard.
+    assert_eq!(
+        first["sound"]["mic"],
+        json!({ "muted": false, "recording": false })
+    );
+
+    // Muted on the PC, the last one too: the monitor, which hears no one, does not count.
+    rig.change_sources(&[
+        (50, "alsa_input.fake.analog-stereo", true),
+        (51, "alsa_input.usb-fake-camera.mono", true),
+        (52, "alsa_output.fake.HiFi__sink.monitor", false),
+    ]);
+    let muted = app.snapshot_where(Duration::from_secs(1), |s| {
+        s["sound"]["mic"]["muted"] == true
+    });
+    assert_eq!(muted["sound"]["mic"]["recording"], false);
+}
+
+#[test]
+fn a_mic_mute_command_mutes_every_capture_source_and_unmutes_them_all() {
+    let rig = rig_with_mics();
+    let (_host, mut app, _) = linked(&rig);
+
+    app.send(r#"{"version":1,"id":"k1","command":"mic_mute","muted":true}"#);
+    let muted = answer_to(&mut app, "k1");
+    assert_eq!(muted["answer"], json!({ "id": "k1", "ok": true }));
+    assert_eq!(muted["sound"]["mic"]["muted"], true);
+    assert!(rig.source_muted("alsa_input.fake.analog-stereo"));
+    assert!(rig.source_muted("alsa_input.usb-fake-camera.mono"));
+    assert!(
+        !rig.source_muted("alsa_output.fake.HiFi__sink.monitor"),
+        "a monitor is no mic: {:?}",
+        rig.pactl_calls()
+    );
+
+    app.send(r#"{"version":1,"id":"k2","command":"mic_mute","muted":false}"#);
+    let live = answer_to(&mut app, "k2");
+    assert_eq!(live["answer"], json!({ "id": "k2", "ok": true }));
+    assert_eq!(live["sound"]["mic"]["muted"], false);
+    assert!(!rig.source_muted("alsa_input.fake.analog-stereo"));
+    assert!(!rig.source_muted("alsa_input.usb-fake-camera.mono"));
+    assert!(
+        !rig.pactl_calls()
+            .iter()
+            .any(|call| call.contains(".monitor") && call.starts_with("set-")),
+        "{:?}",
+        rig.pactl_calls()
+    );
+}
+
+#[test]
+fn a_capture_stream_turns_recording_true_in_the_next_snapshot() {
+    let rig = rig_with_mics();
+    let (_host, mut app, _) = linked(&rig);
+
+    // An app records from the mic, whoever unmuted it: sent at once, between beats.
+    rig.record_from(&[(80, 50)]);
+    let recording = sent_at_once(&mut app);
+    assert_eq!(
+        recording["sound"]["mic"],
+        json!({ "muted": false, "recording": true })
+    );
+
+    // A stream from the output's monitor (a screen recorder's) hears no one.
+    rig.record_from(&[(81, 52)]);
+    assert_eq!(sent_at_once(&mut app)["sound"]["mic"]["recording"], false);
+
+    // Muted, a mic that something records from still reads recording.
+    rig.record_from(&[(82, 51)]);
+    let muted_source = sent_at_once(&mut app);
+    assert_eq!(muted_source["sound"]["mic"]["recording"], true);
+}
+
+#[test]
+fn a_pc_without_a_capture_source_sends_no_mic_and_refuses_to_mute_one() {
+    let rig = rig_with_output();
+    rig.write_sources(&[(52, "alsa_output.fake.HiFi__sink.monitor", false)]);
+    let (_host, mut app, first) = linked(&rig);
+    assert!(first["sound"].get("mic").is_none(), "{first}");
+
+    app.send(r#"{"version":1,"id":"k1","command":"mic_mute","muted":true}"#);
+    let answered = answer_to(&mut app, "k1");
+    assert_eq!(answered["answer"]["ok"], false);
+    assert!(answered["sound"].get("mic").is_none());
+    assert!(!rig.source_muted("alsa_output.fake.HiFi__sink.monitor"));
+}
+
+#[test]
+fn a_mic_mute_that_fails_answers_why_and_the_mic_stays_as_it_was() {
+    let rig = rig_with_mics();
+    let (_host, mut app, _) = linked(&rig);
+    rig.set_sound_flag("fail", true);
+
+    app.send(r#"{"version":1,"id":"k1","command":"mic_mute","muted":true}"#);
+    let answered = answer_to(&mut app, "k1");
+    assert_eq!(answered["answer"]["ok"], false);
+    assert_eq!(answered["answer"]["error"], "cannot mute the mic");
+    assert_eq!(answered["sound"]["mic"]["muted"], false);
 }

@@ -30,6 +30,9 @@ const val OUTPUT_MUTE_CONTROL = "output-mute"
 /** The sound deck's camera switch, which turns the PC's camera off for real, or on. */
 const val CAMERA_CONTROL = "camera"
 
+/** The sound deck's mic switch, which mutes every capture source at once. */
+const val MIC_MUTE_CONTROL = "mic-mute"
+
 /**
  * One Command of contract/command.v1.schema.json, but for the id [Controls] gives it: [name] from
  * the fixed list, with its own [members].
@@ -47,6 +50,9 @@ data class Command(val name: String, val members: Map<String, JsonPrimitive> = e
         fun outputMute(muted: Boolean) = Command("output_mute", mapOf("muted" to JsonPrimitive(muted)))
 
         fun camera(on: Boolean) = Command("camera", mapOf("on" to JsonPrimitive(on)))
+
+        /** Every capture source muted, or every one unmuted. */
+        fun micMute(muted: Boolean) = Command("mic_mute", mapOf("muted" to JsonPrimitive(muted)))
     }
 }
 

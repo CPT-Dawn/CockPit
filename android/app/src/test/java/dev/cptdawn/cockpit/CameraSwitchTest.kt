@@ -32,6 +32,8 @@ class CameraSwitchTest : AppOnLinkTest() {
     private fun with(path: String, on: Boolean?, inUse: Boolean = false, answer: String? = null): String {
         val doc = Json.parseToJsonElement(example(path)).jsonObject.toMutableMap()
         val sound = doc.getValue("sound").jsonObject.toMutableMap()
+        // One switch at a time: the mic has its own tests.
+        sound.remove("mic")
         if (on == null) {
             sound.remove("camera")
         } else {

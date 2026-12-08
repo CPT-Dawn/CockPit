@@ -199,6 +199,78 @@ impl Rig {
             .collect()
     }
 
+    /// Gives the PC these sources, each its index, its name and whether it is muted, without telling
+    /// the subscriber. A capture source's name is `alsa_input.…`; an output's monitor ends in
+    /// `.monitor`, as PipeWire names them.
+    pub fn write_sources(&self, sources: &[(u32, &str, bool)]) {
+        let dir = self.sound_dir();
+        let mut list = String::new();
+        for (index, name, muted) in sources {
+            list.push_str(&format!("{index} {name}\n"));
+            let flag = dir.join(format!("source-muted-{name}"));
+            if *muted {
+                fs::write(flag, "").unwrap();
+            } else {
+                let _ = fs::remove_file(flag);
+            }
+        }
+        fs::write(dir.join("sources"), list).unwrap();
+    }
+
+    /// Changes the PC's sources as a change made on the PC does: PipeWire tells its subscribers.
+    pub fn change_sources(&self, sources: &[(u32, &str, bool)]) {
+        self.write_sources(sources);
+        let mut events = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(self.sound_dir().join("events"))
+            .unwrap();
+        writeln!(
+            events,
+            "Event 'change' on source #{}",
+            sources.first().map_or(0, |s| s.0)
+        )
+        .unwrap();
+    }
+
+    /// Whether the source `name` is muted now.
+    pub fn source_muted(&self, name: &str) -> bool {
+        self.sound_dir()
+            .join(format!("source-muted-{name}"))
+            .exists()
+    }
+
+    /// Makes the streams recording from the PC's sources these, each its stream's index and its
+    /// source's, and tells the subscriber, as PipeWire does when an app starts or stops recording.
+    pub fn record_from(&self, streams: &[(u32, u32)]) {
+        let dir = self.sound_dir();
+        let list: String = streams
+            .iter()
+            .map(|(index, source)| format!("{index} {source}\n"))
+            .collect();
+        fs::write(dir.join("source-outputs"), list).unwrap();
+        let mut events = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(dir.join("events"))
+            .unwrap();
+        writeln!(
+            events,
+            "Event 'new' on source-output #{}",
+            streams.first().map_or(0, |s| s.0)
+        )
+        .unwrap();
+    }
+
+    /// Every `pactl` call so far but its probes and subscribers, as its arguments.
+    pub fn pactl_calls(&self) -> Vec<String> {
+        fs::read_to_string(self.sound_dir().join("pactl-calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
     /// How many times the Host has run `pactl info`, asking whether its subscriber hears yet.
     pub fn pactl_probes(&self) -> usize {
         fs::read_to_string(self.sound_dir().join("infos"))

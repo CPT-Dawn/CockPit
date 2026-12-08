@@ -61,6 +61,10 @@
       "volume": 0.4,
       "muted": true
     },
+    "mic": {
+      "muted": false,
+      "recording": true
+    },
     "camera": {
       "on": true,
       "in_use": false

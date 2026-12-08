@@ -1,6 +1,7 @@
-//! The PC's default audio output through PipeWire (spec #52's sound deck): its name, volume and
-//! mute, which the Host learns on change from one long-lived subscriber (`pactl subscribe`) and
-//! reads and sets with WirePlumber's `wpctl`. Nothing polls a process at the beat.
+//! The PC's sound through PipeWire (spec #52's sound deck): the default output's name, volume and
+//! mute, which the Host reads and sets with WirePlumber's `wpctl`, and the mic (every capture
+//! source's mute, and whether any app records), which it reads and sets with `pactl`. It learns of
+//! a change from one long-lived subscriber (`pactl subscribe`). Nothing polls a process at the beat.
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
@@ -42,11 +43,21 @@ pub struct Output {
     pub muted: bool,
 }
 
-/// The default output as one read found it (None without one), numbered in the order the reads
-/// ended, so of two reads made on different threads the later one tells.
+/// The mic as a Snapshot carries it: every capture source at once.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Mic {
+    /// True only while every capture source is muted.
+    pub muted: bool,
+    /// True while any app records from a capture source, muted or not.
+    pub recording: bool,
+}
+
+/// The default output and the mic as one read found them (None without one), numbered in the
+/// order the reads ended, so of two reads made on different threads the later one tells.
 #[derive(Debug, Default)]
 pub struct Reading {
     pub output: Option<Output>,
+    pub mic: Option<Mic>,
     number: u64,
 }
 
@@ -60,27 +71,29 @@ impl Reading {
 /// How many reads have ended; one read runs at a time.
 static READS: Mutex<u64> = Mutex::new(0);
 
-/// The PC's sound as a Snapshot carries it.
+/// The PC's sound as a Snapshot carries it; None when it has no output, mic or camera.
 #[derive(Debug, Serialize)]
 pub struct Sound<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub output: Option<&'a Output>,
+    output: Option<&'a Output>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub camera: Option<crate::camera::State>,
+    mic: Option<&'a Mic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    camera: Option<crate::camera::State>,
 }
 
 impl<'a> Sound<'a> {
-    /// The sound to send: None when there is nothing of it to tell.
-    pub fn of(
-        output: Option<&'a Output>,
-        camera: Option<crate::camera::State>,
-    ) -> Option<Sound<'a>> {
-        (output.is_some() || camera.is_some()).then_some(Sound { output, camera })
+    pub fn of(reading: &'a Reading, camera: Option<crate::camera::State>) -> Option<Sound<'a>> {
+        (reading.output.is_some() || reading.mic.is_some() || camera.is_some()).then_some(Sound {
+            output: reading.output.as_ref(),
+            mic: reading.mic.as_ref(),
+            camera,
+        })
     }
 }
 
-/// Follows the default output on a thread of its own: reports a reading once its subscriber
-/// hears PipeWire, and again each time PipeWire says something about outputs changed, until
+/// Follows the default output and the mic on a thread of its own: reports a reading once its
+/// subscriber hears PipeWire, and again each time PipeWire says something about them changed, until
 /// `report` returns false. A burst of changes, such as a drag on the PC's own slider, is read once
 /// it has been heard out.
 pub fn watch(report: impl Fn(Reading) -> bool + Send + 'static) {
@@ -135,7 +148,7 @@ impl Subscriber {
         let (heard, lines) = mpsc::channel();
         let reader = thread::Builder::new().spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if heard.send(about_outputs(&line)).is_err() {
+                if heard.send(about_sound(&line)).is_err() {
                     break;
                 }
             }
@@ -185,20 +198,101 @@ impl Subscriber {
 }
 
 /// Whether a `pactl subscribe` line, such as "Event 'change' on sink #59", may change the
-/// default output: an event on a sink, or on the server, which names the default.
-fn about_outputs(line: &str) -> bool {
-    line.contains(" on sink #") || line.contains(" on server")
+/// default output or the mic: an event on a sink, on the server (which names the default), on a
+/// source (a mute) or on a source output (an app starting or stopping to record).
+fn about_sound(line: &str) -> bool {
+    [
+        " on sink #",
+        " on server",
+        " on source #",
+        " on source-output #",
+    ]
+    .iter()
+    .any(|about| line.contains(about))
 }
 
-/// Reads the default output now, after any read under way on another thread.
+/// Reads the default output and the mic now, after any read under way on another thread.
 pub fn read() -> Reading {
     let mut reads = READS.lock().unwrap_or_else(|e| e.into_inner());
     let output = output();
+    let mic = mic();
     *reads += 1;
     Reading {
         output,
+        mic,
         number: *reads,
     }
+}
+
+/// The mic now: whether every capture source is muted, and whether any app records from one.
+/// None without a capture source, or when `pactl` cannot say.
+fn mic() -> Option<Mic> {
+    let sources = capture_sources()?;
+    if sources.is_empty() {
+        return None;
+    }
+    let mut muted = true;
+    for (_, name) in &sources {
+        muted &= mute_of(&pactl(&["get-source-mute", name]).ok()?)?;
+    }
+    // `pactl list short source-outputs`: a line per stream that records, "<index>\t<source>\t…".
+    let streams = pactl(&["list", "short", "source-outputs"]).ok()?;
+    let recording = streams
+        .lines()
+        .filter_map(|line| line.split('\t').nth(1)?.trim().parse::<u32>().ok())
+        .any(|source| sources.iter().any(|(index, _)| *index == source));
+    Some(Mic { muted, recording })
+}
+
+/// The PC's capture sources, each its index and name, from `pactl list short sources`
+/// ("<index>\t<name>\t…"): every source but an output's monitor, whose name ends in `.monitor`
+/// and which hears the PC, not the owner. None when `pactl` cannot say.
+fn capture_sources() -> Option<Vec<(u32, String)>> {
+    let list = pactl(&["list", "short", "sources"]).ok()?;
+    Some(
+        list.lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let index = fields.next()?.trim().parse().ok()?;
+                let name = fields.next()?.trim();
+                (!name.is_empty() && !name.ends_with(".monitor")).then(|| (index, name.to_string()))
+            })
+            .collect(),
+    )
+}
+
+/// The mute in `pactl get-source-mute`'s answer, "Mute: yes" or "Mute: no".
+fn mute_of(answer: &str) -> Option<bool> {
+    match answer.trim().strip_prefix("Mute:")?.trim() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Mutes or unmutes every capture source, or says in a few words why it could not. It tries
+/// every one, so a source that fails leaves no other unset.
+pub fn set_mic_muted(muted: bool) -> Result<(), String> {
+    let failed = || {
+        if muted {
+            "cannot mute the mic"
+        } else {
+            "cannot unmute the mic"
+        }
+        .to_string()
+    };
+    let sources = capture_sources().ok_or_else(failed)?;
+    if sources.is_empty() {
+        return Err("no mic".to_string());
+    }
+    let flag = if muted { "1" } else { "0" };
+    let mut result = Ok(());
+    for (_, name) in &sources {
+        if pactl(&["set-source-mute", name, flag]).is_err() {
+            result = Err(failed());
+        }
+    }
+    result
 }
 
 /// The default output now; None without one, or when `wpctl` cannot say.
@@ -216,15 +310,33 @@ fn output() -> Option<Output> {
     })
 }
 
-/// Sets the default output with `set`, then reads it again, so the Snapshot that answers shows the
-/// output as the Command left it: Ok only when both worked.
-pub fn set_and_read(set: impl FnOnce() -> Result<(), String>) -> (Result<(), String>, Reading) {
+/// What a sound Command sets, which the reading after it must show.
+#[derive(Clone, Copy, Debug)]
+pub enum Part {
+    Output,
+    Mic,
+}
+
+impl Part {
+    /// Ok when `reading` shows this part, so a Snapshot made from it shows the Command done or not.
+    pub fn shown_in(self, reading: &Reading) -> Result<(), String> {
+        match self {
+            Part::Output if reading.output.is_none() => Err("cannot read the output".to_string()),
+            Part::Mic if reading.mic.is_none() => Err("cannot read the mic".to_string()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Sets `part` with `set`, then reads the sound again, so the Snapshot that answers shows it as
+/// the Command left it: Ok only when both worked.
+pub fn set_and_read(
+    part: Part,
+    set: impl FnOnce() -> Result<(), String>,
+) -> (Result<(), String>, Reading) {
     let result = set();
     let reading = read();
-    let result = result.and_then(|()| match reading.output {
-        Some(_) => Ok(()),
-        None => Err("cannot read the output".to_string()),
-    });
+    let result = result.and_then(|()| part.shown_in(&reading));
     (result, reading)
 }
 
@@ -299,11 +411,17 @@ fn wpctl(args: &[&str]) -> Result<String, ()> {
     run("wpctl", args)
 }
 
-/// Runs `program` with `args` and returns what it printed; Err when it fails, or has not ended
-/// within CALL_TIMEOUT, which ends it.
+/// Runs `pactl` with `args` as `run` does.
+fn pactl(args: &[&str]) -> Result<String, ()> {
+    run("pactl", args)
+}
+
+/// Runs `program` with `args` in the C locale, whose numbers and "yes" and "no" the Host reads,
+/// and returns what it printed; Err when it fails, or has not ended within CALL_TIMEOUT, which ends it.
 fn run(program: &str, args: &[&str]) -> Result<String, ()> {
     let mut child = Command::new(program)
         .args(args)
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
