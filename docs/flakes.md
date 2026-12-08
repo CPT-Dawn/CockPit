@@ -2,6 +2,8 @@
 
 Every flaky failure seen in CI or locally, newest first: the date, what failed, why, and what was done.
 
+- 2026-12-08 · local `track` test `a_status_signal_before_the_first_answer_keeps_the_track_it_brings`, on the #51 branch · the test compared the whole track's JSON, so it failed whenever the Host had read the track's album colours by the time it was checked: a race with the colour read, not with the answer. It now checks the title, that the track plays and that it has no position, not the colours. In the same change (#51), the fixed 300 ms sleeps that stood in for a watcher event in `host/tests/track.rs` became waits on something the test can see (`wait_until`).
+
 - 2026-12-08 · CI "app JVM tests" on PR #72 · the Robolectric artifact download failed at `MavenArtifactFetcher.java:129`, the same class as the Maven Central 429s logged below. Not related to the change; re-running the failed job passed.
 
 - 2026-12-08 · CI "deploy script" on PR #68 (#56), run 47952296683 · `deploy` tests failed with "beforeEach/afterEach hook timed out": the file's `beforeAll` runs `keytool -genkeypair` for its signing key, and on a slow runner keytool's JVM took longer than bun's default 5 s hook timeout. Not related to the change (#56 touched only `gate:host` in package.json); re-running the job passed. The hook now has the same 30 s allowance as `release-key.test.ts`.
