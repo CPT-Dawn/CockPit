@@ -232,10 +232,8 @@ fn a_track_change_reaches_the_next_snapshot() {
     app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
 
     change(&music, |p| p.title = "Song B");
-    std::thread::sleep(Duration::from_millis(300));
-    app.drain(Duration::from_millis(50));
 
-    assert_eq!(title(&app.next_snapshot()), Some("Song B"));
+    app.snapshot_where(SOON, |s| title(s) == Some("Song B"));
 }
 
 #[test]
@@ -447,16 +445,18 @@ fn a_status_signal_before_the_first_answer_keeps_the_track_it_brings() {
             ),
         )
         .unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    // Sent before the reply on the same connection, so the Host takes it first: an answer waits
+    // until every message received ahead of its reply has reached the watcher.
     music
         .reply(&first_question.header(), &metadata_titled("Old Song"))
         .unwrap();
 
     let snapshot = app.snapshot_where(SOON, |s| s.get("track").is_some());
-    assert_eq!(
-        snapshot["track"],
-        json!({"title": "Old Song", "playing": false})
-    );
+    let track = &snapshot["track"];
+    // Its colours may be in by now or not: what counts is the track and its status.
+    assert_eq!(title(&snapshot), Some("Old Song"), "{track}");
+    assert_eq!(track["playing"], false, "{track}");
+    assert!(track.get("position_ms").is_none(), "{track}");
 }
 
 /// Reads every Snapshot until one shows `wanted`, for at most `SOON`, and returns the title of
@@ -499,7 +499,8 @@ fn an_answer_from_before_a_player_took_its_name_again_does_not_overwrite_the_tra
     music.release_name(NAME).unwrap();
     says.lock().unwrap().1 = "New Song";
     music.request_name(NAME).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    // The bus told the Host the name moved before it answered the request, so ahead of this
+    // reply: the answer waits until all received before it has reached the watcher.
     music
         .reply(&first_question.header(), &metadata_titled("Old Song"))
         .unwrap();
@@ -548,11 +549,18 @@ fn an_answer_from_before_a_newer_signalled_track_does_not_overwrite_it() {
     assert_stays(&mut app, "New Song");
 }
 
-/// Asserts that the Snapshot after a change, given a moment to arrive, shows `expected`.
+/// Asserts that a Snapshot shows `expected` well before a hung player would have answered.
 fn assert_next_title(app: &mut App, expected: &str) {
-    std::thread::sleep(Duration::from_millis(300));
-    app.drain(Duration::from_millis(50));
-    assert_eq!(title(&app.next_snapshot()), Some(expected));
+    app.snapshot_where(HUNG / 2, |s| title(s) == Some(expected));
+}
+
+/// Waits until `done` holds, for at most `SOON`, checking what the test can see.
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + SOON;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} within {SOON:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -576,12 +584,13 @@ fn takes_word_of_a_player_quitting_only_from_the_bus() {
             &("org.mpris.MediaPlayer2.fake", owner.as_str(), ""),
         )
         .unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    app.drain(Duration::from_millis(50));
 
-    for _ in 0..2 {
-        assert_eq!(title(&app.next_snapshot()), Some("Song A"));
-    }
+    // The player then moves on: had the Host taken the forged word, it would follow no player
+    // and never see Song B, whichever of the two signals it took first.
+    change(&music, |p| p.title = "Song B");
+    let seen = titles_until(&mut app, "Song B");
+    assert!(!seen.contains(&None), "the forged quit was taken: {seen:?}");
+    assert_stays(&mut app, "Song B");
 }
 
 #[test]
@@ -787,10 +796,8 @@ fn a_seek_reaches_the_next_snapshot() {
     app.snapshot_where(SOON, |s| position_ms(s) == Some(30_000));
 
     seek(&music, 100_000_000);
-    std::thread::sleep(Duration::from_millis(300));
-    app.drain(Duration::from_millis(50));
 
-    assert_eq!(position_ms(&app.next_snapshot()), Some(100_000));
+    app.snapshot_where(SOON, |s| position_ms(s) == Some(100_000));
 }
 
 #[test]
@@ -958,7 +965,10 @@ fn each_beat_asks_only_the_followed_player_and_only_where_it_is() {
     for _ in 0..3 {
         after_a_beat(&mut app);
     }
-    std::thread::sleep(Duration::from_millis(300));
+    wait_until(
+        "the followed player's position was not read twice more over three beats",
+        || reads(&followed).1 >= followed_before.1 + 2,
+    );
 
     let (followed_after, other_after) = (reads(&followed), reads(&other));
     assert!(
@@ -1753,8 +1763,13 @@ fn a_position_read_before_its_player_stopped_being_followed_is_dropped() {
     let bus = Bus::start(&rig);
     // Song A plays from 30 s; the beat's read of where it is is held back, and so is the read
     // it is asked once it is followed again.
-    let (music, held) = scripted_player(&bus, |property, n| match property {
-        "PlaybackStatus" => Some(Variant::from("Playing")),
+    let status_reads = Arc::new(AtomicU32::new(0));
+    let reads = status_reads.clone();
+    let (music, held) = scripted_player(&bus, move |property, n| match property {
+        "PlaybackStatus" => {
+            reads.store(n, Ordering::SeqCst);
+            Some(Variant::from("Playing"))
+        }
         "Metadata" => Some(metadata_titled("Song A")),
         "Rate" => Some(Variant::from(1.0)),
         "Position" if n == 1 => Some(Variant::from(30_000_000i64)),
@@ -1775,7 +1790,10 @@ fn a_position_read_before_its_player_stopped_being_followed_is_dropped() {
     music
         .reply(&beat.header(), &Variant::from(200_000_000i64))
         .unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    // The answer is dropped, and Song A asked again what it plays.
+    wait_until("Song A was not asked again what it plays", || {
+        status_reads.load(Ordering::SeqCst) >= 2
+    });
 
     // The first player quits, and Song A is followed again: until it says where it is now, its
     // track runs on from 30 s, not from what it said while another was followed.
