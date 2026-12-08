@@ -149,7 +149,7 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             DocketPanel(feed?.docket, feed?.stale == true, readings.utcOffset ?: zone)
             FeedPanels(feed, lights, now, readings.utcOffset ?: zone, telemetry, turn)
             ClockPanel(clockText(readings, zone), dateText(readings, zone), readings.uptimeSeconds, readings.tabletBattery)
-            SoundDeck(readings.track, readings.sound?.output, telemetry)
+            SoundDeck(readings.track, readings.sound?.output, readings.sound?.mic, telemetry)
             if (lights.edge) EdgeLight()
         }
     }

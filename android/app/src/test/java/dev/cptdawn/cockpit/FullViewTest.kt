@@ -321,8 +321,44 @@ class FullViewTest {
     }
 
     @Test
+    fun theMicSwitchReadsWholeAtTheDecksEndInEveryStateAndWithTheLongestNames() {
+        val full = readings("v1/full.json")
+        val longest = "W".repeat(300)
+        val track = Track(longest, listOf(longest, longest), longest, playing = true, positionMs = 1_000, lengthMs = 36_000_000)
+        val states = listOf(
+            Mic(muted = false, recording = true) to "LIVE",
+            Mic(muted = true, recording = true) to "LIVE",
+            Mic(muted = false, recording = false) to "ON",
+            Mic(muted = true, recording = false) to "OFF",
+        )
+        val shown = each(
+            *states.map { (mic, _) -> full.copy(sound = full.sound!!.copy(mic = mic)) }.toTypedArray(),
+            full.copy(track = track, sound = Sound(Output(longest, volume = 1.0, muted = true), Mic(muted = false, recording = true))),
+            full.copy(sound = full.sound!!.copy(mic = null)),
+        ) { audit ->
+            val inDeck = audit.shown().filter { it.bounds?.let { b -> E.deck.holds(b) } == true }.map { it.text }
+            val marks = audit.marks().filter { it.startsWith("mic:") }
+            Triple(inDeck, marks, marks.map { audit.markBounds(it) })
+        }
+        for ((i, wanted) in (states.map { it.second } + "LIVE").withIndex()) {
+            val (texts, marks, bounds) = shown[i]
+            assertTrue("state $i reads $wanted whole in the deck: $texts", wanted in texts)
+            assertEquals(listOf("mic:" + wanted.lowercase()), marks)
+            val icon = bounds.single()!!
+            assertTrue("the switch lies in the deck: $icon", E.deck.holds(icon))
+            // At the deck's end, right of the slider's readout.
+            assertTrue("the switch sits at the deck's end: $icon", icon.left > E.deck.right - 90f)
+        }
+        val (none, noMarks, _) = shown[5]
+        assertTrue("a PC without a mic gets no switch: $none", listOf("LIVE", "ON", "OFF").none { it in none } && noMarks.isEmpty())
+    }
+
+    /** [readings] with the mic quiet, so the only LIVE a test can find is the playback bar's. */
+    private fun quietMic(readings: Screen.Readings) = readings.copy(sound = readings.sound!!.copy(mic = Mic(muted = false, recording = false)))
+
+    @Test
     fun aRecordingShowsItsElapsedAndRemainingTimesBeneathTheTrack() {
-        val base = readings("v1/full.json")
+        val base = quietMic(readings("v1/full.json"))
         // 1:01 into 3:35: 2:34 to go, with a true minus sign.
         val texts = shown(base.copy(track = base.track!!.copy(playing = false)))
         assertEquals(emptyList<String>(), listOf("PAUSED", "Song A", "1:01", "−2:34").filterNot { it in texts })
@@ -331,7 +367,7 @@ class FullViewTest {
 
     @Test
     fun aRecordingOfTenHoursOrMoreFitsItsTimes() {
-        val base = readings("v1/full.json")
+        val base = quietMic(readings("v1/full.json"))
         val long = Track("The Long Haul", listOf("Night Crew"), null, playing = false, positionMs = 36_061_000, lengthMs = 40_000_000)
         val texts = shown(base.copy(track = long))
         assertEquals(emptyList<String>(), listOf("10:01:01", "−1:05:39").filterNot { it in texts })
@@ -339,7 +375,7 @@ class FullViewTest {
 
     @Test
     fun aLiveStreamPastTenHoursFitsItsTime() {
-        val base = readings("v1/full.json")
+        val base = quietMic(readings("v1/full.json"))
         val live = Track("Night Radio", listOf("Night Radio"), null, playing = false, positionMs = 36_061_000)
         val texts = shown(base.copy(track = live))
         assertEquals(emptyList<String>(), listOf("10:01:01", "LIVE").filterNot { it in texts })
@@ -347,7 +383,7 @@ class FullViewTest {
 
     @Test
     fun aLiveStreamShowsLiveWithALongTitleAndNoLength() {
-        val base = readings("v1/full.json")
+        val base = quietMic(readings("v1/full.json"))
         val live = Track("Night Radio: beats to relax and study to", listOf("Night Radio", "Many Hands"), "Live from the night shift", playing = true, positionMs = 5_423_000)
         val texts = shown(base.copy(track = live))
         assertTrue(texts.toString(), "LIVE" in texts)
@@ -357,14 +393,14 @@ class FullViewTest {
 
     @Test
     fun aPlayerWithoutAPositionShowsNoBar() {
-        val base = readings("v1/full.json")
+        val base = quietMic(readings("v1/full.json"))
         val texts = shown(base.copy(track = base.track!!.copy(positionMs = null)))
         assertTrue(texts.toString(), "Song A" in texts && texts.none { it == "LIVE" || it == "3:35" || it.startsWith("1:0") })
     }
 
     @Test
     fun nothingPlayingShowsNoBar() {
-        val texts = shown(readings("v1/full.json").copy(track = null))
+        val texts = shown(quietMic(readings("v1/full.json")).copy(track = null))
         assertTrue(texts.toString(), "NOTHING PLAYING" in texts && texts.none { it == "LIVE" || it == "3:35" || it.startsWith("1:0") })
     }
 

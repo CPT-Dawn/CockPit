@@ -38,7 +38,7 @@ class ScreenTest {
         fun read(path: String) = Screen.LinkLost.after(LinkEvent.Line(example(path))) as Screen.Readings
         fun withSound(sound: String) = Screen.LinkLost.after(LinkEvent.Line(example("v1/readings-missing.json").trimEnd().removeSuffix("}") + ""","sound":$sound}""")) as Screen.Readings
 
-        assertEquals(Sound(output = Output(name = "Headphones", volume = 0.4, muted = false)), read("v1/full.json").sound)
+        assertEquals(Sound(output = Output(name = "Headphones", volume = 0.4, muted = false), mic = Mic(muted = false, recording = true)), read("v1/full.json").sound)
         assertEquals(true, read("v1/standby.json").sound?.output?.muted)
         // A PC without a default output, or a Host before it.
         assertEquals(null, read("v1/readings-missing.json").sound)
@@ -47,6 +47,10 @@ class ScreenTest {
         assertEquals(Sound(output = null), withSound("""{"output":{"volume":0.5,"muted":false}}""").sound)
         assertEquals(Sound(output = null), withSound("""{"output":{"name":"Speakers","volume":"0.5","muted":false}}""").sound)
         assertEquals(Output("Speakers", 1.0, true), withSound("""{"output":{"name":"Speakers","volume":1.5,"muted":true}}""").sound?.output)
+        // The mic without an output, and a mic without its mute or its recording, which is none.
+        assertEquals(Sound(output = null, mic = Mic(muted = true, recording = false)), withSound("""{"mic":{"muted":true,"recording":false}}""").sound)
+        assertEquals(Sound(output = null), withSound("""{"mic":{"muted":true}}""").sound)
+        assertEquals(Sound(output = null), withSound("""{"mic":{"muted":"yes","recording":false}}""").sound)
     }
 
     @Test
