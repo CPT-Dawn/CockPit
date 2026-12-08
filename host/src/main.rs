@@ -567,8 +567,8 @@ impl Host {
             } => {
                 self.carrying = false;
                 self.read_output(reading);
-                // Ok only in a Snapshot that shows the output: when it cannot be read now, after
-                // the set or since, the Command cannot be seen done.
+                // Ok only when the read after the set worked, and in a Snapshot that shows the
+                // output: when a later read found none, the Command cannot be seen done either.
                 let result = result.and_then(|()| match self.output.output {
                     Some(_) => Ok(()),
                     None => Err("cannot read the output".to_string()),

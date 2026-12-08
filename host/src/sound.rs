@@ -143,11 +143,15 @@ impl Subscriber {
     fn follow(&mut self, report: &impl Fn(Reading) -> bool) -> Result<(), ()> {
         let deadline = Instant::now() + HEAR_WITHIN;
         loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
             let _ = run("pactl", &["info"]);
-            match self.lines.recv_timeout(PROBE_EVERY) {
+            match self.lines.recv_timeout(PROBE_EVERY.min(left)) {
                 Ok(_) => break,
-                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
-                Err(_) => return Ok(()),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
         loop {
@@ -200,10 +204,15 @@ fn output() -> Option<Output> {
 }
 
 /// Sets the default output with `set`, then reads it again, so the Snapshot that answers shows the
-/// output as the Command left it.
+/// output as the Command left it: Ok only when both worked.
 pub fn set_and_read(set: impl FnOnce() -> Result<(), String>) -> (Result<(), String>, Reading) {
     let result = set();
-    (result, read())
+    let reading = read();
+    let result = result.and_then(|()| match reading.output {
+        Some(_) => Ok(()),
+        None => Err("cannot read the output".to_string()),
+    });
+    (result, reading)
 }
 
 /// The node id at the head of `wpctl inspect`'s answer, such as "id 59, type PipeWire:Interface:Node".
