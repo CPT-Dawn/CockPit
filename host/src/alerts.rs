@@ -215,8 +215,12 @@ fn heat(was: Option<Tone>, celsius: f64, warn: f64, critical: f64) -> Option<Ton
     }
 }
 
-/// Every glance and row of the bar feed with the critical tone, in the feed's order: one alert
-/// per item. Every critical row alerts on its own; a critical glance alerts only while no row
+/// The section whose glance and rows never alert, whatever their tone: harness usage is the
+/// owner's to watch on its gauges, and a week near its cap would hold an alert up for days.
+const QUIET_SECTION: &str = "harnesses";
+
+/// Every glance and row of the bar feed with the critical tone, in the feed's order, but for
+/// QUIET_SECTION's: one alert per item. Every critical row alerts on its own; a critical glance alerts only while no row
 /// of its section (the one with its id) is critical, since such a row already calls the item
 /// out, and a glance cannot say which of its rows it shows.
 ///
@@ -247,6 +251,9 @@ fn feed_alerts(feed: &RawValue) -> Vec<Alert> {
     let mut alerts = Vec::new();
     for glance in feed.list("glance").iter().map(|raw| Item::read(raw)) {
         let id = glance.text("id");
+        if id == QUIET_SECTION {
+            continue;
+        }
         // Every glance takes its name, critical or not, so the names stay put as tones change.
         let source = names.name("glance", &[&id]);
         if glance.critical() && !shouting.contains(&id) {
@@ -256,6 +263,9 @@ fn feed_alerts(feed: &RawValue) -> Vec<Alert> {
     }
     for section in &sections {
         let (id, title) = (section.text("id"), section.text("title"));
+        if id == QUIET_SECTION {
+            continue;
+        }
         for row in rows(section) {
             let label = row.text("label");
             let source = names.name("feed", &[&id, &label]);

@@ -2,6 +2,8 @@
 
 Every flaky failure seen in CI or locally, newest first: the date, what failed, why, and what was done.
 
+- 2026-12-08 · CI "app JVM tests" on PR #83 (#82), run 48079787949 · `GraphTest` and `StrokesTest` (14 tests) failed in their class fixture: Robolectric's `MavenArtifactFetcher.java:129` got an `IOException` from `HttpURLConnection`. This is the fourth failure of this artifact download. Not related to the change (#82 touched only `host/` and `contract/README.md`). The pushed flake entry reran the job. The lasting fix logged below, caching that jar where PR runs can read it, is still open.
+
 - 2026-12-08 · local `track` test `a_status_signal_before_the_first_answer_keeps_the_track_it_brings`, on the #51 branch · the test compared the whole track's JSON, so it failed whenever the Host had read the track's album colours by the time it was checked: a race with the colour read, not with the answer. It now checks the title, that the track is not playing and that it has no position, not the colours. In the same change (#51), the fixed 300 ms sleeps that stood in for a watcher event in `host/tests/track.rs` became waits on something the test can see (`wait_until`).
 
 - 2026-12-08 · CI "app JVM tests" on PR #72 · the Robolectric artifact download failed at `MavenArtifactFetcher.java:129`, the same class as the Maven Central 429s logged below. Not related to the change; re-running the failed job passed.
