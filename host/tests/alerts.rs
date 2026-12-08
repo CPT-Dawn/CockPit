@@ -380,6 +380,33 @@ fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
 }
 
 #[test]
+fn harness_usage_never_alerts_while_every_other_section_still_does() {
+    let rig = Rig::new();
+    rig.use_fake_factory();
+    // Harness usage turns its gauges red but raises no alert: neither its glance nor any row. A critical glance and row of any other section still do.
+    std::fs::write(
+        rig.factory_dir().join("feed.json"),
+        r#"{"version":1,"glance":[
+            {"id":"harnesses","label":"x","text":"99%","tone":"critical"},
+            {"id":"lab","label":"y","text":"4/4","tone":"critical"}],
+          "sections":[
+            {"id":"harnesses","title":"Harnesses","rows":[
+              {"kind":"meter","label":"codex weekly","value":0.99,"text":"99%","tone":"critical"},
+              {"kind":"meter","label":"claude 5h","value":0.97,"text":"97%","tone":"critical"}]},
+            {"id":"ci","title":"CI","rows":[
+              {"kind":"meter","label":"runners","value":0.9,"text":"9/10 busy","tone":"critical"}]}]}"#,
+    )
+    .unwrap();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+
+    let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
+
+    assert_eq!(feed_sources(&snapshot), ["glance:lab", "feed:ci:runners"]);
+}
+
+#[test]
 fn every_critical_row_alerts_on_its_own_and_a_critical_glance_only_over_a_calm_section() {
     let rig = Rig::new();
     rig.use_fake_factory();
