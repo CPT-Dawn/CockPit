@@ -449,6 +449,11 @@ impl App {
         self.outbox.post(line, answers)
     }
 
+    /// True when `link` is this link's outbox and the link is still open.
+    fn hears(&self, link: &Arc<Outbox>) -> bool {
+        Arc::ptr_eq(&self.outbox, link) && !self.closed()
+    }
+
     fn closed(&self) -> bool {
         self.outbox
             .slot
@@ -581,12 +586,8 @@ impl Host {
                 self.news = true;
             }
             Event::Command(waiter) => {
-                // Only the link the Host holds may ask: a line from another gives its place back.
-                if self
-                    .app
-                    .as_ref()
-                    .is_some_and(|app| Arc::ptr_eq(&app.outbox, &waiter.link))
-                {
+                // A line from a link that may no longer ask gives its place back at once.
+                if self.hears(&waiter.link) {
                     self.commands.push_back(waiter);
                 }
                 self.next_command();
@@ -685,17 +686,26 @@ impl Host {
                 .as_ref()
                 .is_some_and(|app| app.outbox.holds_answer())
         {
-            let Some(waiter) = self.commands.pop_front() else {
+            let Some(Waiter {
+                link,
+                line,
+                _place: place,
+            }) = self.commands.pop_front()
+            else {
                 return;
             };
-            if self
-                .app
-                .as_ref()
-                .is_some_and(|app| Arc::ptr_eq(&app.outbox, &waiter.link))
-            {
-                self.carry_out_line(waiter.line);
+            // Its turn has come: it waits no more, and its place is free for the next.
+            drop(place);
+            if self.hears(&link) {
+                self.carry_out_line(line);
             }
         }
+    }
+
+    /// True when `link` may ask: it is the link the Host holds, and it is still open. A Command
+    /// from any other link is dropped, never carried out.
+    fn hears(&self, link: &Arc<Outbox>) -> bool {
+        self.app.as_ref().is_some_and(|app| app.hears(link))
     }
 
     /// Carries out one Command line and makes its answer the next Snapshot's.
@@ -761,6 +771,9 @@ impl Host {
             }
         };
         live.failing = false;
+        // The Commands still waiting from a link before give their places back before the new
+        // link's listener starts taking them.
+        self.commands.clear();
         match App::start(stream, self.events.clone(), self.waiting.clone()) {
             Ok(app) => {
                 eprintln!("cockpit-host: linked to the app");
@@ -768,7 +781,6 @@ impl Host {
                 // A new link has sent no Command yet.
                 self.answer = None;
                 self.unsent = false;
-                self.commands.clear();
                 self.wake();
             }
             Err(e) => eprintln!("cockpit-host: cannot serve the app's link: {e}; dialling again"),
@@ -1087,5 +1099,24 @@ mod tests {
         assert!(waiting.enter().is_none());
         places.pop();
         assert!(waiting.enter().is_some());
+    }
+
+    #[test]
+    fn a_link_hears_its_own_commands_only_while_it_is_open() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let ours = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (theirs, _) = listener.accept().unwrap();
+        let (events, inbox) = mpsc::channel();
+        let app = App::start(ours, events, Arc::default()).unwrap();
+        assert!(app.hears(&app.outbox));
+        assert!(!app.hears(&Arc::default()));
+
+        // The app hangs up: once the Host hears of it, the link asks no more.
+        drop(theirs);
+        assert!(matches!(
+            inbox.recv_timeout(Duration::from_secs(5)),
+            Ok(Event::Hangup)
+        ));
+        assert!(!app.hears(&app.outbox));
     }
 }
