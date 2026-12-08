@@ -77,7 +77,12 @@
     "playing": true,
     "position_ms": 61250,
     "length_ms": 215000,
-    "rate": 1.0
+    "rate": 1.0,
+    "colours": [
+      "#e0a030",
+      "#2a3f8c",
+      "#c04870"
+    ]
   },
   "bar_feed": {
     "stale": false,

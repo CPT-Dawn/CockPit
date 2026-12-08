@@ -40,6 +40,8 @@ pub struct Track {
     pub length_us: Option<i64>,
     /// How many seeks the player has said it made: a seek is news, however short.
     pub seeks: u64,
+    /// Where its album art is, from its `mpris:artUrl`; None when the player names none.
+    pub art_url: Option<String>,
 }
 
 /// Where a player said it was in its track, and when.
@@ -66,6 +68,9 @@ pub struct Shown<'a> {
     pub length_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate: Option<f64>,
+    /// Its colours for the deck's glow, once the Host has them for this track.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colours: Option<&'a [String]>,
 }
 
 impl Track {
@@ -94,6 +99,17 @@ impl Track {
             // Under a millisecond is still a recording's: as short as a Snapshot can carry.
             length_ms: self.length_us.map(|us| (us / 1000).max(1)),
             rate: self.position.map(|position| position.rate),
+            colours: None,
+        }
+    }
+
+    /// What its colours are drawn from.
+    pub fn identity(&self) -> crate::art::Identity {
+        crate::art::Identity {
+            title: self.title.clone(),
+            artists: self.artists.clone(),
+            album: self.album.clone(),
+            art_url: self.art_url.clone(),
         }
     }
 }
@@ -777,6 +793,7 @@ fn track(player: &Player) -> Option<Track> {
         }),
         length_us: length_us.filter(|&us| us > 0),
         seeks: player.seeks,
+        art_url: text("mpris:artUrl"),
     })
 }
 
