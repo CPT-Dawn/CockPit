@@ -1307,3 +1307,163 @@ fn no_member_or_text_of_the_v3_feed_has_room_for_a_holder_slot_owner_or_waiter()
         }
     }
 }
+
+// Commands, version 1: what the app sends up the Link the Host dialed (ADR 0002). The Host
+// refuses every line this schema refuses.
+
+fn command_schema() -> jsonschema::Validator {
+    let path = contract_dir().join("command.v1.schema.json");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let schema: Value = serde_json::from_str(&text).unwrap();
+    jsonschema::options().build(&schema).unwrap()
+}
+
+fn command_errors(doc: &Value) -> Vec<String> {
+    command_schema()
+        .iter_errors(doc)
+        .map(|e| format!("{e} at {}", e.instance_path()))
+        .collect()
+}
+
+#[test]
+fn every_command_v1_example_is_a_valid_command_and_each_command_has_one() {
+    let found = examples("command-v1");
+    let mut named = Vec::new();
+    for (path, doc) in &found {
+        let errors = command_errors(doc);
+        assert!(errors.is_empty(), "{}: {errors:?}", path.display());
+        named.push(doc["command"].as_str().unwrap().to_string());
+    }
+    for command in [
+        "fan_mode",
+        "volume",
+        "output_mute",
+        "mic_mute",
+        "camera",
+        "play_pause",
+        "next",
+        "previous",
+    ] {
+        assert!(
+            named.iter().any(|n| n == command),
+            "no example of {command}"
+        );
+    }
+}
+
+#[test]
+fn every_refused_command_example_fails_the_command_schema() {
+    let found = examples("command-refused");
+    let names: Vec<String> = found
+        .iter()
+        .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    for wanted in [
+        "unknown-command.json",
+        "unknown-version.json",
+        "volume-too-loud.json",
+        "fan-mode-half.json",
+    ] {
+        assert!(names.contains(&wanted.to_string()), "{names:?}");
+    }
+    let validator = command_schema();
+    for (path, doc) in &found {
+        assert!(
+            !validator.is_valid(doc),
+            "{} must be refused",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn the_command_schema_takes_each_value_only_in_its_range() {
+    let command = |name: &str, args: Value| {
+        let mut doc = serde_json::json!({ "version": 1, "id": "c1", "command": name });
+        doc.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        doc
+    };
+    let validator = command_schema();
+    for good in [
+        command("fan_mode", serde_json::json!({ "mode": "auto" })),
+        command("fan_mode", serde_json::json!({ "mode": "max" })),
+        command("volume", serde_json::json!({ "level": 0 })),
+        command("volume", serde_json::json!({ "level": 1.0 })),
+        command("output_mute", serde_json::json!({ "muted": true })),
+        command("mic_mute", serde_json::json!({ "muted": false })),
+        command("camera", serde_json::json!({ "on": false })),
+        command("next", serde_json::json!({})),
+        // JSON Schema compares numbers by value, so 1.0 is version 1: the Host must take it too.
+        serde_json::json!({ "version": 1.0, "id": "c1", "command": "next" }),
+    ] {
+        assert!(validator.is_valid(&good), "{good}");
+    }
+    for wrong in [
+        command("fan_mode", serde_json::json!({ "mode": "turbo" })),
+        command("fan_mode", serde_json::json!({})),
+        command("volume", serde_json::json!({ "level": 1.01 })),
+        command("volume", serde_json::json!({ "level": -0.1 })),
+        command("volume", serde_json::json!({ "level": "0.5" })),
+        command("output_mute", serde_json::json!({ "muted": "yes" })),
+        command("camera", serde_json::json!({})),
+        // A member another command takes, or none takes, is refused.
+        command("play_pause", serde_json::json!({ "level": 0.5 })),
+        command(
+            "fan_mode",
+            serde_json::json!({ "mode": "max", "run": "rm -rf ~" }),
+        ),
+        serde_json::json!({ "version": 1, "command": "next" }),
+        serde_json::json!({ "version": 1, "id": "", "command": "next" }),
+        serde_json::json!({ "version": 1, "id": "c1" }),
+        serde_json::json!({ "version": 2, "id": "c1", "command": "next" }),
+        serde_json::json!(["next"]),
+    ] {
+        assert!(!validator.is_valid(&wrong), "{wrong}");
+    }
+}
+
+#[test]
+fn the_snapshot_schema_takes_fans_and_an_answer_only_in_their_forms() {
+    let doc = |member: &str, value: Value| {
+        serde_json::json!({
+            "version": 1,
+            "generated_at": "2026-12-06T18:00:01.250Z",
+            "system": {},
+            member: value,
+        })
+    };
+    for good in [
+        doc(
+            "fans",
+            serde_json::json!({ "mode": "max", "cpu_rpm": 5200, "gpu_rpm": 0 }),
+        ),
+        doc("fans", serde_json::json!({ "mode": "auto" })),
+        doc("fans", serde_json::json!({ "cpu_rpm": 2100 })),
+        doc("answer", serde_json::json!({ "id": "c1", "ok": true })),
+        doc(
+            "answer",
+            serde_json::json!({ "id": "c1", "ok": false, "error": "refused" }),
+        ),
+        doc(
+            "answer",
+            serde_json::json!({ "ok": false, "error": "not a Command" }),
+        ),
+    ] {
+        assert!(schema().is_valid(&good), "{good}");
+    }
+    for wrong in [
+        doc("fans", serde_json::json!({ "mode": "turbo" })),
+        doc("fans", serde_json::json!({ "cpu_rpm": -1 })),
+        doc("fans", serde_json::json!({ "gpu_rpm": 5200.5 })),
+        doc("answer", serde_json::json!({ "id": "c1" })),
+        doc("answer", serde_json::json!({ "id": "c1", "ok": false })),
+        doc(
+            "answer",
+            serde_json::json!({ "id": "c1", "ok": true, "error": "refused" }),
+        ),
+    ] {
+        assert!(!schema().is_valid(&wrong), "{wrong}");
+    }
+}

@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -250,6 +250,32 @@ impl Rig {
         let tmp = dir.join(format!(".{name}.tmp"));
         fs::write(&tmp, text).unwrap();
         fs::rename(tmp, dir.join(name)).unwrap();
+    }
+
+    /// Where Linuwu-Sense keeps the fan mode on a Predator, under the fake root.
+    pub fn fan_speed_file(&self) -> PathBuf {
+        self.root().join(
+            "sys/module/linuwu_sense/drivers/platform:acer-wmi/acer-wmi/predator_sense/fan_speed",
+        )
+    }
+
+    /// Gives the PC Linuwu-Sense's fan control, holding `setting` (`0,0` is Auto).
+    pub fn write_fan_speed(&self, setting: &str) {
+        let path = self.fan_speed_file();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, setting).unwrap();
+    }
+
+    /// What the fan control holds now.
+    pub fn fan_speed(&self) -> String {
+        fs::read_to_string(self.fan_speed_file()).unwrap()
+    }
+
+    /// Gives the PC the `acer` hwmon chip, its CPU fan at `cpu` and its GPU fan at `gpu` RPM.
+    pub fn write_acer_fans(&self, cpu: u32, gpu: u32) {
+        self.write_hwmon("hwmon7", "name", "acer\n");
+        self.write_hwmon("hwmon7", "fan1_input", &format!("{cpu}\n"));
+        self.write_hwmon("hwmon7", "fan2_input", &format!("{gpu}\n"));
     }
 
     /// Writes one file of a fake backlight device, such as ("nvidia_0", "brightness", "37").
@@ -675,6 +701,17 @@ impl App {
                 Err(e) => panic!("reading from the Host failed: {e}"),
             }
         }
+    }
+
+    /// Sends `line` up the current link, as the app sends a Command; waits for a link first.
+    pub fn send(&mut self, line: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let link = self
+            .link_by(deadline)
+            .expect("the Host dialled no link to send on");
+        link.get_ref()
+            .write_all(format!("{line}\n").as_bytes())
+            .expect("the Host's link took no Command");
     }
 
     /// The next Snapshot, checked against the v1 schema.

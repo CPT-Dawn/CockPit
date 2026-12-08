@@ -295,6 +295,69 @@
           "type": "number"
         }
       }
+    },
+    "fans": {
+      "description": "The PC's fans, from Linuwu-Sense: the Fan mode its fan_speed file holds and each fan's speed from the hwmon chip named acer. Absent on a PC without a fan_speed file, and the app then offers no fan Control. Hosts before it sent none.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "auto while fan_speed holds 0 for every fan, max while it holds 100 or more for every fan, whoever set it (the CockPit, Arch-Sense, a reboot); absent for any other setting.",
+          "enum": [
+            "auto",
+            "max"
+          ]
+        },
+        "cpu_rpm": {
+          "description": "The CPU fan's speed (the acer chip's fan1_input), in revolutions a minute; absent when it cannot be read.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "gpu_rpm": {
+          "description": "The GPU fan's speed (the acer chip's fan2_input), in revolutions a minute; absent when it cannot be read.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "answer": {
+      "description": "The Host's answer to the last Command it read on this link, carried by the Snapshot it sent at once after carrying it out and by every Snapshot after until the next Command, so the app can end a pending Control or flash it. Absent on a link that has sent no Command.",
+      "type": "object",
+      "required": [
+        "ok"
+      ],
+      "properties": {
+        "id": {
+          "description": "The Command's id; absent when the line carried no valid id.",
+          "type": "string"
+        },
+        "ok": {
+          "description": "True when the Host carried the Command out.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why not, short, ready to show (such as \"refused\" or \"cannot write fan_speed\"); only when ok is false.",
+          "type": "string"
+        }
+      },
+      "if": {
+        "properties": {
+          "ok": {
+            "const": false
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "error"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "error"
+          ]
+        }
+      }
     }
   }
 }

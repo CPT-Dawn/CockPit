@@ -3,14 +3,17 @@
 
 mod adb;
 mod alerts;
+mod command;
 mod config;
+mod fans;
 mod feed;
 mod gpu;
 mod measure;
 mod presence;
 mod track;
 
-use std::io::{Read, Write};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,6 +26,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use alerts::{Alert, Judge, Thresholds, Tone};
+use command::{Answer, Refused};
 use config::{Config, TABLET_PORT};
 use gpu::GpuSource;
 use measure::{Meter, System};
@@ -40,6 +44,8 @@ const STANDBY_REST: Duration = Duration::from_secs(3600);
 /// How often the Host measures in Standby, so an alert that arises or clears reaches the app.
 const STANDBY_WATCH: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// The most Commands that wait for the Host to carry them out, one Snapshot each.
+const MAX_WAITING: usize = 64;
 
 #[derive(Serialize)]
 struct Snapshot<'a> {
@@ -58,6 +64,12 @@ struct Snapshot<'a> {
     alerts: &'a [Alert],
     /// The thresholds the alerts were judged with, for the app's gauges.
     thresholds: &'a Thresholds,
+    /// The fans' mode and speeds; absent on a PC without Linuwu-Sense's fan control.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fans: Option<fans::Fans>,
+    /// The answer to the last Command the app sent on this link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<&'a Answer>,
 }
 
 /// Whether someone is at the PC, as the Snapshot names it.
@@ -87,6 +99,9 @@ struct BarFeed<'a> {
     feed: &'a RawValue,
 }
 
+/// A line the app sent up a link, without its newline; Err for one longer than a Command may be.
+type Heard = Result<Vec<u8>, ()>;
+
 enum Event {
     Tablet(bool),
     /// The dial `call` has ended, with the app's link or why not.
@@ -98,6 +113,12 @@ enum Event {
     },
     /// A link to the app has ended, from either side.
     Hangup,
+    /// The app sent a line up the link whose outbox is `link`: a Command, or Err for a line
+    /// longer than a Command may be.
+    Command {
+        link: Arc<Outbox>,
+        line: Heard,
+    },
     /// A bar feed run that started at `started` has ended.
     Feed {
         started: Instant,
@@ -160,6 +181,10 @@ fn run() -> Result<(), String> {
         judge: Judge::new(config.alerts),
         called: Vec::new(),
         backlight: None,
+        answer: None,
+        commands: VecDeque::new(),
+        unsent: false,
+        fan_mode: None,
     };
     loop {
         let event = match &host.live {
@@ -249,6 +274,16 @@ struct Host {
     /// The backlight the app last heard of: a change is news, so the tablet follows the PC's
     /// brightness in Standby too.
     backlight: Option<f64>,
+    /// The answer to the last Command on the current link, which each Snapshot carries.
+    answer: Option<Answer>,
+    /// The Commands heard and not yet carried out, each with the link it came up. The Host
+    /// carries out the next only once the last one's answer has gone out in a Snapshot, so each
+    /// Command gets a Snapshot of its own, showing the PC as that Command left it.
+    commands: VecDeque<(Arc<Outbox>, Heard)>,
+    /// The last answer has yet to go out in a Snapshot.
+    unsent: bool,
+    /// The Fan mode the app last heard of: a change, made here or elsewhere, is news.
+    fan_mode: Option<fans::FanMode>,
 }
 
 /// The link to the app. A thread of its own writes its lines, so an app that reads slowly or
@@ -262,8 +297,10 @@ struct App {
     fresh: bool,
 }
 
-/// The line an app's writer is to write next. Only the latest counts: one that arrives before
-/// the last was written replaces it, so a slow app catches up on the news at once.
+/// The lines an app's writer is to write next. Of the Snapshots that answer no Command only the
+/// latest counts: one that arrives before the last was written replaces it, so a slow app catches
+/// up on the news at once. A Snapshot that carries a Command's answer is never replaced, so every
+/// Command's answer reaches the app.
 #[derive(Default)]
 struct Outbox {
     slot: Mutex<Slot>,
@@ -272,9 +309,42 @@ struct Outbox {
 
 #[derive(Default)]
 struct Slot {
-    line: Option<Arc<str>>,
+    /// Oldest first, each with whether it answers a Command: those that do, then at most one
+    /// other, the latest.
+    lines: VecDeque<(Arc<str>, bool)>,
     /// The writer has stopped, or is to stop: the link is gone.
     closed: bool,
+}
+
+impl Outbox {
+    /// Queues `line` for the writer, in place of a line still waiting that answers no Command;
+    /// false once the writer has stopped.
+    fn post(&self, line: &Arc<str>, answers: bool) -> bool {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.closed {
+            return false;
+        }
+        while slot.lines.back().is_some_and(|(_, kept)| !kept) {
+            slot.lines.pop_back();
+        }
+        slot.lines.push_back((line.clone(), answers));
+        self.posted.notify_one();
+        true
+    }
+
+    /// The next line to write, once there is one; None once the link is closed.
+    fn next(&self) -> Option<Arc<str>> {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if slot.closed {
+                return None;
+            }
+            if let Some((line, _)) = slot.lines.pop_front() {
+                return Some(line);
+            }
+            slot = self.posted.wait(slot).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 impl App {
@@ -297,21 +367,16 @@ impl App {
         let watcher = app.stream.try_clone()?;
         let shared = app.outbox.clone();
         thread::Builder::new().spawn(move || {
-            hear_hangup(watcher, &shared);
+            hear(watcher, &shared, &events);
             let _ = events.send(Event::Hangup);
         })?;
         Ok(app)
     }
 
-    /// Hands `line` to the writer; false once the writer has stopped.
-    fn post(&self, line: &Arc<str>) -> bool {
-        let mut slot = self.outbox.slot.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.closed {
-            return false;
-        }
-        slot.line = Some(line.clone());
-        self.outbox.posted.notify_one();
-        true
+    /// Hands `line` to the writer, which keeps it whatever comes after when it `answers` a
+    /// Command; false once the writer has stopped.
+    fn post(&self, line: &Arc<str>, answers: bool) -> bool {
+        self.outbox.post(line, answers)
     }
 
     fn closed(&self) -> bool {
@@ -336,38 +401,66 @@ impl Drop for App {
     }
 }
 
-/// The link's watcher: returns once the link has ended, from either side, and marks it closed.
-/// The app sends nothing; whatever it might send is read and dropped.
-fn hear_hangup(mut stream: TcpStream, outbox: &Outbox) {
-    let mut buffer = [0u8; 512];
+/// The link's listener: hands each line the app sends up this link to the Host as a Command,
+/// and returns once the link has ended, from either side, marking it closed. A line longer than
+/// a Command may be is read through to its end and handed on as Err; half a line at the end of
+/// the link is dropped.
+fn hear(stream: TcpStream, outbox: &Arc<Outbox>, events: &Sender<Event>) {
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
     loop {
-        match stream.read(&mut buffer) {
-            Ok(0) => break,
+        line.clear();
+        match (&mut reader)
+            .take(command::MAX_LINE as u64)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => break,
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
+        }
+        let heard = if line.last() == Some(&b'\n') {
+            line.pop();
+            Ok(std::mem::take(&mut line))
+        } else if line.len() < command::MAX_LINE {
+            // The link ended in the middle of a line.
+            break;
+        } else if skip_line(&mut reader) {
+            Err(())
+        } else {
+            break;
+        };
+        let told = events.send(Event::Command {
+            link: outbox.clone(),
+            line: heard,
+        });
+        if told.is_err() {
+            break;
         }
     }
     outbox.slot.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
     outbox.posted.notify_one();
 }
 
+/// Reads through to the end of the line under way; false when the link ends first.
+fn skip_line(reader: &mut BufReader<TcpStream>) -> bool {
+    loop {
+        let (found, used) = match reader.fill_buf() {
+            Ok([]) | Err(_) => return false,
+            Ok(buffer) => match buffer.iter().position(|&b| b == b'\n') {
+                Some(at) => (true, at + 1),
+                None => (false, buffer.len()),
+            },
+        };
+        reader.consume(used);
+        if found {
+            return true;
+        }
+    }
+}
+
 /// The link's writer: writes each line it is handed until a write fails or times out, or the
 /// Host closes the link.
 fn write_lines(mut stream: TcpStream, outbox: &Outbox) {
-    loop {
-        let line = {
-            let mut slot = outbox.slot.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                if slot.closed {
-                    return;
-                }
-                if let Some(line) = slot.line.take() {
-                    break line;
-                }
-                slot = outbox.posted.wait(slot).unwrap_or_else(|e| e.into_inner());
-            }
-        };
+    while let Some(line) = outbox.next() {
         if stream.write_all(line.as_bytes()).is_err() {
             break;
         }
@@ -404,6 +497,14 @@ impl Host {
                     swept: false,
                 });
                 self.news = true;
+            }
+            Event::Command { link, line } => {
+                // An app that sends faster than the Host answers loses what is past the queue's
+                // room: those Commands go unanswered, and their Controls flash back.
+                if self.commands.len() < MAX_WAITING {
+                    self.commands.push_back((link, line));
+                }
+                self.next_command();
             }
             Event::Feed { started, result } => self.feed_ended(started, result),
             Event::Track(track) => {
@@ -488,6 +589,54 @@ impl Host {
         }
     }
 
+    /// Carries out the next Command heard, once the last one's answer has gone out, and sends
+    /// the app a Snapshot at once with its answer, in Standby too. A line from a link the Host no
+    /// longer holds is dropped: only the link it dialed may ask.
+    fn next_command(&mut self) {
+        while !self.unsent {
+            let Some((link, line)) = self.commands.pop_front() else {
+                return;
+            };
+            if self
+                .app
+                .as_ref()
+                .is_some_and(|app| Arc::ptr_eq(&app.outbox, &link))
+            {
+                self.carry_out_line(line);
+            }
+        }
+    }
+
+    /// Carries out one Command line and makes its answer the next Snapshot's.
+    fn carry_out_line(&mut self, line: Heard) {
+        let heard = line
+            .map_err(|()| Refused {
+                id: None,
+                error: "line too long",
+            })
+            .and_then(|line| command::parse(&line));
+        let answer = match heard {
+            Ok(command) => match self.carry_out(&command.action) {
+                Ok(()) => Answer::ok(command.id),
+                Err(e) => Answer::failed(Some(command.id), e),
+            },
+            Err(refused) => Answer::failed(refused.id, refused.error),
+        };
+        if let Some(error) = &answer.error {
+            eprintln!("cockpit-host: a Command failed: {error}");
+        }
+        self.answer = Some(answer);
+        self.unsent = true;
+        self.tell();
+    }
+
+    fn carry_out(&self, action: &command::Action) -> Result<(), String> {
+        match action {
+            command::Action::FanMode(mode) => fans::set(&self.root, *mode),
+            _ => Err("not supported yet".into()),
+        }
+    }
+
     /// Calls off the dial under way, if any.
     fn call_off_dial(&mut self) {
         if let Some(live) = self.live.as_mut()
@@ -525,6 +674,10 @@ impl Host {
             Ok(app) => {
                 eprintln!("cockpit-host: linked to the app");
                 self.app = Some(app);
+                // A new link has sent no Command yet.
+                self.answer = None;
+                self.unsent = false;
+                self.commands.clear();
                 self.wake();
             }
             Err(e) => eprintln!("cockpit-host: cannot serve the app's link: {e}; dialling again"),
@@ -654,8 +807,11 @@ impl Host {
                 // Measured in Standby too, where an alert that arises or clears is news.
                 let system = meter.read();
                 let alerts = self.judge.judge(&system, self.feed.last.as_deref());
+                let fans = fans::read(&self.root);
+                let fan_mode = fans.as_ref().and_then(|fans| fans.mode);
                 if alerts::called(&alerts) != self.called
                     || system.backlight_fraction != self.backlight
+                    || fan_mode != self.fan_mode
                 {
                     self.news = true;
                 }
@@ -666,6 +822,7 @@ impl Host {
                         self.news = false;
                         self.called = alerts::called(&alerts);
                         self.backlight = system.backlight_fraction;
+                        self.fan_mode = fan_mode;
                     }
                     // The track's position is true at the Snapshot's time.
                     let instant = Instant::now();
@@ -683,8 +840,11 @@ impl Host {
                         track: self.track.as_ref().map(|track| track.at(instant)),
                         alerts: &alerts,
                         thresholds: self.judge.thresholds(),
+                        fans,
+                        answer: self.answer.as_ref(),
                     };
-                    send(&mut self.app, &snapshot);
+                    send(&mut self.app, &snapshot, self.unsent);
+                    self.unsent = false;
                     if !standby {
                         // The next beat: a full cadence after this Snapshot went out, beat or
                         // news, however long measuring it took, so no two Snapshots in use come
@@ -730,6 +890,8 @@ impl Host {
         if self.app.is_none() && live.dial.is_none() {
             live.next = live.next.min(self.next_dial.max(now));
         }
+        // The last answer may have gone out: the next Command waiting may go ahead.
+        self.next_command();
     }
 }
 
@@ -790,14 +952,37 @@ fn rfc3339(now: jiff::Timestamp) -> String {
 
 /// Hands one line to the link's writer, dropping the link once it has gone. It never waits on
 /// the app.
-fn send(app: &mut Option<App>, snapshot: &Snapshot) {
+/// A Snapshot that `answers` a Command is never replaced by a later one before it is written.
+fn send(app: &mut Option<App>, snapshot: &Snapshot, answers: bool) {
     let Some(link) = app.as_mut() else {
         return;
     };
     let mut line = serde_json::to_string(snapshot).expect("a Snapshot always serializes");
     line.push('\n');
     link.fresh = false;
-    if !link.post(&line.into()) {
+    if !link.post(&line.into(), answers) {
         *app = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_outbox_keeps_every_answer_and_of_the_rest_only_the_latest() {
+        let outbox = Outbox::default();
+        for (line, answers) in [
+            ("a", true),
+            ("b", false),
+            ("c", false),
+            ("d", true),
+            ("e", false),
+            ("f", false),
+        ] {
+            assert!(outbox.post(&Arc::from(line), answers));
+        }
+        let written: Vec<String> = (0..3).map(|_| outbox.next().unwrap().to_string()).collect();
+        assert_eq!(written, ["a", "d", "f"]);
     }
 }

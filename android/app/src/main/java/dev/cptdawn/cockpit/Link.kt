@@ -5,6 +5,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.LinkedBlockingQueue
 
 /** The port the app listens on, on the tablet's loopback; the Host dials it through adb. */
 const val TABLET_PORT = 47800
@@ -27,7 +28,7 @@ class Backoff(private val firstMillis: Long = 250, private val maxMillis: Long =
  * dials again only once it has lost the last, so a newer link replaces the one before without
  * the screen going black. While the port is taken it tries again with [backoff] until [stop].
  * [onEvent] runs on the link's own threads, one event at a time. A link can be started again
- * after it stops.
+ * after it stops. [send] writes lines back up the current link (ADR 0002), on a thread of its own.
  */
 class Link(
     private val port: Int = TABLET_PORT,
@@ -41,6 +42,10 @@ class Link(
     /** The link being read: only its reader reports. */
     private var current: Socket? = null
 
+    /** The writer's queue: each line with the link it was sent on. */
+    private val outbox = LinkedBlockingQueue<Pair<Socket, String>>()
+    private var writer: Thread? = null
+
     @Volatile
     private var running = false
 
@@ -52,6 +57,41 @@ class Link(
                 isDaemon = true
                 start()
             }
+            writer = Thread(::write, "cockpit-link-writer").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
+    /**
+     * Writes [line] and a newline up the current link, without waiting on the network; false when
+     * there is no link. A line still queued when its link is replaced or lost is dropped, never
+     * written to the next.
+     */
+    fun send(line: String): Boolean {
+        val socket = synchronized(lock) { current.takeIf { running } } ?: return false
+        outbox.put(socket to line)
+        return true
+    }
+
+    private fun write() {
+        while (true) {
+            val (socket, line) = try {
+                outbox.take()
+            } catch (_: InterruptedException) {
+                return
+            }
+            if (synchronized(lock) { current !== socket }) continue
+            try {
+                socket.getOutputStream().apply {
+                    write("$line\n".toByteArray(Charsets.UTF_8))
+                    flush()
+                }
+            } catch (_: IOException) {
+                // A broken link: its reader reports it lost.
+                closeQuietly(socket)
+            }
         }
     }
 
@@ -62,6 +102,9 @@ class Link(
             closeQuietly(server)
             closeQuietly(current)
             current = null
+            writer?.interrupt()
+            writer = null
+            outbox.clear()
             thread.also { thread = null }
         } ?: return
         stopping.interrupt()

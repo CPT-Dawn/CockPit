@@ -21,6 +21,19 @@ class ScreenTest {
     }
 
     @Test
+    fun aSnapshotCarriesTheFansAndTheAnswerToTheLastCommand() {
+        fun read(path: String) = Screen.LinkLost.after(LinkEvent.Line(example(path))) as Screen.Readings
+
+        val full = read("v1/full.json")
+        assertEquals(Fans(mode = FanMode.AUTO, cpuRpm = 2650, gpuRpm = 2900), full.fans)
+        assertEquals(Answer(id = "c41", ok = false, error = "cannot write fan_speed"), full.answer)
+        assertEquals(FanMode.MAX, read("v1/standby.json").fans?.mode)
+        // A PC without fan control, and a link that has sent no Command.
+        assertEquals(null, read("v1/readings-missing.json").fans)
+        assertEquals(null, read("v1/readings-missing.json").answer)
+    }
+
+    @Test
     fun aFullV1SnapshotShowsEverySystemReading() {
         val screen = Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings
 

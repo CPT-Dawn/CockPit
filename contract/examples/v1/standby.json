@@ -50,6 +50,11 @@
     "backlight_fraction": 0.42
   },
   "utc_offset_seconds": 19800,
+  "fans": {
+    "mode": "max",
+    "cpu_rpm": 5600,
+    "gpu_rpm": 5800
+  },
   "track": {
     "title": "Song A",
     "artists": [

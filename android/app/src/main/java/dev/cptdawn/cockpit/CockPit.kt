@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -17,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
@@ -38,7 +41,7 @@ private const val FADE_MILLIS = 700
  * that opacity lies over the readings, on top of both passes (see View.scrim).
  */
 @Composable
-fun CockPit(screen: Screen, telemetry: Telemetry, scrim: Float = 0f) {
+fun CockPit(screen: Screen, telemetry: Telemetry, scrim: Float = 0f, controls: Controls? = null) {
     // Over the still view, the live one adds only the full view's motion.
     val live = LocalPass.current == Pass.LIVE
     when (screen) {
@@ -51,11 +54,32 @@ fun CockPit(screen: Screen, telemetry: Telemetry, scrim: Float = 0f) {
         }
         is Screen.Readings -> {
             val view = screen.view
-            FadeIn(view) { if (view == View.STANDBY) StandbyView(screen, telemetry) else FullView(screen, telemetry) }
+            FadeIn(view) {
+                if (view == View.STANDBY) {
+                    // Standby takes no touch (ADR 0002): nobody at the desk may work a Control while the PC is idle or locked.
+                    Untouchable { StandbyView(screen, telemetry) }
+                } else {
+                    CompositionLocalProvider(LocalControls provides controls) { FullView(screen, telemetry) }
+                }
+            }
             // The live pass lies over the still one, so its shade covers both, once.
             if (live && scrim > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = scrim)))
         }
     }
+    // One pass runs the Controls' clocks.
+    if (controls != null && LocalPass.current != Pass.STILL) ControlTimers(controls)
+}
+
+/** Swallows every touch before anything in [content] sees it. */
+@Composable
+private fun Untouchable(content: @Composable () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        },
+    ) { content() }
 }
 
 /** Raises [content] out of black each time [view] changes, without an offscreen layer. */

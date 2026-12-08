@@ -80,6 +80,23 @@ class LinkTest {
     }
 
     @Test
+    fun sendWritesALineUpTheCurrentLinkOnlyAndNothingWithoutOne() {
+        val link = startLink()
+        assertEquals(false, link.send("before"))
+        dial().use { older ->
+            next()
+            dial().use { newer ->
+                assertEquals(LinkEvent.Connected, next())
+                assertTrue(link.send("""{"version":1,"id":"c1","command":"next"}"""))
+                assertEquals("""{"version":1,"id":"c1","command":"next"}""", newer.getInputStream().bufferedReader().readLine())
+                assertEquals("the older link is closed, unwritten", -1, older.getInputStream().read())
+            }
+        }
+        assertEquals(LinkEvent.Lost, next())
+        assertEquals(false, link.send("after"))
+    }
+
+    @Test
     fun losingTheLinkAndGettingItBackResumesTheDisplay() {
         startLink()
         dial().use { host ->
