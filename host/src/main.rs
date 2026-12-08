@@ -383,7 +383,8 @@ struct Host {
     output: sound::Reading,
     /// A Command runs on a thread of its own: the next waits for it to end.
     carrying: bool,
-    /// The camera switch, which keeps the camera to the owner's last choice on a thread of its own.
+    /// The camera switch, which reapplies the owner's last choice at start and whenever the
+    /// camera reappears, on a thread of its own.
     camera: Arc<camera::Camera>,
     /// Whether a process held a video device open at the last look while the camera was on.
     camera_in_use: bool,

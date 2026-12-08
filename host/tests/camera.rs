@@ -216,3 +216,27 @@ fn news_where(app: &mut App, within: Duration, wanted: impl Fn(&Value) -> bool) 
         }
     }
 }
+
+#[test]
+fn a_reapply_the_camera_refuses_at_first_is_tried_again_until_it_lands() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = rig_with_camera(SLOW);
+    {
+        let (_host, mut app, _) = linked(&rig);
+        camera(&mut app, "k1", false);
+    }
+    // The PC reboots, and the Host starts before udev has let it write the camera's file.
+    rig.unplug_camera();
+    rig.plug_camera();
+    rig.tablet_absent();
+    let authorized = rig.camera_dir().join("authorized");
+    std::fs::set_permissions(&authorized, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let _host = rig.start();
+    // Past the keeper's first looks, which the file refused.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(rig.camera_authorized(), "1");
+
+    // Once udev grants the write, the camera goes off with no replug.
+    std::fs::set_permissions(&authorized, std::fs::Permissions::from_mode(0o644)).unwrap();
+    rig.wait_camera_authorized("0", Duration::from_secs(3));
+}
