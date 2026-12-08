@@ -841,6 +841,8 @@ private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<I
  * alone. Added after the feed's own rows, so their places (which Alerts light) stay as they are.
  */
 private fun withGreenCount(section: Section): Section {
+    // A system that is up has no row, so a Systems section with none and no error is every system up.
+    if (section.id == "systems" && section.rows.isEmpty() && section.error == null) return section.copy(rows = listOf(FeedRow.Quiet("all up")))
     val green = section.green ?: return section
     val line = when {
         section.rows.isNotEmpty() -> if (green == 0) "none green" else "$green others green"

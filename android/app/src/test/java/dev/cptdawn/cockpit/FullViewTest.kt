@@ -500,6 +500,15 @@ class FullViewTest {
     }
 
     @Test
+    fun aSystemsSectionWithEverySystemUpSaysAllUpOnce() {
+        val base = readings("v1/cockpit-feed-v3.json")
+        fun systems(error: String? = null) = base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("SYSTEMS", emptyList(), id = "systems", error = error))))
+        val (up, down) = each(systems(), systems("daemon down")) { it.texts() }
+        assertEquals("one all up line: $up", 1, up.count { it == "all up" })
+        assertTrue("a section with an error says no such thing: $down", "all up" !in down)
+    }
+
+    @Test
     fun aCiWithNoRedOrUnknownRepoSaysAllAreGreen() {
         val green = shown(withFeedV3("ci-all-green.json"))
         assertTrue("all green: $green", "all 32 green" in green)
