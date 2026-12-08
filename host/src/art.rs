@@ -13,6 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use image::{ImageReader, Limits};
+use ureq::tls::RootCerts;
 
 /// The most art the Host reads, from a file or the web: album art is tens or hundreds of KiB.
 pub const ART_CAP: u64 = 4 * 1024 * 1024;
@@ -99,8 +100,15 @@ fn read_art(url: &str) -> Option<Vec<u8>> {
     None
 }
 
-/// The body at an https `url`, within [ART_CAP] and [ART_TIMEOUT].
+/// The body at an https `url`, within [ART_CAP] and [ART_TIMEOUT], from a server whose
+/// certificate Mozilla's roots vouch for.
 fn fetch(url: &str) -> Option<Vec<u8>> {
+    fetch_trusting(url, RootCerts::WebPki)
+}
+
+/// The body at an https `url`, as [fetch] reads it, from a server `roots` vouch for. Only the
+/// tests trust any other roots.
+fn fetch_trusting(url: &str, roots: RootCerts) -> Option<Vec<u8>> {
     // ring, which builds with no C toolchain beyond cc: album art is public, so its lack of
     // post-quantum key exchange costs nothing here.
     #[allow(deprecated)]
@@ -108,6 +116,7 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .unversioned_rustls_crypto_provider(Arc::new(crypto))
+        .root_certs(roots)
         .build();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(tls)
@@ -248,4 +257,209 @@ fn hsl(hue: f64, saturation: f64, lightness: f64) -> [u8; 3] {
     };
     let m = lightness - chroma / 2.0;
     [r, g, b].map(|c| ((c + m) * 255.0).round().clamp(0.0, 255.0) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::path::Path;
+    use std::process::Command;
+
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use ureq::tls::Certificate;
+
+    use super::*;
+
+    const RED: [u8; 3] = [0xe0, 0x10, 0x10];
+    const BLUE: [u8; 3] = [0x10, 0x30, 0xe0];
+
+    /// A CA made for one test, and a certificate it signed for 127.0.0.1 with that certificate's
+    /// key, each as DER.
+    struct Pki {
+        ca: Vec<u8>,
+        cert: Vec<u8>,
+        key: Vec<u8>,
+    }
+
+    /// Makes a [Pki] in `dir` with openssl, valid for a day.
+    fn pki(dir: &Path) -> Pki {
+        let openssl = |args: &[&str]| {
+            let made = Command::new("openssl")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .expect("openssl runs");
+            assert!(
+                made.status.success(),
+                "openssl {args:?}: {}",
+                String::from_utf8_lossy(&made.stderr)
+            );
+        };
+        let ec = [
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+        ];
+        // Each subject given, so openssl asks nothing.
+        let ca = ["-subj", "/CN=CockPit test CA", "-days", "1"];
+        openssl(
+            &[
+                &["req", "-x509"],
+                &ec[..],
+                &ca[..],
+                &["-keyout", "ca.key", "-out", "ca.pem"],
+            ]
+            .concat(),
+        );
+        openssl(&["x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der"]);
+        let leaf = [
+            "-subj",
+            "/CN=127.0.0.1",
+            "-keyout",
+            "leaf.key",
+            "-out",
+            "leaf.csr",
+        ];
+        openssl(&[&["req", "-new"], &ec[..], &leaf[..]].concat());
+        std::fs::write(
+            dir.join("leaf.ext"),
+            "basicConstraints = CA:FALSE\nsubjectAltName = IP:127.0.0.1\nextendedKeyUsage = serverAuth\n",
+        )
+        .unwrap();
+        openssl(&[
+            "x509",
+            "-req",
+            "-in",
+            "leaf.csr",
+            "-CA",
+            "ca.pem",
+            "-CAkey",
+            "ca.key",
+            "-CAcreateserial",
+            "-days",
+            "1",
+            "-extfile",
+            "leaf.ext",
+            "-outform",
+            "DER",
+            "-out",
+            "leaf.der",
+        ]);
+        openssl(&[
+            "pkcs8",
+            "-topk8",
+            "-nocrypt",
+            "-in",
+            "leaf.key",
+            "-outform",
+            "DER",
+            "-out",
+            "leaf.key.der",
+        ]);
+        let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+        Pki {
+            ca: read("ca.der"),
+            cert: read("leaf.der"),
+            key: read("leaf.key.der"),
+        }
+    }
+
+    /// The roots that vouch for `pki`'s server alone.
+    fn trusting(pki: &Pki) -> RootCerts {
+        RootCerts::new_with_certs(&[Certificate::from_der(&pki.ca).to_owned()])
+    }
+
+    /// An https server on 127.0.0.1 with `pki`'s certificate, which answers every request with
+    /// `body`; its URL.
+    fn serve(pki: &Pki, body: Vec<u8>) -> String {
+        #[allow(deprecated)]
+        let crypto = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(crypto)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(pki.cert.clone())],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pki.key.clone())),
+            )
+            .unwrap();
+        let config = Arc::new(config);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                let Ok(tls) = rustls::ServerConnection::new(config.clone()) else {
+                    return;
+                };
+                let mut tls = rustls::StreamOwned::new(tls, stream);
+                // The request's head, through its blank line.
+                let mut head = Vec::new();
+                let mut byte = [0];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match tls.read(&mut byte) {
+                        Ok(1) => head.push(byte[0]),
+                        _ => break,
+                    }
+                }
+                if !head.ends_with(b"\r\n\r\n") {
+                    continue;
+                }
+                let _ = write!(
+                    tls,
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = tls.write_all(&body);
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        });
+        format!("https://127.0.0.1:{port}/art.png")
+    }
+
+    /// A PNG: its left two thirds `left`, its right third `right`.
+    fn png(left: [u8; 3], right: [u8; 3]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbImage::from_fn(60, 60, |x, _| image::Rgb(if x < 40 { left } else { right }))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn art_over_https_gives_its_dominant_colours() {
+        let dir = tempfile::tempdir().unwrap();
+        let pki = pki(dir.path());
+        let url = serve(&pki, png(RED, BLUE));
+
+        let bytes = fetch_trusting(&url, trusting(&pki)).expect("the art");
+        assert_eq!(dominant(&bytes), Some(vec![RED, BLUE]));
+    }
+
+    #[test]
+    fn art_over_https_is_read_up_to_the_size_cap_and_no_further() {
+        let dir = tempfile::tempdir().unwrap();
+        let pki = pki(dir.path());
+        let at_cap = serve(&pki, vec![0; ART_CAP as usize]);
+        let past_cap = serve(&pki, vec![0; ART_CAP as usize + 1]);
+
+        let read = fetch_trusting(&at_cap, trusting(&pki)).expect("art at the cap");
+        assert_eq!(read.len() as u64, ART_CAP);
+        assert_eq!(fetch_trusting(&past_cap, trusting(&pki)), None);
+    }
+
+    #[test]
+    fn a_server_mozillas_roots_do_not_vouch_for_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let pki = pki(dir.path());
+        let url = serve(&pki, png(RED, BLUE));
+
+        assert_eq!(fetch(&url), None);
+    }
 }
