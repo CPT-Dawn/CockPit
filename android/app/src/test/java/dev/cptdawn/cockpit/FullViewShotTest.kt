@@ -10,8 +10,6 @@ import dev.cptdawn.cockpit.panel.StandbyView
 import java.io.File
 import java.time.ZoneOffset
 import kotlin.math.sin
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -126,16 +124,7 @@ class FullViewShotTest {
     fun theFullViewWithTheDocket() {
         assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
         val example = System.getenv("COCKPIT_SHOT_FEED")
-        val snapshot = File(contract, "examples/v1/cockpit-feed-v3.json").readText()
-        val line = if (example == null) {
-            snapshot
-        } else {
-            val feed = File(contract, "examples/cockpit-feed-v3/$example").readText()
-            val json = Json.parseToJsonElement(snapshot) as JsonObject
-            val barFeed = JsonObject((json.getValue("bar_feed") as JsonObject) + ("feed" to Json.parseToJsonElement(feed)))
-            JsonObject(json + ("bar_feed" to barFeed)).toString()
-        }
-        val readings = Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings
+        val readings = if (example == null) readings("v1/cockpit-feed-v3.json") else withFeedV3(example)
         val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
         save("full-view-docket" + (example?.removeSuffix(".json")?.let { "-$it" } ?: "")) { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
     }

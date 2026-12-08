@@ -12,9 +12,6 @@ import dev.cptdawn.cockpit.panel.Palette
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -408,14 +405,6 @@ class FullViewTest {
     fun nothingPlayingShowsNoBar() {
         val texts = shown(quietMic(readings("v1/full.json")).copy(track = null))
         assertTrue(texts.toString(), "NOTHING PLAYING" in texts && texts.none { it == "LIVE" || it == "3:35" || it.startsWith("1:0") })
-    }
-
-    /** The v3 Snapshot example with its feed swapped for the cockpit feed v3 example [name]. */
-    private fun withFeedV3(name: String): Screen.Readings {
-        val snapshot = Json.parseToJsonElement(File(contract, "examples/v1/cockpit-feed-v3.json").readText()).jsonObject
-        val feed = Json.parseToJsonElement(File(contract, "examples/cockpit-feed-v3/$name").readText())
-        val barFeed = JsonObject(snapshot.getValue("bar_feed").jsonObject + ("feed" to feed))
-        return Screen.LinkLost.after(LinkEvent.Line(JsonObject(snapshot + ("bar_feed" to barFeed)).toString())) as Screen.Readings
     }
 
     /** Every text the Docket's panel shows, with where it sits and its colour. */

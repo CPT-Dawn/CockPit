@@ -77,6 +77,17 @@ sealed interface ControlState {
     data class Flash(val id: String) : ControlState
 }
 
+/** [pending] while the Control waits, [flash] after a failed or missing answer, else what [idle] makes of the Snapshot. */
+inline fun <T> ControlState.pick(pending: T, flash: T, idle: () -> T): T =
+    when (this) {
+        is ControlState.Pending -> pending
+        is ControlState.Flash -> flash
+        ControlState.Idle -> idle()
+    }
+
+/** How a Control describes itself to a test or a screen reader: "pending", "flash", or [idle]'s word for the Snapshot's state. */
+inline fun ControlState.described(idle: () -> String): String = pick("pending", "flash", idle)
+
 /**
  * Every Control's state machine: idle until touched, then pending until a Snapshot that answers
  * its Command, or a later one, shows the change (idle again), or until a failed answer or

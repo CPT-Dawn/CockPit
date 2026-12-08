@@ -11,8 +11,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import dev.cptdawn.cockpit.ControlState
 import dev.cptdawn.cockpit.R
 import dev.cptdawn.cockpit.Tone
+import dev.cptdawn.cockpit.pick
 
 /**
  * Smoked-glass instrument: the colour roles of the panel, tied to Nebula Cockpit. Mint is the one
@@ -122,3 +124,6 @@ fun withGlyphs(text: String): AnnotatedString =
             i += length
         }
     }
+
+/** A Control's colour: red while it flashes, [pending] while it waits, else [idle]'s for the Snapshot's state. */
+inline fun ControlState.tint(pending: Color, idle: () -> Color): Color = pick(pending, Palette.crit, idle)
