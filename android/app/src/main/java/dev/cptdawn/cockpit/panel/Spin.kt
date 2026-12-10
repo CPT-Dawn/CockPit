@@ -81,7 +81,9 @@ internal class RotorSurface(context: Context) : SurfaceView(context), SurfaceHol
         }
 
         private fun draw(turnings: List<Turning>) {
-            val canvas = runCatching { holder.lockHardwareCanvas() }.getOrNull() ?: return
+            // A software canvas: the rotor is a few dozen pixels, and a hardware one would queue on the
+            // app's one RenderThread, which the window needs every frame.
+            val canvas = runCatching { holder.lockCanvas() }.getOrNull() ?: return
             try {
                 canvas.drawColor(0, PorterDuff.Mode.CLEAR)
                 val density = density

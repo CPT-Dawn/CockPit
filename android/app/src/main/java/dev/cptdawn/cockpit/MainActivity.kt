@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Choreographer
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -34,6 +35,21 @@ import java.time.ZoneId
 class MainActivity : ComponentActivity() {
     private var screen by mutableStateOf<Screen>(Screen.LinkLost)
 
+    /**
+     * What the still pass shows: [screen], a frame later. A Snapshot recomposes and re-records
+     * both passes; on the tablet that is more than a frame's work, so the live pass takes it in
+     * one frame and the still pass in the next, and neither frame runs long enough to stutter.
+     */
+    private var stillScreen by mutableStateOf<Screen>(Screen.LinkLost)
+    private var stillDue = false
+    private val stillCatchUp = Choreographer.FrameCallback {
+        // Posted from a frame callback, this runs in the frame after the live pass's.
+        Choreographer.getInstance().postFrameCallback {
+            stillDue = false
+            stillScreen = screen
+        }
+    }
+
     /** The Host's time: the tablet's own clock may never have been set, so it is never read. */
     private val clock = HostClock()
 
@@ -52,6 +68,10 @@ class MainActivity : ComponentActivity() {
      */
     private fun show(next: Screen) {
         screen = next
+        if (!stillDue) {
+            stillDue = true
+            Choreographer.getInstance().postFrameCallback(stillCatchUp)
+        }
         val own = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_BRIGHTNESS)
         val wanted = next.brightness(own)
         scrim = next.scrim(own)
@@ -116,27 +136,28 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Every screen paints all of its own pixels, so the theme's window background would be one
+        // more full-screen fill a frame that nothing ever shows: on the tablet's GPU that is not free.
+        window.setBackgroundDrawable(null)
         show(screen)
         window.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
             if (visibility and View.SYSTEM_UI_FLAG_FULLSCREEN == 0) kiosk.systemBarsShown()
         }
         // The still view keeps its pixels in a hardware layer; the live view on top draws what moves.
+        // One layer is enough: the Compose view's own, inside the ComposeView. Layers around it would
+        // copy the same 1280x800 pixels again each time a Snapshot changes them.
         val still = ComposeView(this).apply {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(screen, telemetry, controls = controls) } }
+            setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(stillScreen, telemetry, controls = controls) } }
         }
         val live = ComposeView(this).apply {
             setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(screen, telemetry, scrim, controls) } }
         }
-        val stillFrame = FrameLayout(this).apply {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            addView(still)
-        }
         setContentView(FrameLayout(this).apply {
-            addView(stillFrame)
+            addView(still)
             addView(live)
         })
-        still.post { (still.getChildAt(0) as? View)?.setLayerType(View.LAYER_TYPE_HARDWARE, null) }    }
+        still.post { (still.getChildAt(0) as? View)?.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
+    }
 
     override fun onStart() {
         super.onStart()

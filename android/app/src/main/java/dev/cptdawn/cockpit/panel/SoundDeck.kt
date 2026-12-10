@@ -29,13 +29,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -114,38 +114,64 @@ fun SoundDeck(track: Track?, output: Output?, mic: Mic?, camera: Camera?, teleme
 /** How finely [AlbumGlow.reach] is drawn across the deck. */
 private const val REACH_STOPS = 12
 
+/** The glow is drawn at this fraction of the deck's size and stretched: it is soft enough that nobody can tell. */
+private const val GLOW_SCALE = 0.25f
+
 /**
  * The glow behind the deck in the track's colours (see [AlbumGlow]): soft spots of each colour,
  * thinned over the Controls, inside the panel's rounded glass. Always there, so it fades out rather
  * than vanishing; [lit] while the Snapshot's track has colours.
+ *
+ * Each frame paints it into a small bitmap, masks and rounds it there, and draws that bitmap
+ * stretched over the deck: one image a frame for the tablet's renderer, where masking it on screen
+ * took an offscreen layer and a clip path every frame.
  */
 @Composable
 private fun TrackGlow(glow: AlbumGlow, lit: Boolean) {
     val motion = LocalMotion.current
     Spacer(
         Modifier.at(Grid.deck).testTag("albumglow").then(if (lit) auditedMark("albumglow") else Modifier).live {
-            val edge = Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(12.dp.toPx()))) }
-            val stops = List(REACH_STOPS + 1) { i -> i.toFloat() / REACH_STOPS to Color.White.copy(alpha = AlbumGlow.reach(i.toFloat() / REACH_STOPS)) }
-            val reach = Brush.horizontalGradient(*stops.toTypedArray(), endX = size.width)
-            val layer = Paint()
+            val w = (size.width * GLOW_SCALE).toInt().coerceAtLeast(1)
+            val h = (size.height * GLOW_SCALE).toInt().coerceAtLeast(1)
+            val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val painter = android.graphics.Canvas(bitmap)
+            val spotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            val stops = IntArray(REACH_STOPS + 1) { i -> android.graphics.Color.argb((AlbumGlow.reach(i.toFloat() / REACH_STOPS) * 255).toInt(), 255, 255, 255) }
+            val reach = android.graphics.Paint().apply {
+                shader = android.graphics.LinearGradient(0f, 0f, w.toFloat(), 0f, stops, null, android.graphics.Shader.TileMode.CLAMP)
+                xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+            }
+            // Everything outside the glass's rounded corners, cleared.
+            val corners = android.graphics.Path().apply {
+                val r = 12.dp.toPx() * GLOW_SCALE
+                addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), r, r, android.graphics.Path.Direction.CW)
+                fillType = android.graphics.Path.FillType.INVERSE_WINDING
+            }
+            val clear = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR) }
+            val image = bitmap.asImageBitmap()
+            val stretched = IntSize(size.width.toInt(), size.height.toInt())
             onDrawBehind {
                 motion.frame()
                 val spots = glow.spots()
                 if (spots.isEmpty()) return@onDrawBehind
-                clipPath(edge) {
-                    drawIntoCanvas { it.saveLayer(Rect(Offset.Zero, size), layer) }
-                    for (spot in spots) {
-                        val centre = Offset(spot.x * size.width, spot.y * size.height)
-                        val color = Color(spot.color)
-                        drawCircle(
-                            Brush.radialGradient(listOf(color.copy(alpha = spot.alpha), color.copy(alpha = spot.alpha * 0.4f), Color.Transparent), centre, spot.radius * size.width),
-                            spot.radius * size.width,
-                            centre,
-                        )
-                    }
-                    drawRect(reach, blendMode = BlendMode.DstIn)
-                    drawIntoCanvas { it.restore() }
+                bitmap.eraseColor(0)
+                for (spot in spots) {
+                    val cx = spot.x * w
+                    val cy = spot.y * h
+                    val radius = (spot.radius * w).coerceAtLeast(0.5f)
+                    val color = Color(spot.color)
+                    spotPaint.shader = android.graphics.RadialGradient(
+                        cx, cy, radius,
+                        intArrayOf(color.copy(alpha = spot.alpha).toArgb(), color.copy(alpha = spot.alpha * 0.4f).toArgb(), 0),
+                        null, android.graphics.Shader.TileMode.CLAMP,
+                    )
+                    painter.drawCircle(cx, cy, radius, spotPaint)
                 }
+                painter.drawRect(0f, 0f, w.toFloat(), h.toFloat(), reach)
+                painter.drawPath(corners, clear)
+                // A bitmap changed since its last upload is uploaded again: a few kilobytes a frame.
+                bitmap.prepareToDraw()
+                drawImage(image, srcSize = IntSize(w, h), dstSize = stretched, filterQuality = FilterQuality.Low)
             }
         },
     )
