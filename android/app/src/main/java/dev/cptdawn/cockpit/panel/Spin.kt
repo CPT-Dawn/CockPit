@@ -1,142 +1,106 @@
 package dev.cptdawn.cockpit.panel
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Canvas
-import android.view.View
-import android.view.animation.LinearInterpolator
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Choreographer
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
-import kotlin.math.abs
 
-/** A new speed within this share of the one turning does not restart the turn: each restart may slip a frame. */
-private const val SPEED_SLACK = 0.05f
-
-/**
- * A rotor's turn kept on the clock: where it stands at any moment, at a speed that changes only
- * when a Snapshot moves it by more than [SPEED_SLACK]. Times are System.nanoTime's.
- */
-internal class Turn {
-    var degreesPerSecond = 0f
-        private set
-    private var fromDegrees = 0.0
-    private var fromNanos = 0L
-
-    /** The angle at [nanos], 0 until 360. */
-    fun degreesAt(nanos: Long): Float =
-        ((fromDegrees + degreesPerSecond * (nanos - fromNanos) / 1e9) % 360.0).toFloat().let { if (it < 0f) it + 360f else it }
-
-    /** Turns at [speed] from [nanos] on; false, and nothing changed, for a speed within the slack of this one. */
-    fun set(speed: Float, nanos: Long): Boolean {
-        if (speed == degreesPerSecond) return false
-        if (speed != 0f && degreesPerSecond != 0f && abs(speed - degreesPerSecond) <= degreesPerSecond * SPEED_SLACK) return false
-        fromDegrees = degreesAt(nanos).toDouble()
-        fromNanos = nanos
-        degreesPerSecond = speed
-        return true
-    }
-}
+/** One drawing on a [RotorSurface]: [paint] in a square of [side], centred, turning at [degreesPerSecond]. */
+internal class Turning(val degreesPerSecond: Float, val side: Dp, val paint: DrawScope.() -> Unit)
 
 /**
- * Android 8.1's RenderThread animator for a View's rotation. The UI thread stalls for a frame or
- * more each time a Snapshot lands; a rotation the RenderThread runs turns on through that.
- * It is a hidden class, which 8.1 still lets an app reach: null where it cannot be had.
- */
-private object RenderThreadRotation {
-    private val made = runCatching {
-        val type = Class.forName("android.view.RenderNodeAnimator")
-        Triple(
-            type.getField("ROTATION").getInt(null),
-            type.getConstructor(Int::class.javaPrimitiveType, Float::class.javaPrimitiveType),
-            type.getMethod("setTarget", View::class.java),
-        )
-    }.getOrNull()
-
-    val available: Boolean get() = made != null
-
-    /** An animator turning [view] to [degrees], or null. [view] must be attached. */
-    fun to(view: View, degrees: Float): Animator? = made?.let { (property, make, target) ->
-        runCatching { (make.newInstance(property, degrees) as Animator).also { target.invoke(it, view) } }.getOrNull()
-    }
-}
-
-/** True where [view]'s window can run a rotation on the RenderThread. */
-internal fun turnsOnRenderThread(view: View): Boolean = view.isHardwareAccelerated && RenderThreadRotation.available
-
-/** How long one RenderThread animator runs before the next takes over, in ms. */
-private const val SEGMENT_MILLIS = 10 * 60 * 1000L
-
-/**
- * A View that draws [paint] once and turns it on the RenderThread at [spin]'s speed, so the turn
- * goes on while the UI thread is busy with a Snapshot. The angle is kept by a [Turn]: a change of
- * speed starts a new animator from where the last one stands.
+ * A rotor drawn on a surface of its own by a thread of its own. Each Snapshot holds up the app's UI
+ * thread for a frame or more, and Android 8.1's RenderThread only draws what the UI thread hands
+ * it, so anything the window draws stops with it. SurfaceFlinger shows this surface's frames
+ * whatever the window is doing, so the rotor turns on. It lies on top of the window, transparent
+ * but for its [turnings], which [shade] darkens as the scrim darkens the window beneath.
  */
 @SuppressLint("ViewConstructor")
-internal class SpinView(context: Context) : View(context) {
-    var paint: DrawScope.() -> Unit = {}
-        set(value) {
-            if (field !== value) {
-                field = value
-                invalidate()
+internal class RotorSurface(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
+    @Volatile var turnings: List<Turning> = emptyList()
+
+    @Volatile var density: Density = Density(1f)
+
+    /** The scrim's opacity, 0 until 1. */
+    @Volatile var shade: Float = 0f
+
+    private var drawer: HandlerThread? = null
+
+    init {
+        setZOrderOnTop(true)
+        holder.setFormat(PixelFormat.TRANSLUCENT)
+        holder.addCallback(this)
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        val thread = HandlerThread("cockpit-rotor").apply { start() }
+        drawer = thread
+        Handler(thread.looper).post { Frames(holder).start() }
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        // The surface goes once this returns, so the drawing thread must be done with it first.
+        drawer?.let {
+            it.quitSafely()
+            it.join()
+        }
+        drawer = null
+    }
+
+    /** The drawing thread's frame loop, on its own Choreographer. */
+    private inner class Frames(private val holder: SurfaceHolder) : Choreographer.FrameCallback {
+        private val choreographer = Choreographer.getInstance()
+        private val scope = CanvasDrawScope()
+        private var angles = FloatArray(0)
+        private var last = 0L
+
+        fun start() = choreographer.postFrameCallback(this)
+
+        override fun doFrame(nanos: Long) {
+            val turnings = turnings
+            if (angles.size != turnings.size) angles = FloatArray(turnings.size)
+            // A long pause (the app in the background) does not fling the rotor round.
+            val seconds = if (last == 0L) 0f else ((nanos - last) / 1e9f).coerceIn(0f, 0.1f)
+            last = nanos
+            for (i in turnings.indices) angles[i] = (angles[i] + turnings[i].degreesPerSecond * seconds) % 360f
+            draw(turnings)
+            choreographer.postFrameCallback(this)
+        }
+
+        private fun draw(turnings: List<Turning>) {
+            val canvas = runCatching { holder.lockHardwareCanvas() }.getOrNull() ?: return
+            try {
+                canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+                val density = density
+                val cx = canvas.width / 2f
+                val cy = canvas.height / 2f
+                for (i in turnings.indices) {
+                    val turning = turnings[i]
+                    val side = with(density) { turning.side.toPx() }
+                    canvas.save()
+                    canvas.rotate(angles[i], cx, cy)
+                    canvas.translate(cx - side / 2, cy - side / 2)
+                    scope.draw(density, LayoutDirection.Ltr, androidx.compose.ui.graphics.Canvas(canvas), Size(side, side), turning.paint)
+                    canvas.restore()
+                }
+                val shade = shade
+                if (shade > 0f) canvas.drawColor(android.graphics.Color.argb((shade * 255).toInt().coerceIn(0, 255), 0, 0, 0), PorterDuff.Mode.SRC_ATOP)
+            } finally {
+                holder.unlockCanvasAndPost(canvas)
             }
         }
-    var density: Density = Density(1f)
-        set(value) {
-            if (field != value) {
-                field = value
-                invalidate()
-            }
-        }
-    private val turn = Turn()
-    private var animator: Animator? = null
-    private val scope = CanvasDrawScope()
-
-    /** Turns at [degreesPerSecond] from now on. */
-    fun spin(degreesPerSecond: Float) {
-        if (turn.set(degreesPerSecond, System.nanoTime())) restart()
-    }
-
-    private fun restart() {
-        animator?.let {
-            animator = null
-            it.cancel()
-        }
-        val now = System.nanoTime()
-        rotation = turn.degreesAt(now)
-        val speed = turn.degreesPerSecond
-        if (speed == 0f || !isAttachedToWindow) return
-        val next = RenderThreadRotation.to(this, rotation + speed * SEGMENT_MILLIS / 1000f) ?: return
-        next.duration = SEGMENT_MILLIS
-        next.interpolator = LinearInterpolator()
-        next.addListener(object : AnimatorListenerAdapter() {
-            // A segment run out hands over to the next; a cancelled one has been replaced already.
-            override fun onAnimationEnd(ended: Animator) {
-                if (ended === animator) restart()
-            }
-        })
-        animator = next
-        next.start()
-    }
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        restart()
-    }
-
-    override fun onDetachedFromWindow() {
-        animator?.let {
-            animator = null
-            it.cancel()
-        }
-        super.onDetachedFromWindow()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        scope.draw(density, LayoutDirection.Ltr, androidx.compose.ui.graphics.Canvas(canvas), Size(width.toFloat(), height.toFloat()), paint)
     }
 }

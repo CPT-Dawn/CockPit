@@ -146,16 +146,30 @@ private fun Rotor(rpm: Int?, max: Boolean, accent: Color, modifier: Modifier) {
             }
         },
     ) {
+        val speed = rotorDegreesPerSecond(rpm)
         val blades = remember(accent) { blades(accent) }
-        Spinning(degreesPerSecond = rotorDegreesPerSecond(rpm), Modifier.fillMaxSize().padding(5.dp), blades)
-        if (max) {
-            // Airflow: three short arcs sweeping just outside the ring, slower than the blades.
-            Spinning(degreesPerSecond = rotorDegreesPerSecond(rpm) / 3, Modifier.requiredSize(ROTOR + 7.5.dp), airflow)
+        if (LocalPass.current == Pass.LIVE && LocalView.current.isHardwareAccelerated) {
+            // On the tablet the turning parts go on a surface of their own (see [RotorSurface]).
+            val density = LocalDensity.current
+            val shade = LocalScrim.current
+            val turnings = buildList {
+                add(Turning(speed, ROTOR - 10.dp, blades))
+                if (max) add(Turning(speed / 3, ROTOR, airflow))
+            }
+            AndroidView(::RotorSurface, Modifier.requiredSize(ROTOR + 8.dp)) {
+                it.density = density
+                it.shade = shade
+                it.turnings = turnings
+            }
+        } else {
+            Spinning(degreesPerSecond = speed, Modifier.fillMaxSize().padding(5.dp), blades)
+            // Airflow: three short arcs sweeping round the ring, slower than the blades.
+            if (max) Spinning(degreesPerSecond = speed / 3, Modifier.fillMaxSize(), airflow)
         }
     }
 }
 
-/** The rotor's blades in [accent] round its hub: swept teardrops from the hub to the rim. */
+/** The rotor's blades in [accent]: swept teardrops from the hub to the rim, round the hub. */
 private fun blades(accent: Color): DrawScope.() -> Unit = {
     val c = Offset(size.width / 2, size.height / 2)
     val r = size.minDimension / 2
@@ -170,17 +184,16 @@ private fun blades(accent: Color): DrawScope.() -> Unit = {
     drawCircle(accent, size.minDimension * 0.08f)
 }
 
-/** Max's airflow: three short amber arcs round the edge. */
+/** Max's airflow: three short amber arcs just outside the ring. */
 private val airflow: DrawScope.() -> Unit = {
-    val inset = 0.75.dp.toPx()
     for (i in 0 until 3) {
         drawArc(
             Palette.amber.copy(alpha = 0.55f),
             startAngle = i * 120f,
             sweepAngle = 38f,
             useCenter = false,
-            topLeft = Offset(inset, inset),
-            size = Size(size.width - 2 * inset, size.height - 2 * inset),
+            topLeft = Offset(-3.dp.toPx(), -3.dp.toPx()),
+            size = Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx()),
             style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round),
         )
     }
@@ -188,22 +201,11 @@ private val airflow: DrawScope.() -> Unit = {
 
 /**
  * A live layer turning [paint] at [degreesPerSecond], which may change from Snapshot to Snapshot
- * without a jump: the angle runs on from where it was. On the tablet the RenderThread turns it
- * (see [SpinView]), so it keeps turning while a Snapshot holds up the UI thread; elsewhere a
- * frame loop does. Nothing in the still pass.
+ * without a jump: the angle runs on from where it was. Nothing in the still pass.
  */
 @Composable
 private fun Spinning(degreesPerSecond: Float, modifier: Modifier, paint: DrawScope.() -> Unit) {
     if (LocalPass.current == Pass.STILL) return
-    if (turnsOnRenderThread(LocalView.current)) {
-        val density = LocalDensity.current
-        AndroidView(::SpinView, modifier) {
-            it.density = density
-            it.paint = paint
-            it.spin(degreesPerSecond)
-        }
-        return
-    }
     val angle = remember { mutableFloatStateOf(0f) }
     val speed by rememberUpdatedState(degreesPerSecond)
     LaunchedEffect(Unit) {
