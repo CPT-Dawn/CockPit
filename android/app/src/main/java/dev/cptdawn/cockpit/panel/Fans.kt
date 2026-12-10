@@ -153,8 +153,8 @@ private fun Rotor(rpm: Int?, max: Boolean, accent: Color, modifier: Modifier) {
             val density = LocalDensity.current
             val shade = LocalScrim.current
             val turnings = buildList {
-                add(Turning(speed, ROTOR - 10.dp, blades))
-                if (max) add(Turning(speed / 3, ROTOR, airflow))
+                add(Turning("blades", speed, ROTOR - 10.dp, blades))
+                if (max) add(Turning("airflow", speed / 3, ROTOR, airflow))
             }
             AndroidView(::RotorSurface, Modifier.requiredSize(ROTOR + 8.dp)) {
                 it.density = density
@@ -170,15 +170,26 @@ private fun Rotor(rpm: Int?, max: Boolean, accent: Color, modifier: Modifier) {
 }
 
 /** The rotor's blades in [accent]: swept teardrops from the hub to the rim, round the hub. */
-private fun blades(accent: Color): DrawScope.() -> Unit = {
-    val c = Offset(size.width / 2, size.height / 2)
-    val r = size.minDimension / 2
-    val path = Path().apply {
-        moveTo(c.x, c.y)
-        quadraticTo(c.x + r * 0.55f, c.y - r * 0.55f, c.x + r * 0.15f, c.y - r)
-        quadraticTo(c.x - r * 0.25f, c.y - r * 0.55f, c.x, c.y)
-        close()
+private fun blades(accent: Color): DrawScope.() -> Unit {
+    // The blade's outline, kept for the size it was made for: the rotor draws it every frame.
+    val path = Path()
+    var madeFor = Size.Zero
+    return {
+        if (size != madeFor) {
+            madeFor = size
+            val c = Offset(size.width / 2, size.height / 2)
+            val r = size.minDimension / 2
+            path.reset()
+            path.moveTo(c.x, c.y)
+            path.quadraticTo(c.x + r * 0.55f, c.y - r * 0.55f, c.x + r * 0.15f, c.y - r)
+            path.quadraticTo(c.x - r * 0.25f, c.y - r * 0.55f, c.x, c.y)
+            path.close()
+        }
+        drawBlades(path, accent)
     }
+}
+
+private fun DrawScope.drawBlades(path: Path, accent: Color) {
     for (i in 0 until BLADES) rotate(i * 360f / BLADES) { drawPath(path, accent.copy(alpha = 0.75f)) }
     drawCircle(Palette.deep, size.minDimension * 0.14f)
     drawCircle(accent, size.minDimension * 0.08f)
