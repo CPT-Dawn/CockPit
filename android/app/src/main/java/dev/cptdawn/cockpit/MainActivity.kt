@@ -33,7 +33,18 @@ import java.time.ZoneId
  * swallowed; the power button never reaches an app.
  */
 class MainActivity : ComponentActivity() {
-    private var screen by mutableStateOf<Screen>(Screen.LinkLost)
+    private var shown by mutableStateOf<Screen>(Screen.LinkLost)
+
+    /** What the live pass shows; every change reaches the still pass a frame later (see [stillScreen]). */
+    private var screen: Screen
+        get() = shown
+        set(value) {
+            shown = value
+            if (!stillDue) {
+                stillDue = true
+                Choreographer.getInstance().postFrameCallback(stillCatchUp)
+            }
+        }
 
     /**
      * What the still pass shows: [screen], a frame later. A Snapshot recomposes and re-records
@@ -68,10 +79,6 @@ class MainActivity : ComponentActivity() {
      */
     private fun show(next: Screen) {
         screen = next
-        if (!stillDue) {
-            stillDue = true
-            Choreographer.getInstance().postFrameCallback(stillCatchUp)
-        }
         val own = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_BRIGHTNESS)
         val wanted = next.brightness(own)
         scrim = next.scrim(own)
