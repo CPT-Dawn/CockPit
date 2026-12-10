@@ -166,7 +166,11 @@ private fun polar(center: Offset, radius: Float, degrees: Float): Offset {
 /** A live layer turning about its centre once every [period] seconds; the turn re-records nothing. */
 @Composable
 fun Modifier.turning(motion: Motion, period: Double, block: CacheDrawScope.() -> DrawResult): Modifier =
-    if (LocalPass.current == Pass.STILL) this else graphicsLayer { rotationZ = motion.cycle(period) * 360f }.drawWithCache(block)
+    if (LocalPass.current == Pass.STILL) this else graphicsLayer {
+        // Drawn once into a layer of its own, then only turned: one texture a frame.
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+        rotationZ = motion.cycle(period) * 360f
+    }.drawWithCache(block)
 
 /**
  * Lines grouped by colour and drawn with one native drawLines call per group: the renderer pays

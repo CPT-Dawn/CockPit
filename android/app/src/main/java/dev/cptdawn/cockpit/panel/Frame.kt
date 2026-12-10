@@ -299,6 +299,7 @@ private fun Ambient() {
         Modifier
             .size(BAND_WIDTH.dp, DESIGN_HEIGHT.dp)
             .graphicsLayer {
+                // Its own layer: the band is drawn once and only slides, one texture a frame.
                 compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                 translationX = (-BAND_WIDTH + motion.cycle(45.0) * (DESIGN_WIDTH + BAND_WIDTH)).dp.toPx()
             }

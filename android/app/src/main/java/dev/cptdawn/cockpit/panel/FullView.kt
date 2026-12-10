@@ -34,6 +34,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
@@ -162,7 +163,10 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
 @Composable
 fun Panel(area: Area, title: String?, accent: Color = Palette.mint, trailing: String? = null, marker: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val (audit, audited) = auditArea()
-    Column(Modifier.at(area).then(audited).padding(horizontal = 14.dp, vertical = 10.dp)) {
+    // In the still pass each panel records into a layer of its own, so a Snapshot that changes a
+    // reading re-records that panel and redraws its patch of the still layer, not the whole screen.
+    val own = if (LocalPass.current == Pass.STILL) Modifier.graphicsLayer() else Modifier
+    Column(Modifier.at(area).then(own).then(audited).padding(horizontal = 14.dp, vertical = 10.dp)) {
         CompositionLocalProvider(LocalArea provides audit) {
             if (title != null) {
                 Row(Modifier.fillMaxWidth().height(14.dp), verticalAlignment = Alignment.CenterVertically) {
