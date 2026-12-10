@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import dev.cptdawn.cockpit.panel.FullView
 import dev.cptdawn.cockpit.panel.LocalPass
+import dev.cptdawn.cockpit.panel.LocalScrim
 import dev.cptdawn.cockpit.panel.Pass
 import dev.cptdawn.cockpit.panel.Palette
 import dev.cptdawn.cockpit.panel.StandbyView
@@ -59,7 +60,7 @@ fun CockPit(screen: Screen, telemetry: Telemetry, scrim: Float = 0f, controls: C
                     // Standby takes no touch (ADR 0002): nobody at the desk may work a Control while the PC is idle or locked.
                     Untouchable { StandbyView(screen, telemetry) }
                 } else {
-                    CompositionLocalProvider(LocalControls provides controls) { FullView(screen, telemetry) }
+                    CompositionLocalProvider(LocalControls provides controls, LocalScrim provides scrim) { FullView(screen, telemetry) }
                 }
             }
             // The live pass lies over the still one, so its shade covers both, once.

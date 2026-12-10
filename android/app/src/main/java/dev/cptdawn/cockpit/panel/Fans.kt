@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -21,20 +22,24 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import dev.cptdawn.cockpit.Command
 import dev.cptdawn.cockpit.ControlState
@@ -141,49 +146,65 @@ private fun Rotor(rpm: Int?, max: Boolean, accent: Color, modifier: Modifier) {
             }
         },
     ) {
-        Spinning(degreesPerSecond = rotorDegreesPerSecond(rpm), Modifier.fillMaxSize().padding(5.dp)) {
-            val path = Path().apply {
-                // One blade: a swept teardrop from the hub to the rim.
-                val c = Offset(size.width / 2, size.height / 2)
-                val r = size.minDimension / 2
-                moveTo(c.x, c.y)
-                quadraticTo(c.x + r * 0.55f, c.y - r * 0.55f, c.x + r * 0.15f, c.y - r)
-                quadraticTo(c.x - r * 0.25f, c.y - r * 0.55f, c.x, c.y)
-                close()
+        val speed = rotorDegreesPerSecond(rpm)
+        val blades = remember(accent) { blades(accent) }
+        if (LocalPass.current == Pass.LIVE && LocalView.current.isHardwareAccelerated) {
+            // On the tablet the turning parts go on a surface of their own (see [RotorSurface]).
+            val density = LocalDensity.current
+            val shade = LocalScrim.current
+            val turnings = buildList {
+                add(Turning(speed, ROTOR - 10.dp, blades))
+                if (max) add(Turning(speed / 3, ROTOR, airflow))
             }
-            onDrawBehind {
-                for (i in 0 until BLADES) rotate(i * 360f / BLADES) { drawPath(path, accent.copy(alpha = 0.75f)) }
-                drawCircle(Palette.deep, size.minDimension * 0.14f)
-                drawCircle(accent, size.minDimension * 0.08f)
+            AndroidView(::RotorSurface, Modifier.requiredSize(ROTOR + 8.dp)) {
+                it.density = density
+                it.shade = shade
+                it.turnings = turnings
             }
-        }
-        if (max) {
+        } else {
+            Spinning(degreesPerSecond = speed, Modifier.fillMaxSize().padding(5.dp), blades)
             // Airflow: three short arcs sweeping round the ring, slower than the blades.
-            Spinning(degreesPerSecond = rotorDegreesPerSecond(rpm) / 3, Modifier.fillMaxSize()) {
-                onDrawBehind {
-                    for (i in 0 until 3) {
-                        drawArc(
-                            Palette.amber.copy(alpha = 0.55f),
-                            startAngle = i * 120f,
-                            sweepAngle = 38f,
-                            useCenter = false,
-                            topLeft = Offset(-3.dp.toPx(), -3.dp.toPx()),
-                            size = Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx()),
-                            style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round),
-                        )
-                    }
-                }
-            }
+            if (max) Spinning(degreesPerSecond = speed / 3, Modifier.fillMaxSize(), airflow)
         }
     }
 }
 
+/** The rotor's blades in [accent]: swept teardrops from the hub to the rim, round the hub. */
+private fun blades(accent: Color): DrawScope.() -> Unit = {
+    val c = Offset(size.width / 2, size.height / 2)
+    val r = size.minDimension / 2
+    val path = Path().apply {
+        moveTo(c.x, c.y)
+        quadraticTo(c.x + r * 0.55f, c.y - r * 0.55f, c.x + r * 0.15f, c.y - r)
+        quadraticTo(c.x - r * 0.25f, c.y - r * 0.55f, c.x, c.y)
+        close()
+    }
+    for (i in 0 until BLADES) rotate(i * 360f / BLADES) { drawPath(path, accent.copy(alpha = 0.75f)) }
+    drawCircle(Palette.deep, size.minDimension * 0.14f)
+    drawCircle(accent, size.minDimension * 0.08f)
+}
+
+/** Max's airflow: three short amber arcs just outside the ring. */
+private val airflow: DrawScope.() -> Unit = {
+    for (i in 0 until 3) {
+        drawArc(
+            Palette.amber.copy(alpha = 0.55f),
+            startAngle = i * 120f,
+            sweepAngle = 38f,
+            useCenter = false,
+            topLeft = Offset(-3.dp.toPx(), -3.dp.toPx()),
+            size = Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx()),
+            style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round),
+        )
+    }
+}
+
 /**
- * A live layer turning at [degreesPerSecond], which may change from Snapshot to Snapshot without a
- * jump: the angle runs on from where it was. Nothing in the still pass.
+ * A live layer turning [paint] at [degreesPerSecond], which may change from Snapshot to Snapshot
+ * without a jump: the angle runs on from where it was. Nothing in the still pass.
  */
 @Composable
-private fun Spinning(degreesPerSecond: Float, modifier: Modifier, block: androidx.compose.ui.draw.CacheDrawScope.() -> androidx.compose.ui.draw.DrawResult) {
+private fun Spinning(degreesPerSecond: Float, modifier: Modifier, paint: DrawScope.() -> Unit) {
     if (LocalPass.current == Pass.STILL) return
     val angle = remember { mutableFloatStateOf(0f) }
     val speed by rememberUpdatedState(degreesPerSecond)
@@ -196,7 +217,7 @@ private fun Spinning(degreesPerSecond: Float, modifier: Modifier, block: android
             }
         }
     }
-    Spacer(modifier.graphicsLayer { rotationZ = angle.floatValue }.drawWithCache(block))
+    Spacer(modifier.graphicsLayer { rotationZ = angle.floatValue }.drawBehind(paint))
 }
 
 /** Standby's small fan icon while the fans are on Max: a still rotor in amber. */

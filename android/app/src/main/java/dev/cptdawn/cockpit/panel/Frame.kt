@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -111,6 +112,9 @@ val LocalMotion = staticCompositionLocalOf<Motion> { error("no Motion: put the p
 enum class Pass { ALL, STILL, LIVE }
 
 val LocalPass = staticCompositionLocalOf { Pass.ALL }
+
+/** The scrim's opacity over the panel, for what draws above the window, which the scrim cannot cover (see RotorSurface). */
+val LocalScrim = compositionLocalOf { 0f }
 
 /** Draws [block] in its own layer, except in the still pass. */
 @Composable
