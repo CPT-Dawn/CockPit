@@ -833,6 +833,24 @@ impl Bus {
             address: address.trim().to_string(),
         }
     }
+
+    /// A connection to this bus, as `setup` sets it up, built on a thread of its own. A zbus
+    /// connection runs on the runtime of the thread that built it, so one whose objects take their
+    /// time to answer, as a hung player's do, holds up no other connection of the test's.
+    pub fn connect<F>(&self, setup: F) -> zbus::Connection
+    where
+        F: for<'a> FnOnce(zbus::connection::Builder<'a>) -> zbus::connection::Builder<'a>
+            + Send
+            + 'static,
+    {
+        let address = self.address.clone();
+        thread::spawn(move || {
+            zbus::block_on(setup(zbus::connection::Builder::address(address.as_str())).build())
+        })
+        .join()
+        .expect("the connecting thread panicked")
+        .expect("a connection to the test bus")
+    }
 }
 
 impl Drop for Bus {

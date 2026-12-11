@@ -10,9 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use zbus::blocking::Connection;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{OwnedFd, OwnedObjectPath};
+use zbus::{Connection, OwnedFd, OwnedObjectPath};
 
 use super::{Bus, Rig};
 
@@ -187,43 +186,28 @@ impl Logind {
             delay,
             reads: reads.iter().find(|(p, _)| *p == path).unwrap().1.clone(),
         };
-        let connection = zbus::blocking::connection::Builder::address(bus.address.as_str())
-            .unwrap()
-            .name(LOGIN1)
-            .unwrap()
-            .serve_at(
-                MANAGER_PATH,
-                Manager {
-                    inhibitors: inhibitors.clone(),
-                    delay: setup.delay,
-                },
-            )
-            .unwrap()
-            .serve_at(
-                USER_PATH,
-                User {
-                    display: setup.display,
-                    delay: setup.delay,
-                },
-            )
-            .unwrap()
-            .serve_at(
-                SESSION_PATH,
-                session(SESSION_PATH, setup.locked, setup.delay),
-            )
-            .unwrap()
-            .serve_at(
-                OTHER_SESSION_PATH,
-                session(OTHER_SESSION_PATH, false, Duration::ZERO),
-            )
-            .unwrap()
-            .serve_at(
-                SLOW_SESSION_PATH,
-                session(SLOW_SESSION_PATH, false, Duration::from_secs(4)),
-            )
-            .unwrap()
-            .build()
-            .unwrap();
+        let (manager_inhibitors, delay, display, locked) =
+            (inhibitors.clone(), setup.delay, setup.display, setup.locked);
+        let (main, other, slow) = (
+            session(SESSION_PATH, locked, delay),
+            session(OTHER_SESSION_PATH, false, Duration::ZERO),
+            session(SLOW_SESSION_PATH, false, Duration::from_secs(4)),
+        );
+        let connection = bus.connect(move |builder| {
+            builder
+                .name(LOGIN1)
+                .serve_at(
+                    MANAGER_PATH,
+                    Manager {
+                        inhibitors: manager_inhibitors,
+                        delay,
+                    },
+                )
+                .serve_at(USER_PATH, User { display, delay })
+                .serve_at(SESSION_PATH, main)
+                .serve_at(OTHER_SESSION_PATH, other)
+                .serve_at(SLOW_SESSION_PATH, slow)
+        });
         Logind {
             bus,
             connection: Some(connection),
@@ -244,15 +228,17 @@ impl Logind {
     /// Makes `path` the user's display session and tells the bus, as logind does when the user
     /// starts another graphical session.
     pub fn set_display(&self, path: &'static str) {
-        let iface = self
-            .connection()
-            .object_server()
-            .interface::<_, User>(USER_PATH)
-            .unwrap();
-        iface.get_mut().display = path;
         zbus::block_on(async {
+            let iface = self
+                .connection()
+                .object_server()
+                .interface::<_, User>(USER_PATH)
+                .await
+                .unwrap();
+            iface.get_mut().await.display = path;
             iface
                 .get()
+                .await
                 .display_changed(iface.signal_emitter())
                 .await
                 .unwrap();
@@ -260,12 +246,13 @@ impl Logind {
     }
 
     fn emit(&self, path: &str, signal: &str) {
-        let iface = self
-            .connection()
-            .object_server()
-            .interface::<_, Session>(path)
-            .unwrap();
         zbus::block_on(async {
+            let iface = self
+                .connection()
+                .object_server()
+                .interface::<_, Session>(path)
+                .await
+                .unwrap();
             match signal {
                 "Lock" => Session::lock(iface.signal_emitter()).await.unwrap(),
                 _ => Session::unlock(iface.signal_emitter()).await.unwrap(),
@@ -307,15 +294,17 @@ impl Logind {
 
     /// Sets the graphical session's LockedHint, as a screen locker does, and tells the bus.
     pub fn set_locked_hint(&self, locked: bool) {
-        let iface = self
-            .connection()
-            .object_server()
-            .interface::<_, Session>(SESSION_PATH)
-            .unwrap();
-        iface.get_mut().locked_hint = locked;
         zbus::block_on(async {
+            let iface = self
+                .connection()
+                .object_server()
+                .interface::<_, Session>(SESSION_PATH)
+                .await
+                .unwrap();
+            iface.get_mut().await.locked_hint = locked;
             iface
                 .get()
+                .await
                 .locked_hint_changed(iface.signal_emitter())
                 .await
                 .unwrap();
@@ -324,12 +313,13 @@ impl Logind {
 
     /// Says the PC is about to sleep (true) or has woken (false).
     pub fn prepare_for_sleep(&self, start: bool) {
-        let iface = self
-            .connection()
-            .object_server()
-            .interface::<_, Manager>(MANAGER_PATH)
-            .unwrap();
         zbus::block_on(async {
+            let iface = self
+                .connection()
+                .object_server()
+                .interface::<_, Manager>(MANAGER_PATH)
+                .await
+                .unwrap();
             Manager::prepare_for_sleep(iface.signal_emitter(), start)
                 .await
                 .unwrap();

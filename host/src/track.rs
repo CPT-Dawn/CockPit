@@ -9,11 +9,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use zbus::blocking::fdo::DBusProxy;
-use zbus::blocking::{Connection, MessageIterator};
+use zbus::fdo::DBusProxy;
 use zbus::message::{Sequence, Type};
-use zbus::zvariant::OwnedValue;
-use zbus::{MatchRule, Message};
+use zbus::{Connection, MatchRule, Message, MessageStream, OwnedVariant};
+
+use crate::bus;
 
 const PLAYER_PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PLAYER_PATH: &str = "/org/mpris/MediaPlayer2";
@@ -196,13 +196,13 @@ impl Remote {
         let (Some(bus), Some(owner)) = (bus, self.following.get()) else {
             return Err("nothing playing".to_string());
         };
-        bus.call_method(
+        zbus::block_on(bus.call_method(
             Some(owner.as_str()),
             PLAYER_PATH,
             Some(PLAYER_IFACE),
             button.method(),
             &(),
-        )
+        ))
         .map(drop)
         .map_err(|e| {
             eprintln!(
@@ -214,16 +214,15 @@ impl Remote {
                     "the player did not answer"
                 }
                 // The bus's own word that the player let the call time out.
-                zbus::Error::MethodError(name, _, _)
+                zbus::Error::FDO(e)
                     if matches!(
-                        name.as_str(),
-                        "org.freedesktop.DBus.Error.NoReply"
-                            | "org.freedesktop.DBus.Error.TimedOut"
+                        *e,
+                        zbus::fdo::Error::NoReply(_) | zbus::fdo::Error::TimedOut(_)
                     ) =>
                 {
                     "the player did not answer"
                 }
-                zbus::Error::MethodError(..) => "the player refused",
+                zbus::Error::MethodError(..) | zbus::Error::FDO(_) => "the player refused",
                 _ => "cannot reach the player",
             }
             .to_string()
@@ -232,8 +231,9 @@ impl Remote {
 }
 
 /// Calls `report` with the track on the session bus each time it changes, on its own thread,
-/// until `report` returns false. Without a session bus there is never a track, nor a player to
-/// press a button on.
+/// until `report` returns false. Its D-Bus calls run in `zbus::block_on` on the threads that make
+/// them, and a thread of its own reads the bus's messages for it. Without a session bus there is
+/// never a track, nor a player to press a button on.
 pub fn watch(report: impl Fn(Option<Track>) -> bool + Send + 'static) -> (Beats, Remote) {
     let (inbox, heard) = mpsc::channel();
     let beats = Beats(inbox.clone());
@@ -257,7 +257,7 @@ struct Player {
     /// Its MPRIS bus name, which orders the players.
     name: String,
     status: Option<String>,
-    metadata: HashMap<String, OwnedValue>,
+    metadata: HashMap<String, OwnedVariant>,
     rate: Option<f64>,
     /// Where it said it was in its track, in µs, and when; None when it gives no position.
     position: Option<(i64, Instant)>,
@@ -339,7 +339,7 @@ enum Heard {
         /// Whether it was asked as the player followed: where it is, not only what it plays.
         asked_as_followed: bool,
         /// Its status and metadata, when the question asked for them.
-        listing: Option<(Option<String>, HashMap<String, OwnedValue>)>,
+        listing: Option<(Option<String>, HashMap<String, OwnedVariant>)>,
         /// Its rate, when the question asked for it.
         rate: Option<Option<f64>>,
         /// Where it is in its track, in µs, and when, when the question asked for it.
@@ -407,36 +407,40 @@ fn follow(
     slot: &Mutex<Option<Connection>>,
     following: Following,
 ) -> zbus::Result<()> {
-    let bus = zbus::blocking::connection::Builder::session()?
-        .method_timeout(ANSWER)
-        .build()?;
-    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(bus.clone());
-    let dbus = DBusProxy::new(&bus)?;
-    let owners = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .sender(BUS)?
-        .interface(BUS)?
-        .member("NameOwnerChanged")?
-        .arg0ns("org.mpris.MediaPlayer2")?
-        .build();
-    let changes = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .interface("org.freedesktop.DBus.Properties")?
-        .member("PropertiesChanged")?
-        .path(PLAYER_PATH)?
-        .arg(0, PLAYER_IFACE)?
-        .build();
-    let seeks = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .interface(PLAYER_IFACE)?
-        .member("Seeked")?
-        .path(PLAYER_PATH)?
-        .build();
-    let signals = MessageIterator::from(&bus);
-    // Listening before the first look, so no change falls between the two.
-    dbus.add_match_rule(owners)?;
-    dbus.add_match_rule(changes)?;
-    dbus.add_match_rule(seeks)?;
+    let (bus, dbus, mut signals) = zbus::block_on(async {
+        let bus = zbus::connection::Builder::session()
+            .method_timeout(ANSWER)
+            .build()
+            .await?;
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(bus.clone());
+        let dbus = DBusProxy::new(&bus).await?;
+        let owners = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender(BUS)
+            .interface(BUS)
+            .member("NameOwnerChanged")
+            .arg0ns("org.mpris.MediaPlayer2")
+            .build()?;
+        let changes = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .interface("org.freedesktop.DBus.Properties")
+            .member("PropertiesChanged")
+            .path(PLAYER_PATH)
+            .arg(0, PLAYER_IFACE)
+            .build()?;
+        let seeks = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .interface(PLAYER_IFACE)
+            .member("Seeked")
+            .path(PLAYER_PATH)
+            .build()?;
+        let signals = MessageStream::from(&bus);
+        // Listening before the first look, so no change falls between the two.
+        dbus.add_match_rule(owners).await?;
+        dbus.add_match_rule(changes).await?;
+        dbus.add_match_rule(seeks).await?;
+        zbus::Result::Ok((bus, dbus, signals))
+    })?;
     let mut watcher = Watcher {
         bus,
         inbox,
@@ -448,25 +452,34 @@ fn follow(
     };
     let (forward, fence) = (watcher.inbox.clone(), watcher.fence.clone());
     thread::spawn(move || {
-        for message in signals {
-            let at = message.as_ref().ok().map(Message::recv_position);
-            if forward.send(Heard::Signal(message)).is_err() {
-                break;
+        zbus::block_on(async {
+            while let Some(message) = bus::next(&mut signals).await {
+                let at = message.as_ref().ok().map(Message::recv_position);
+                if forward.send(Heard::Signal(message)).is_err() {
+                    break;
+                }
+                if let Some(at) = at {
+                    fence.passed(at);
+                }
             }
-            if let Some(at) = at {
-                fence.passed(at);
-            }
-        }
+        });
         fence.close();
     });
     // Players by their unique bus name, which their signals come from.
     let mut players: BTreeMap<String, Player> = BTreeMap::new();
-    for name in dbus.list_names()? {
-        if name.starts_with(PLAYER_PREFIX)
-            && let Ok(owner) = dbus.get_name_owner(name.as_ref())
-        {
-            watcher.appeared(&mut players, owner.to_string(), name.to_string());
+    let found = zbus::block_on(async {
+        let mut found = Vec::new();
+        for name in dbus.list_names().await? {
+            if name.starts_with(PLAYER_PREFIX)
+                && let Ok(owner) = dbus.get_name_owner(name.as_ref()).await
+            {
+                found.push((owner.to_string(), name.to_string()));
+            }
         }
+        zbus::Result::Ok(found)
+    })?;
+    for (owner, name) in found {
+        watcher.appeared(&mut players, owner, name);
     }
     watcher.ask_due(None, false);
     let mut shown = None;
@@ -673,7 +686,7 @@ impl Watcher {
                 let Ok((_, mut changed, invalidated)) =
                     message
                         .body()
-                        .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
+                        .deserialize::<(String, HashMap<String, OwnedVariant>, Vec<String>)>()
                 else {
                     return Ok(false);
                 };
@@ -789,36 +802,42 @@ impl Watcher {
         let question = thread::Builder::new().spawn(move || {
             // Where the last reply came in the bus connection's stream.
             let mut last = None;
-            let mut get = |property: &str| {
-                let reply = match bus.call_method(
-                    Some(owner.as_str()),
-                    PLAYER_PATH,
-                    Some(PROPERTIES_IFACE),
-                    "Get",
-                    &(PLAYER_IFACE, property),
-                ) {
-                    Ok(reply) | Err(zbus::Error::MethodError(_, _, reply)) => reply,
-                    Err(_) => return None,
+            let (listing, rate, position) = zbus::block_on(async {
+                let listing = if ask.listing {
+                    let status = get(&bus, &owner, "PlaybackStatus", &mut last)
+                        .await
+                        .and_then(|v| String::try_from(v).ok());
+                    let metadata = get(&bus, &owner, "Metadata", &mut last)
+                        .await
+                        .and_then(|v| HashMap::try_from(v).ok())
+                        .unwrap_or_default();
+                    Some((status, metadata))
+                } else {
+                    None
                 };
-                last = Some(reply.recv_position());
-                reply.body().deserialize::<OwnedValue>().ok()
-            };
-            let listing = ask.listing.then(|| {
-                let status = get("PlaybackStatus").and_then(|v| String::try_from(v).ok());
-                let metadata = get("Metadata")
-                    .and_then(|v| HashMap::try_from(v).ok())
-                    .unwrap_or_default();
-                (status, metadata)
-            });
-            // Where it is, only while it is the player followed, which it may have stopped being
-            // since it was asked, or since its last reply: then it is asked no more.
-            let rate = (ask.rate && following.is(&owner))
-                .then(|| get("Rate").and_then(|v| f64::try_from(v).ok()));
-            // Asked last, and timed as it answers, so it runs on from the moment it was true.
-            let position = (ask.position && following.is(&owner)).then(|| {
-                get("Position")
-                    .and_then(|v| i64::try_from(v).ok())
-                    .map(|us| (us, Instant::now()))
+                // Where it is, only while it is the player followed, which it may have stopped
+                // being since it was asked, or since its last reply: then it is asked no more.
+                let rate = if ask.rate && following.is(&owner) {
+                    Some(
+                        get(&bus, &owner, "Rate", &mut last)
+                            .await
+                            .and_then(|v| f64::try_from(v).ok()),
+                    )
+                } else {
+                    None
+                };
+                // Asked last, and timed as it answers, so it runs on from the moment it was true.
+                let position = if ask.position && following.is(&owner) {
+                    Some(
+                        get(&bus, &owner, "Position", &mut last)
+                            .await
+                            .and_then(|v| i64::try_from(v).ok())
+                            .map(|us| (us, Instant::now())),
+                    )
+                } else {
+                    None
+                };
+                (listing, rate, position)
             });
             // Whatever the player signalled before its last reply goes to the watcher first.
             if let Some(last) = last {
@@ -839,6 +858,31 @@ impl Watcher {
             self.questions.remove(&asked);
         }
     }
+}
+
+/// Asks the player at `owner` for its `property`, noting in `last` where its reply, an error reply
+/// too, came in the bus connection's stream; None when it gives no value.
+async fn get(
+    bus: &Connection,
+    owner: &str,
+    property: &str,
+    last: &mut Option<Sequence>,
+) -> Option<OwnedVariant> {
+    let reply = bus::call(
+        bus,
+        owner,
+        PLAYER_PATH,
+        PROPERTIES_IFACE,
+        "Get",
+        &(PLAYER_IFACE, property),
+    )
+    .await
+    .ok()?;
+    *last = Some(reply.recv_position());
+    if reply.message_type() != Type::MethodReturn {
+        return None;
+    }
+    reply.body().deserialize::<OwnedVariant>().ok()
 }
 
 /// The track the Snapshots carry, with its player's connection: the first playing player's by
@@ -906,7 +950,7 @@ fn track(player: &Player) -> Option<Track> {
 /// Whether two of a player's metadata name the same track: its id, address, title, artists, album
 /// and length, so a recording that looks the same but runs another length is another track, as
 /// the app takes it.
-fn same_track(a: &HashMap<String, OwnedValue>, b: &HashMap<String, OwnedValue>) -> bool {
+fn same_track(a: &HashMap<String, OwnedVariant>, b: &HashMap<String, OwnedVariant>) -> bool {
     [
         "mpris:trackid",
         "xesam:url",

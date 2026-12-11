@@ -374,41 +374,46 @@ fn heeds_lock_and_sleep_signals_only_from_logind() {
     let mut app = host.app();
     app.next_snapshot();
     // Anyone on the bus can send a signal, to everyone or straight to the Host.
-    let prankster = zbus::blocking::connection::Builder::address(logind.bus.address.as_str())
-        .unwrap()
-        .build()
-        .unwrap();
-    let dbus = zbus::blocking::fdo::DBusProxy::new(&prankster).unwrap();
-    let mut targets: Vec<Option<String>> = vec![None];
-    targets.extend(
-        dbus.list_names()
-            .unwrap()
-            .into_iter()
-            .map(|n| n.to_string())
-            .filter(|n| n.starts_with(':'))
-            .map(Some),
-    );
-    for target in &targets {
-        let target = target.as_deref();
-        prankster
-            .emit_signal(
-                target,
-                SESSION_PATH,
-                "org.freedesktop.login1.Session",
-                "Lock",
-                &(),
-            )
+    zbus::block_on(async {
+        let prankster = zbus::connection::Builder::address(logind.bus.address.as_str())
+            .build()
+            .await
             .unwrap();
-        prankster
-            .emit_signal(
-                target,
-                MANAGER_PATH,
-                "org.freedesktop.login1.Manager",
-                "PrepareForSleep",
-                &(true,),
-            )
-            .unwrap();
-    }
+        let dbus = zbus::fdo::DBusProxy::new(&prankster).await.unwrap();
+        let mut targets: Vec<Option<String>> = vec![None];
+        targets.extend(
+            dbus.list_names()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|n| n.to_string())
+                .filter(|n| n.starts_with(':'))
+                .map(Some),
+        );
+        for target in &targets {
+            let target = target.as_deref();
+            prankster
+                .emit_signal(
+                    target,
+                    SESSION_PATH,
+                    "org.freedesktop.login1.Session",
+                    "Lock",
+                    &(),
+                )
+                .await
+                .unwrap();
+            prankster
+                .emit_signal(
+                    target,
+                    MANAGER_PATH,
+                    "org.freedesktop.login1.Manager",
+                    "PrepareForSleep",
+                    &(true,),
+                )
+                .await
+                .unwrap();
+        }
+    });
     for _ in 0..3 {
         assert_eq!(presence(&app.next_snapshot()), "active");
     }

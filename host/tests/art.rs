@@ -13,8 +13,7 @@ use std::time::{Duration, Instant};
 use std::collections::HashMap;
 
 use serde_json::Value;
-use zbus::blocking::Connection;
-use zbus::zvariant::Value as Variant;
+use zbus::{Connection, Variant};
 
 use support::*;
 
@@ -61,11 +60,8 @@ impl Player {
 }
 
 fn player(bus: &Bus, title: &'static str, art: Option<String>) -> Connection {
-    zbus::blocking::connection::Builder::address(bus.address.as_str())
-        .unwrap()
-        .name("org.mpris.MediaPlayer2.fake")
-        .unwrap()
-        .serve_at(
+    bus.connect(move |builder| {
+        builder.name("org.mpris.MediaPlayer2.fake").serve_at(
             PLAYER_PATH,
             Player {
                 title,
@@ -73,25 +69,25 @@ fn player(bus: &Bus, title: &'static str, art: Option<String>) -> Connection {
                 art,
             },
         )
-        .unwrap()
-        .build()
-        .unwrap()
+    })
 }
 
 /// Changes the player's track and tells the bus, as a player does on a new track.
 fn play(connection: &Connection, title: &'static str, art: Option<String>) {
-    let iface = connection
-        .object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap();
-    {
-        let mut player = iface.get_mut();
-        player.title = title;
-        player.art = art;
-    }
-    let player = iface.get();
     zbus::block_on(async {
-        player
+        let iface = connection
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .await
+            .unwrap();
+        {
+            let mut player = iface.get_mut().await;
+            player.title = title;
+            player.art = art;
+        }
+        iface
+            .get()
+            .await
             .metadata_changed(iface.signal_emitter())
             .await
             .unwrap();
