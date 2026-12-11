@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 880" role="img" aria-label="A sketch of the CockPit's full view: CPU, GPU and memory gauges, network and disk graphs, the Docket, harness quotas, factory and CI panels, the clock and the sound deck">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#111C2B"/>
+      <stop offset="1" stop-color="#0A121D"/>
+    </linearGradient>
+    <radialGradient id="room" cx="0.3" cy="0.2" r="0.9">
+      <stop offset="0" stop-color="#0A1220"/>
+      <stop offset="1" stop-color="#03060B"/>
+    </radialGradient>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="3" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <style>
+      text { font-family: 'JetBrains Mono', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace; }
+      .cap { font-size: 17px; letter-spacing: 2px; font-weight: 600; }
+      .small { font-size: 15px; }
+      .hero { font-size: 54px; font-weight: 700; }
+      .big { font-size: 34px; font-weight: 700; }
+    </style>
+  </defs>
+  <!-- The tablet: a bezel round the 1280x800 panel. Panel boxes follow Grid in android/.../panel/FullView.kt; the figures are made up. -->
+  <rect x="0" y="0" width="1360" height="880" rx="44" fill="#05070C"/>
+  <rect x="2" y="2" width="1356" height="876" rx="42" fill="none" stroke="#1B2433" stroke-width="2"/>
+  <circle cx="22" cy="440" r="5" fill="#141B27"/>
+  <g transform="translate(40 40)">
+  <rect width="1280" height="800" rx="10" fill="url(#room)"/>
+  <g transform="translate(14 14)">
+    <rect width="336" height="340" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    <text x="16" y="30" class="cap" fill="#4CF5B5">CPU</text><text x="320" y="30" class="cap" fill="#6C7691" text-anchor="end">16 cores</text>
+
+    <path d="M94.5 261.5 A104 104 0 1 1 241.5 261.5" fill="none" stroke="#2A3446" stroke-width="16" stroke-linecap="round"/>
+    <path d="M94.5 261.5 A104 104 0 0 1 129.7 91.3" fill="none" stroke="#4CF5B5" stroke-width="16" stroke-linecap="round" filter="url(#soft)"/>
+    <text x="168" y="196" class="hero" fill="#E6EEF7" text-anchor="middle">42%</text>
+    <text x="168" y="232" class="small" fill="#A7B1C6" text-anchor="middle">61 °C · fans auto</text>
+    <rect x="40" y="300" width="11" height="18" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="57" y="284" width="11" height="34" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="74" y="306" width="11" height="12" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="91" y="278" width="11" height="40" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="108" y="296" width="11" height="22" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="125" y="310" width="11" height="8" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="142" y="288" width="11" height="30" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="159" y="302" width="11" height="16" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="176" y="292" width="11" height="26" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="193" y="308" width="11" height="10" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="210" y="282" width="11" height="36" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="227" y="304" width="11" height="14" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="244" y="298" width="11" height="20" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="261" y="312" width="11" height="6" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="278" y="290" width="11" height="28" rx="3" fill="#4CF5B5" fill-opacity="0.75"/><rect x="295" y="306" width="11" height="12" rx="3" fill="#4CF5B5" fill-opacity="0.75"/>
+  </g>
+  <g transform="translate(360 14)">
+    <rect width="270" height="340" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    <text x="16" y="30" class="cap" fill="#A58BFF">GPU</text>
+
+    <path d="M75.6 239.4 A84 84 0 1 1 194.4 239.4" fill="none" stroke="#2A3446" stroke-width="14" stroke-linecap="round"/>
+    <path d="M75.6 239.4 A84 84 0 0 1 60.8 140.7" fill="none" stroke="#A58BFF" stroke-width="14" stroke-linecap="round" filter="url(#soft)"/>
+    <text x="135" y="192" class="big" fill="#E6EEF7" text-anchor="middle">27%</text>
+    <text x="135" y="290" class="small" fill="#A7B1C6" text-anchor="middle">54 °C · 3.1 GiB</text>
+  </g>
+  <g transform="translate(640 14)">
+    <rect width="260" height="340" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    <text x="16" y="30" class="cap" fill="#5AD7FF">MEMORY</text><text x="244" y="30" class="cap" fill="#6C7691" text-anchor="end">32 GiB</text>
+
+    <path d="M70.6 239.4 A84 84 0 1 1 189.4 239.4" fill="none" stroke="#2A3446" stroke-width="14" stroke-linecap="round"/>
+    <path d="M70.6 239.4 A84 84 0 0 1 160.9 101.9" fill="none" stroke="#5AD7FF" stroke-width="14" stroke-linecap="round" filter="url(#soft)"/>
+    <text x="130" y="192" class="big" fill="#E6EEF7" text-anchor="middle">58%</text>
+    <text x="130" y="290" class="small" fill="#A7B1C6" text-anchor="middle">18.6 GiB used</text>
+  </g>
+  <g transform="translate(910 14)">
+    <rect width="356" height="165" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    <text x="16" y="30" class="cap" fill="#4CF5B5">NETWORK</text>
+
+    <polyline points="16.0,120.0 39.1,116.0 62.3,122.0 85.4,100.0 108.6,78.0 131.7,90.0 154.9,108.0 178.0,112.0 201.1,70.0 224.3,58.0 247.4,86.0 270.6,100.0 293.7,110.0 316.9,104.0 340.0,112.0" fill="none" stroke="#5AD7FF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+    <polyline points="16.0,136.0 39.1,134.0 62.3,135.0 85.4,130.0 108.6,132.0 131.7,128.0 154.9,131.0 178.0,134.0 201.1,126.0 224.3,122.0 247.4,130.0 270.6,132.0 293.7,133.0 316.9,131.0 340.0,134.0" fill="none" stroke="#A58BFF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(910 189)">
+    <rect width="356" height="165" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    <text x="16" y="30" class="cap" fill="#4CF5B5">DISKS</text>
+
+    <polyline points="16.0,124.0 39.1,122.0 62.3,90.0 85.4,68.0 108.6,100.0 131.7,120.0 154.9,122.0 178.0,124.0 201.1,118.0 224.3,110.0 247.4,114.0 270.6,122.0 293.7,124.0 316.9,100.0 340.0,118.0" fill="none" stroke="#FFB86C" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+    <polyline points="16.0,138.0 39.1,136.0 62.3,132.0 85.4,134.0 108.6,136.0 131.7,137.0 154.9,138.0 178.0,130.0 201.1,134.0 224.3,136.0 247.4,137.0 270.6,138.0 293.7,136.0 316.9,134.0 340.0,137.0" fill="none" stroke="#4CF5B5" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(14 364)">
+    <rect width="470" height="284" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    <text x="16" y="30" class="cap" fill="#4CF5B5">DOCKET</text><text x="454" y="30" class="cap" fill="#6C7691" text-anchor="end">2 parked</text>
+
+    <text x="16" y="74" class="small" fill="#6C7691">YOURS</text>
+    <text x="16" y="122" class="big" fill="#E6EEF7">3</text><text x="50" y="122" class="small" fill="#A7B1C6">triage</text>
+    <text x="150" y="122" class="big" fill="#E6EEF7">1</text><text x="184" y="122" class="small" fill="#A7B1C6">build</text>
+    <text x="280" y="122" class="big" fill="#FFB86C">4</text><text x="314" y="122" class="small" fill="#A7B1C6">review</text>
+    <text x="16" y="170" class="small" fill="#6C7691">AGENTS'</text>
+    <text x="16" y="218" class="big" fill="#E6EEF7">5</text><text x="50" y="218" class="small" fill="#A7B1C6">waiting</text>
+    <text x="150" y="218" class="big" fill="#4CF5B5">2</text><text x="184" y="218" class="small" fill="#A7B1C6">in progress</text>
+    <text x="16" y="262" class="small" fill="#6C7691">today  +6 opened  −9 closed</text>
+  </g>
+  <g transform="translate(494 364)">
+    <rect width="250" height="284" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    <text x="16" y="30" class="cap" fill="#4CF5B5">HARNESSES</text>
+
+    <text x="16" y="84" class="small" fill="#A7B1C6">claude  5h</text>
+    <rect x="16" y="92" width="218" height="10" rx="5" fill="#2A3446"/>
+    <rect x="16" y="92" width="74.1" height="10" rx="5" fill="#4CF5B5"/>
+    <text x="16" y="132" class="small" fill="#A7B1C6">claude  week</text>
+    <rect x="16" y="140" width="218" height="10" rx="5" fill="#2A3446"/>
+    <rect x="16" y="140" width="154.8" height="10" rx="5" fill="#FFB86C"/>
+    <text x="16" y="180" class="small" fill="#A7B1C6">codex   5h</text>
+    <rect x="16" y="188" width="218" height="10" rx="5" fill="#2A3446"/>
+    <rect x="16" y="188" width="39.2" height="10" rx="5" fill="#5AD7FF"/>
+    <text x="16" y="228" class="small" fill="#A7B1C6">agy     5h</text>
+    <rect x="16" y="236" width="218" height="10" rx="5" fill="#2A3446"/>
+    <rect x="16" y="236" width="10.9" height="10" rx="5" fill="#A58BFF"/>
+  </g>
+  <g transform="translate(754 364)">
+    <rect width="250" height="284" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    <text x="16" y="30" class="cap" fill="#4CF5B5">FACTORY</text>
+
+    <text x="16" y="84" class="small" fill="#A7B1C6">daemon</text><circle cx="222" cy="79" r="7" fill="#4CF5B5" filter="url(#soft)"/>
+    <text x="16" y="124" class="small" fill="#A7B1C6">leads</text><text x="230" y="124" class="small" fill="#E6EEF7" text-anchor="end">2 working</text>
+    <text x="16" y="164" class="small" fill="#A7B1C6">waits</text><text x="230" y="164" class="small" fill="#E6EEF7" text-anchor="end">3</text>
+    <text x="16" y="204" class="small" fill="#A7B1C6">lab</text><text x="230" y="204" class="small" fill="#E6EEF7" text-anchor="end">1 phone · 1 stack</text>
+    <text x="16" y="244" class="small" fill="#A7B1C6">reviews</text><text x="230" y="244" class="small" fill="#E6EEF7" text-anchor="end">1 running</text>
+  </g>
+  <g transform="translate(1014 364)">
+    <rect width="252" height="284" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    <text x="16" y="30" class="cap" fill="#FF5C7A">CI</text>
+
+    <rect x="1" y="1" width="250" height="282" rx="14" fill="none" stroke="#FF5C7A" stroke-opacity="0.55" stroke-width="2" filter="url(#soft)"/>
+    <text x="16" y="84" class="small" fill="#A7B1C6">repo-one</text><text x="236" y="84" class="small" fill="#FF5C7A" text-anchor="end">failing</text>
+    <text x="16" y="124" class="small" fill="#A7B1C6">repo-two</text><text x="236" y="124" class="small" fill="#FFB86C" text-anchor="end">running</text>
+    <text x="16" y="250" class="small" fill="#6C7691">everything else green</text>
+  </g>
+  <g transform="translate(14 658)">
+    <rect width="300" height="128" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    
+
+    <text x="20" y="72" class="hero" fill="#E6EEF7">14:07</text>
+    <text x="22" y="104" class="small" fill="#A7B1C6">Fri 11 Dec · up 3d 4h</text>
+  </g>
+  <g transform="translate(324 658)">
+    <rect width="942" height="128" rx="14" fill="url(#glass)" stroke="#2A3446"/>
+    
+
+    <rect x="18" y="20" width="88" height="88" rx="12" fill="#A58BFF" fill-opacity="0.35"/>
+    <rect x="18" y="20" width="88" height="88" rx="12" fill="none" stroke="#A58BFF" stroke-opacity="0.6" filter="url(#soft)"/>
+    <text x="126" y="52" class="small" fill="#E6EEF7">Now Playing</text>
+    <text x="126" y="78" class="small" fill="#A7B1C6">an artist · a track</text>
+    <path d="M128 96 h10 M144 90 l8 6 -8 6z M160 90 v12 M166 90 v12 M176 90 l8 6 -8 6z M184 96 h10" stroke="#A7B1C6" fill="#A7B1C6" stroke-width="2"/>
+    <text x="440" y="52" class="small" fill="#6C7691">VOLUME</text>
+    <rect x="440" y="70" width="300" height="10" rx="5" fill="#2A3446"/>
+    <rect x="440" y="70" width="186" height="10" rx="5" fill="#5AD7FF"/>
+    <circle cx="626" cy="75" r="11" fill="#E6EEF7"/>
+    <rect x="776" y="38" width="66" height="34" rx="17" fill="#4CF5B5" fill-opacity="0.85"/><circle cx="824" cy="55" r="12" fill="#03060B"/>
+    <text x="809" y="98" class="small" fill="#A7B1C6" text-anchor="middle">mic</text>
+    <rect x="860" y="38" width="66" height="34" rx="17" fill="#2A3446"/><circle cx="878" cy="55" r="12" fill="#6C7691"/>
+    <text x="893" y="98" class="small" fill="#A7B1C6" text-anchor="middle">cam</text>
+  </g>
+  </g>
+</svg>

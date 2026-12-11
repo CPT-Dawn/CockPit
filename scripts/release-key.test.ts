@@ -1,4 +1,4 @@
-// Runs the README's "Making the release key" steps as written, with a fake 1Password CLI
+// Runs docs/setup.md's "Making the release key" steps as written, with a fake 1Password CLI
 // and a fake clipboard on PATH and a made-up password on stdin, from inside a throwaway
 // checkout. Nothing here touches 1Password.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
@@ -10,15 +10,15 @@ const PASSWORD = "made-up-release-password-0001";
 // Each test starts keytool's JVM once or twice to make and check an RSA key, which takes about
 // 5 s on a CI runner: past bun's default timeout.
 setDefaultTimeout(30_000);
-const readme = readFileSync(resolve(import.meta.dir, "../README.md"), "utf8");
+const setup = readFileSync(resolve(import.meta.dir, "../docs/setup.md"), "utf8");
 let dir: string;
 let checkout: string;
 let log: string;
 
-/** The shell block under the README's "Making the release key" heading. */
+/** The shell block under docs/setup.md's "Making the release key" heading. */
 function keySteps(): string {
-  const section = readme.split("### Making the release key")[1];
-  if (!section) throw new Error("the README has no \"Making the release key\" section");
+  const section = setup.split("### Making the release key")[1];
+  if (!section) throw new Error("docs/setup.md has no \"Making the release key\" section");
   const block = section.match(/```sh\n([\s\S]*?)```/);
   if (!block) throw new Error("the release key section has no sh block");
   return block[1];

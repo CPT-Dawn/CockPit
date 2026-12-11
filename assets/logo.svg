@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="CockPit logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#111C2B"/>
+      <stop offset="1" stop-color="#03060B"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4CF5B5"/>
+      <stop offset="1" stop-color="#5AD7FF"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#4CF5B5" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#4CF5B5" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#bg)"/>
+  <rect x="4.5" y="4.5" width="119" height="119" rx="29.5" fill="none" stroke="url(#glyph)" stroke-opacity="0.55"/>
+  <circle cx="64" cy="64" r="46" fill="url(#glow)"/>
+  <!-- A gauge: three quarters of a dial, its needle well into the green. -->
+  <path d="M38 92 A36 36 0 1 1 90 92" fill="none" stroke="url(#glyph)" stroke-width="8" stroke-linecap="round"/>
+  <path d="M64 66 L84 44" fill="none" stroke="url(#glyph)" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="64" cy="66" r="7" fill="url(#glyph)"/></svg>
