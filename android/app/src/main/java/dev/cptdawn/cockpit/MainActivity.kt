@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
@@ -15,6 +16,8 @@ import android.view.MotionEvent
 import android.view.Choreographer
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import androidx.activity.ComponentActivity
 import android.widget.FrameLayout
 import androidx.compose.runtime.CompositionLocalProvider
@@ -33,18 +36,36 @@ import java.time.ZoneId
  * swallowed; the power button never reaches an app.
  */
 class MainActivity : ComponentActivity() {
-    private var shown by mutableStateOf<Screen>(Screen.LinkLost)
+    /** The latest Screen, which the link and the ticker move on; [shown] once [change] lets it show. */
+    private var screen: Screen = Screen.LinkLost
+        set(value) {
+            field = value
+            change.show(value)
+        }
 
     /** What the live pass shows; every change reaches the still pass a frame later (see [stillScreen]). */
-    private var screen: Screen
-        get() = shown
-        set(value) {
-            shown = value
-            if (!stillDue) {
-                stillDue = true
-                Choreographer.getInstance().postFrameCallback(stillCatchUp)
-            }
-        }
+    private var shown by mutableStateOf<Screen>(Screen.LinkLost)
+
+    /** Black over the whole window, over both passes: it hides each change of view (see [ViewChange]). */
+    private val veil by lazy { View(this).apply { setBackgroundColor(Color.BLACK) } }
+
+    /** The veil rises once the still pass shows what the live one does, so no frame mixes two views. */
+    private var riseDue = false
+
+    private val change = ViewChange(
+        present = ::present,
+        fall = { down ->
+            veil.animate().cancel()
+            veil.animate().alpha(1f).setStartDelay(0).setDuration(((1f - veil.alpha) * FALL_MILLIS).toLong())
+                .setInterpolator(AccelerateInterpolator()).withEndAction(down).start()
+        },
+        drop = {
+            veil.animate().cancel()
+            riseDue = false
+            veil.alpha = 1f
+        },
+        rise = { riseDue = true },
+    )
 
     /**
      * What the still pass shows: [screen], a frame later. A Snapshot recomposes and re-records
@@ -57,7 +78,13 @@ class MainActivity : ComponentActivity() {
         // Posted from a frame callback, this runs in the frame after the live pass's.
         Choreographer.getInstance().postFrameCallback {
             stillDue = false
-            stillScreen = screen
+            stillScreen = shown
+            if (riseDue) {
+                riseDue = false
+                // One frame more, so the still pass has drawn what it just took in.
+                veil.animate().alpha(0f).setStartDelay(FRAME_MILLIS).setDuration(RISE_MILLIS)
+                    .setInterpolator(DecelerateInterpolator()).start()
+            }
         }
     }
 
@@ -74,11 +101,15 @@ class MainActivity : ComponentActivity() {
     private var scrim by mutableStateOf(0f)
 
     /**
-     * Shows [next]: at the PC's backlight when its Snapshot carries one, else at the tablet's
-     * own; dimmed for Standby, and to the minimum when black.
+     * Shows [next] on both passes: at the PC's backlight when its Snapshot carries one, else at
+     * the tablet's own; dimmed for Standby, and to the minimum when black.
      */
-    private fun show(next: Screen) {
-        screen = next
+    private fun present(next: Screen) {
+        shown = next
+        if (!stillDue) {
+            stillDue = true
+            Choreographer.getInstance().postFrameCallback(stillCatchUp)
+        }
         val own = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_BRIGHTNESS)
         val wanted = next.brightness(own)
         scrim = next.scrim(own)
@@ -101,7 +132,7 @@ class MainActivity : ComponentActivity() {
             val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1).takeIf { it != -1 }
             tabletAlerts = battery.alerts(tenths, health)
             tabletBattery = battery.icon(tenths, health, status)
-            show(screen.withTablet(tabletAlerts, tabletBattery))
+            screen = screen.withTablet(tabletAlerts, tabletBattery)
         }
     }
 
@@ -111,7 +142,7 @@ class MainActivity : ComponentActivity() {
     private val link: Link = Link { event ->
         val heardAt = SystemClock.elapsedRealtime()
         runOnUiThread {
-            show(screen.after(event).withTablet(tabletAlerts, tabletBattery))
+            screen = screen.after(event).withTablet(tabletAlerts, tabletBattery)
             controls.after(event, screen)
             (screen as? Screen.Readings)?.let {
                 clock.heard(it.generatedAt, heardAt)
@@ -146,7 +177,7 @@ class MainActivity : ComponentActivity() {
         // Every screen paints all of its own pixels, so the theme's window background would be one
         // more full-screen fill a frame that nothing ever shows: on the tablet's GPU that is not free.
         window.setBackgroundDrawable(null)
-        show(screen)
+        change.show(screen)
         window.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
             if (visibility and View.SYSTEM_UI_FLAG_FULLSCREEN == 0) kiosk.systemBarsShown()
         }
@@ -162,6 +193,7 @@ class MainActivity : ComponentActivity() {
         setContentView(FrameLayout(this).apply {
             addView(still)
             addView(live)
+            addView(veil)
         })
         still.post { (still.getChildAt(0) as? View)?.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
     }
@@ -189,12 +221,16 @@ class MainActivity : ComponentActivity() {
         started = false
         ticker.removeCallbacks(tick)
         unregisterReceiver(batteryWatch)
-        show(Screen.LinkLost)
+        // Nobody sees it go, so it goes at once: a fall would wait for frames a stopped window never draws.
+        screen = Screen.LinkLost
+        change.cut(screen)
         super.onStop()
     }
 
     // Only the full view's Controls take touch; every other touch, swipe and key ends here, unhandled.
-    override fun dispatchTouchEvent(event: MotionEvent) = if (screen.view == dev.cptdawn.cockpit.View.FULL) super.dispatchTouchEvent(event) else true
+    // A view still behind the veil, or rising out of it, takes no touch either.
+    override fun dispatchTouchEvent(event: MotionEvent) =
+        if (shown.view == dev.cptdawn.cockpit.View.FULL && !change.falling && veil.alpha == 0f) super.dispatchTouchEvent(event) else true
 
     override fun dispatchGenericMotionEvent(event: MotionEvent) = true
 
@@ -209,5 +245,12 @@ class MainActivity : ComponentActivity() {
     private companion object {
         /** Android's default backlight setting, for a tablet that reports none. */
         const val DEFAULT_BRIGHTNESS = 102
+
+        /** How long the veil takes to fall over the old view, and to rise off the new one. */
+        const val FALL_MILLIS = 220L
+        const val RISE_MILLIS = 480L
+
+        /** About one frame at 60 Hz. */
+        const val FRAME_MILLIS = 16L
     }
 }
