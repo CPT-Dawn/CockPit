@@ -11,7 +11,7 @@ plugins {
 val robolectricAndroidAll =
     mapOf(
         27 to "8.1.0-robolectric-4611349-i7", // the default: the app's targetSdk
-        35 to "15-robolectric-13954326-i7", // the @Config of the layout tests
+        35 to "15-robolectric-14663667-2-i7", // the @Config of the layout tests
     )
 // One configuration per SDK: in one, Gradle would keep only the newest version of the module.
 val robolectricJars =
