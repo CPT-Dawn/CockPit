@@ -34,7 +34,7 @@ val releaseKeystore: String? = System.getenv("COCKPIT_KEYSTORE")
 
 android {
     namespace = "dev.cptdawn.cockpit"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "dev.cptdawn.cockpit"
