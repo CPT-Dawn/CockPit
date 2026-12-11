@@ -34,7 +34,10 @@ val releaseKeystore: String? = System.getenv("COCKPIT_KEYSTORE")
 
 android {
     namespace = "dev.cptdawn.cockpit"
-    compileSdk = 37
+    // Compose 1.13 wants the 37.1 minor release of the SDK.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "dev.cptdawn.cockpit"
