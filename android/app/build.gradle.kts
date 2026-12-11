@@ -11,7 +11,7 @@ plugins {
 val robolectricAndroidAll =
     mapOf(
         27 to "8.1.0-robolectric-4611349-i7", // the default: the app's targetSdk
-        35 to "15-robolectric-13954326-i7", // the @Config of the layout tests
+        35 to "15-robolectric-14663667-2-i7", // the @Config of the layout tests
     )
 // One configuration per SDK: in one, Gradle would keep only the newest version of the module.
 val robolectricJars =
@@ -34,7 +34,10 @@ val releaseKeystore: String? = System.getenv("COCKPIT_KEYSTORE")
 
 android {
     namespace = "dev.cptdawn.cockpit"
-    compileSdk = 36
+    // Compose 1.13 wants the 37.1 minor release of the SDK.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "dev.cptdawn.cockpit"
@@ -90,14 +93,14 @@ android {
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.06.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.activity:activity-compose:1.12.4")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.16")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

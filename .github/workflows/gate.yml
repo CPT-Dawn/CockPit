@@ -27,13 +27,14 @@ jobs:
           git remote add origin "https://github.com/${{ github.repository }}"
           git fetch -q --depth=1 origin "${{ github.ref }}"
           git checkout -q --detach FETCH_HEAD
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: host
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       # The playing-track tests run a private session bus.
       - name: dbus-daemon
         run: command -v dbus-daemon || { sudo apt-get update -q && sudo apt-get install -yq dbus-daemon; }
@@ -52,14 +53,14 @@ jobs:
           git remote add origin "https://github.com/${{ github.repository }}"
           git fetch -q --depth=1 origin "${{ github.ref }}"
           git checkout -q --detach FETCH_HEAD
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
       # Pushes to main save the Gradle cache, and PR runs restore it read-only. That cache holds
       # Robolectric's android-all jars too (android/app/build.gradle.kts), so PR runs don't fetch them.
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun run gate:app
 
   scripts:
@@ -74,10 +75,10 @@ jobs:
           git remote add origin "https://github.com/${{ github.repository }}"
           git fetch -q --depth=1 origin "${{ github.ref }}"
           git checkout -q --detach FETCH_HEAD
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
       - run: bun run gate:scripts
