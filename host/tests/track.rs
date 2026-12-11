@@ -3,15 +3,16 @@
 mod support;
 
 use std::collections::HashMap;
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_core::Stream;
 use serde_json::{Value, json};
-use zbus::Message;
-use zbus::blocking::Connection;
-use zbus::zvariant::Value as Variant;
+use zbus::{Connection, Message, MessageStream, Variant};
 
 use support::*;
 
@@ -116,34 +117,50 @@ trait SessionAt {
 
 impl SessionAt for Connection {
     fn session_at(bus: &Bus) -> Connection {
-        zbus::blocking::connection::Builder::address(bus.address.as_str())
-            .unwrap()
-            .build()
-            .unwrap()
+        bus.connect(|builder| builder)
     }
 }
 
 fn player(bus: &Bus, name: &str, player: Player) -> Connection {
-    zbus::blocking::connection::Builder::address(bus.address.as_str())
-        .unwrap()
-        .name(format!("org.mpris.MediaPlayer2.{name}"))
-        .unwrap()
-        .serve_at(PLAYER_PATH, player)
-        .unwrap()
-        .build()
-        .unwrap()
+    let name = format!("org.mpris.MediaPlayer2.{name}");
+    bus.connect(move |builder| builder.name(name).serve_at(PLAYER_PATH, player))
+}
+
+/// Looks at or changes the player that `connection` serves.
+fn with_player<R>(connection: &Connection, look: impl FnOnce(&mut Player) -> R) -> R {
+    zbus::block_on(async {
+        let iface = connection
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .await
+            .unwrap();
+        look(&mut *iface.get_mut().await)
+    })
+}
+
+/// The next message `stream` brings that reads whole, or None once its connection has closed.
+async fn next_message(stream: &mut MessageStream) -> Option<Message> {
+    loop {
+        if let Ok(message) = poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await? {
+            return Some(message);
+        }
+    }
 }
 
 /// Changes the player as `change` says and tells the bus, as a player does on a new track.
 fn change(connection: &Connection, change: impl FnOnce(&mut Player)) {
-    let iface = connection
-        .object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap();
-    iface.get_mut().settle();
-    change(&mut iface.get_mut());
-    let player = iface.get();
     zbus::block_on(async {
+        let iface = connection
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .await
+            .unwrap();
+        {
+            let mut player = iface.get_mut().await;
+            player.settle();
+            change(&mut player);
+        }
+        let player = iface.get().await;
         player
             .metadata_changed(iface.signal_emitter())
             .await
@@ -254,14 +271,10 @@ fn a_slow_player_does_not_hold_back_another_players_change() {
     let mut app = host.app();
     rig.tablet_present();
     app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
-    hung.object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap()
-        .get_mut()
-        .delay = HUNG;
+    with_player(&hung, |player| player.delay = HUNG);
 
     // A player that says its track changed without saying to what must be asked, slowly.
-    hung.emit_signal(
+    zbus::block_on(hung.emit_signal(
         None::<()>,
         PLAYER_PATH,
         "org.freedesktop.DBus.Properties",
@@ -271,7 +284,7 @@ fn a_slow_player_does_not_hold_back_another_players_change() {
             HashMap::<String, Variant>::new(),
             vec!["Metadata"],
         ),
-    )
+    ))
     .unwrap();
     change(&music, |p| p.title = "Song B");
     assert_next_title(&mut app, "Song B");
@@ -292,6 +305,11 @@ fn a_slow_player_does_not_hold_back_another_players_change() {
 
 /// Tells the bus the player's track changed without saying to what, so it must be asked.
 fn invalidate(connection: &Connection) {
+    zbus::block_on(invalidation(connection));
+}
+
+/// What [invalidate] sends, for a player answering inside `zbus::block_on` already.
+async fn invalidation(connection: &Connection) {
     connection
         .emit_signal(
             None::<()>,
@@ -304,6 +322,7 @@ fn invalidate(connection: &Connection) {
                 vec!["Metadata"],
             ),
         )
+        .await
         .unwrap();
 }
 
@@ -345,12 +364,7 @@ fn a_player_that_keeps_invalidating_is_asked_one_question_at_a_time() {
                 std::thread::sleep(Duration::from_millis(1));
             }
             // The last word: a new track, told only as another invalidation.
-            music
-                .object_server()
-                .interface::<_, Player>(PLAYER_PATH)
-                .unwrap()
-                .get_mut()
-                .title = "Song Z";
+            with_player(&music, |player| player.title = "Song Z");
             invalidate(&music);
         });
         let mut most = before;
@@ -387,32 +401,34 @@ type Says = Arc<Mutex<(&'static str, &'static str)>>;
 /// question at once with what the test has it say.
 fn hand_player(bus: &Bus) -> (Connection, Says, Receiver<Message>) {
     let music = Connection::session_at(bus);
-    let calls = zbus::blocking::MessageIterator::from(&music);
+    let mut calls = MessageStream::from(&music);
     let says: Says = Arc::new(Mutex::new(("Playing", "Old Song")));
     let (held_tx, held) = mpsc::channel();
     let (answering, said) = (music.clone(), says.clone());
     std::thread::spawn(move || {
-        let mut held_tx = Some(held_tx);
-        for call in calls.flatten() {
-            let header = call.header();
-            if header.member().map(|m| m.as_str()) != Some("Get") {
-                continue;
+        zbus::block_on(async move {
+            let mut held_tx = Some(held_tx);
+            while let Some(call) = next_message(&mut calls).await {
+                let header = call.header();
+                if header.member().map(|m| m.as_str()) != Some("Get") {
+                    continue;
+                }
+                let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
+                    continue;
+                };
+                let answer = match property.as_str() {
+                    "PlaybackStatus" => Variant::from(said.lock().unwrap().0),
+                    _ => match held_tx.take() {
+                        Some(tx) => {
+                            let _ = tx.send(call.clone());
+                            continue;
+                        }
+                        None => metadata_titled(said.lock().unwrap().1),
+                    },
+                };
+                let _ = answering.reply(&header, &answer).await;
             }
-            let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
-                continue;
-            };
-            let answer = match property.as_str() {
-                "PlaybackStatus" => Variant::from(said.lock().unwrap().0),
-                _ => match held_tx.take() {
-                    Some(tx) => {
-                        let _ = tx.send(call.clone());
-                        continue;
-                    }
-                    None => metadata_titled(said.lock().unwrap().1),
-                },
-            };
-            let _ = answering.reply(&header, &answer);
-        }
+        })
     });
     (music, says, held)
 }
@@ -425,31 +441,28 @@ fn a_status_signal_before_the_first_answer_keeps_the_track_it_brings() {
     let mut app = host.app();
     rig.tablet_present();
     let (music, says, held) = hand_player(&bus);
-    music.request_name(NAME).unwrap();
+    zbus::block_on(music.request_name(NAME)).unwrap();
     let first_question = held.recv_timeout(SOON).unwrap();
 
     // The player pauses while the Host waits on its track.
     says.lock().unwrap().0 = "Paused";
     let mut paused = HashMap::new();
     paused.insert("PlaybackStatus".to_string(), Variant::from("Paused"));
-    music
-        .emit_signal(
-            None::<()>,
-            PLAYER_PATH,
-            "org.freedesktop.DBus.Properties",
-            "PropertiesChanged",
-            &(
-                "org.mpris.MediaPlayer2.Player",
-                paused,
-                Vec::<String>::new(),
-            ),
-        )
-        .unwrap();
+    zbus::block_on(music.emit_signal(
+        None::<()>,
+        PLAYER_PATH,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        &(
+            "org.mpris.MediaPlayer2.Player",
+            paused,
+            Vec::<String>::new(),
+        ),
+    ))
+    .unwrap();
     // Sent before the reply on the same connection, so the Host takes it first: an answer waits
     // until every message received ahead of its reply has reached the watcher.
-    music
-        .reply(&first_question.header(), &metadata_titled("Old Song"))
-        .unwrap();
+    zbus::block_on(music.reply(&first_question.header(), &metadata_titled("Old Song"))).unwrap();
 
     let snapshot = app.snapshot_where(SOON, |s| s.get("track").is_some());
     let track = &snapshot["track"];
@@ -492,18 +505,16 @@ fn an_answer_from_before_a_player_took_its_name_again_does_not_overwrite_the_tra
     let mut app = host.app();
     rig.tablet_present();
     let (music, says, held) = hand_player(&bus);
-    music.request_name(NAME).unwrap();
+    zbus::block_on(music.request_name(NAME)).unwrap();
     let first_question = held.recv_timeout(SOON).unwrap();
 
     // While the Host waits on the old track, the player drops its name, moves on and takes it again.
-    music.release_name(NAME).unwrap();
+    zbus::block_on(music.release_name(NAME)).unwrap();
     says.lock().unwrap().1 = "New Song";
-    music.request_name(NAME).unwrap();
+    zbus::block_on(music.request_name(NAME)).unwrap();
     // The bus told the Host the name moved before it answered the request, so ahead of this
     // reply: the answer waits until all received before it has reached the watcher.
-    music
-        .reply(&first_question.header(), &metadata_titled("Old Song"))
-        .unwrap();
+    zbus::block_on(music.reply(&first_question.header(), &metadata_titled("Old Song"))).unwrap();
 
     let seen = titles_until(&mut app, "New Song");
     assert!(
@@ -521,31 +532,28 @@ fn an_answer_from_before_a_newer_signalled_track_does_not_overwrite_it() {
     let mut app = host.app();
     rig.tablet_present();
     let (music, says, held) = hand_player(&bus);
-    music.request_name(NAME).unwrap();
+    zbus::block_on(music.request_name(NAME)).unwrap();
     let first_question = held.recv_timeout(SOON).unwrap();
 
     // While the Host waits on the old track, the player takes its name again and says what it
     // now plays.
-    music.release_name(NAME).unwrap();
+    zbus::block_on(music.release_name(NAME)).unwrap();
     says.lock().unwrap().1 = "New Song";
-    music.request_name(NAME).unwrap();
+    zbus::block_on(music.request_name(NAME)).unwrap();
     let mut now = HashMap::new();
     now.insert("PlaybackStatus".to_string(), Variant::from("Playing"));
     now.insert("Metadata".to_string(), metadata_titled("New Song"));
-    music
-        .emit_signal(
-            None::<()>,
-            PLAYER_PATH,
-            "org.freedesktop.DBus.Properties",
-            "PropertiesChanged",
-            &("org.mpris.MediaPlayer2.Player", now, Vec::<String>::new()),
-        )
-        .unwrap();
+    zbus::block_on(music.emit_signal(
+        None::<()>,
+        PLAYER_PATH,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        &("org.mpris.MediaPlayer2.Player", now, Vec::<String>::new()),
+    ))
+    .unwrap();
     titles_until(&mut app, "New Song");
 
-    music
-        .reply(&first_question.header(), &metadata_titled("Old Song"))
-        .unwrap();
+    zbus::block_on(music.reply(&first_question.header(), &metadata_titled("Old Song"))).unwrap();
     assert_stays(&mut app, "New Song");
 }
 
@@ -575,15 +583,14 @@ fn takes_word_of_a_player_quitting_only_from_the_bus() {
 
     let impostor = Connection::session_at(&bus);
     let owner = music.unique_name().unwrap().to_string();
-    impostor
-        .emit_signal(
-            None::<()>,
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "NameOwnerChanged",
-            &("org.mpris.MediaPlayer2.fake", owner.as_str(), ""),
-        )
-        .unwrap();
+    zbus::block_on(impostor.emit_signal(
+        None::<()>,
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameOwnerChanged",
+        &("org.mpris.MediaPlayer2.fake", owner.as_str(), ""),
+    ))
+    .unwrap();
 
     // The player then moves on: had the Host taken the forged word, it would follow no player
     // and never see Song B, whichever of the two signals it took first.
@@ -717,14 +724,7 @@ fn relays_the_position_length_and_rate_true_at_each_snapshots_time() {
     // was when the Host last asked, up to a beat before.
     for _ in 0..3 {
         let snapshot = app.next_snapshot();
-        let player_ms = music
-            .object_server()
-            .interface::<_, Player>(PLAYER_PATH)
-            .unwrap()
-            .get()
-            .now_at()
-            .unwrap()
-            / 1000;
+        let player_ms = with_player(&music, |player| player.now_at()).unwrap() / 1000;
         let sent = position_ms(&snapshot).unwrap();
         assert!(
             (player_ms - 150..=player_ms).contains(&sent),
@@ -759,23 +759,18 @@ fn a_paused_players_position_holds() {
 
 /// Moves the player to `to` µs and tells the bus, as a player does when the user seeks.
 fn seek(connection: &Connection, to: i64) {
-    let iface = connection
-        .object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap();
-    let mut player = iface.get_mut();
-    player.position = Some(to);
-    player.since = Instant::now();
-    drop(player);
-    connection
-        .emit_signal(
-            None::<()>,
-            PLAYER_PATH,
-            "org.mpris.MediaPlayer2.Player",
-            "Seeked",
-            &(to,),
-        )
-        .unwrap();
+    with_player(connection, |player| {
+        player.position = Some(to);
+        player.since = Instant::now();
+    });
+    zbus::block_on(connection.emit_signal(
+        None::<()>,
+        PLAYER_PATH,
+        "org.mpris.MediaPlayer2.Player",
+        "Seeked",
+        &(to,),
+    ))
+    .unwrap();
 }
 
 #[test]
@@ -949,16 +944,13 @@ fn each_beat_asks_only_the_followed_player_and_only_where_it_is() {
         title(s) == Some("Song A") && position_ms(s).is_some()
     });
     let reads = |connection: &Connection| {
-        let iface = connection
-            .object_server()
-            .interface::<_, Player>(PLAYER_PATH)
-            .unwrap();
-        let player = iface.get();
-        (
-            player.metadata_reads.load(Ordering::SeqCst),
-            player.position_reads.load(Ordering::SeqCst),
-            player.rate_reads.load(Ordering::SeqCst),
-        )
+        with_player(connection, |player| {
+            (
+                player.metadata_reads.load(Ordering::SeqCst),
+                player.position_reads.load(Ordering::SeqCst),
+                player.rate_reads.load(Ordering::SeqCst),
+            )
+        })
     };
     let (followed_before, other_before) = (reads(&followed), reads(&other));
 
@@ -1011,33 +1003,22 @@ fn a_player_without_a_position_sends_none() {
 
 /// Tells the bus the player's status changed to `status`, and nothing else.
 fn signal_status(connection: &Connection, status: &'static str) {
-    connection
-        .object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap()
-        .get_mut()
-        .settle();
-    connection
-        .object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap()
-        .get_mut()
-        .status = status;
+    with_player(connection, |player| player.settle());
+    with_player(connection, |player| player.status = status);
     let mut changed = HashMap::new();
     changed.insert("PlaybackStatus".to_string(), Variant::from(status));
-    connection
-        .emit_signal(
-            None::<()>,
-            PLAYER_PATH,
-            "org.freedesktop.DBus.Properties",
-            "PropertiesChanged",
-            &(
-                "org.mpris.MediaPlayer2.Player",
-                changed,
-                Vec::<String>::new(),
-            ),
-        )
-        .unwrap();
+    zbus::block_on(connection.emit_signal(
+        None::<()>,
+        PLAYER_PATH,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        &(
+            "org.mpris.MediaPlayer2.Player",
+            changed,
+            Vec::<String>::new(),
+        ),
+    ))
+    .unwrap();
 }
 
 #[test]
@@ -1052,17 +1033,12 @@ fn a_pause_while_a_new_track_is_asked_about_never_lends_it_the_old_tracks_positi
 
     // The player moves to a new track from its start and only says its track changed; slow to
     // answer, it pauses while the Host asks what it now plays.
-    {
-        let iface = music
-            .object_server()
-            .interface::<_, Player>(PLAYER_PATH)
-            .unwrap();
-        let mut player = iface.get_mut();
+    with_player(&music, |player| {
         player.title = "Song B";
         player.position = Some(0);
         player.since = Instant::now();
         player.delay = Duration::from_millis(250);
-    }
+    });
     invalidate(&music);
     std::thread::sleep(Duration::from_millis(50));
     signal_status(&music, "Paused");
@@ -1091,23 +1067,15 @@ fn a_beat_waiting_on_a_slow_answer_is_dropped_once_another_player_is_followed() 
     rig.tablet_present();
     app.snapshot_where(SOON, |s| position_ms(s).is_some());
     let position_reads = |connection: &Connection| {
-        connection
-            .object_server()
-            .interface::<_, Player>(PLAYER_PATH)
-            .unwrap()
-            .get()
-            .position_reads
-            .load(Ordering::SeqCst)
+        with_player(connection, |player| {
+            player.position_reads.load(Ordering::SeqCst)
+        })
     };
 
     // Each read of its rate and position now takes three seconds: the next beat asks it, and
     // the one after waits on that answer.
     after_a_beat(&mut app);
-    slow.object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap()
-        .get_mut()
-        .delay = Duration::from_millis(1_500);
+    with_player(&slow, |player| player.delay = Duration::from_millis(1_500));
     after_a_beat(&mut app);
     after_a_beat(&mut app);
     // Then a player earlier by name plays, and its track is the one the Snapshots carry.
@@ -1144,30 +1112,20 @@ fn two_quick_track_changes_never_pair_one_track_with_the_others_position() {
     // Slow to answer, the player moves to Song B from its start and says only that its track
     // changed; while the Host reads B's metadata, it moves on to Song C, 100 s in, and says so
     // the same way, before the Host reads where it is.
-    {
-        let iface = music
-            .object_server()
-            .interface::<_, Player>(PLAYER_PATH)
-            .unwrap();
-        let mut player = iface.get_mut();
+    with_player(&music, |player| {
         player.title = "Song B";
         player.position = Some(0);
         player.since = Instant::now();
         player.delay = Duration::from_millis(250);
-    }
+    });
     invalidate(&music);
     // Halfway through the read of B's metadata: the change waits for that read to end.
     std::thread::sleep(Duration::from_millis(375));
-    {
-        let iface = music
-            .object_server()
-            .interface::<_, Player>(PLAYER_PATH)
-            .unwrap();
-        let mut player = iface.get_mut();
+    with_player(&music, |player| {
         player.title = "Song C";
         player.position = Some(100_000_000);
         player.since = Instant::now();
-    }
+    });
     invalidate(&music);
 
     let deadline = Instant::now() + SOON;
@@ -1194,27 +1152,17 @@ fn a_track_change_while_a_beat_asks_where_it_is_never_lends_the_old_track_the_ne
     let mut app = host.app();
     rig.tablet_present();
     app.snapshot_where(SOON, |s| position_ms(s).is_some());
-    music
-        .object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap()
-        .get_mut()
-        .delay = Duration::from_millis(250);
+    with_player(&music, |player| player.delay = Duration::from_millis(250));
 
     // The beat asks where Song A is; while the Host reads its rate, the player moves on to Song
     // C, 100 s in, and says only that its track changed, before the Host reads its position.
     after_a_beat(&mut app);
     std::thread::sleep(Duration::from_millis(125));
-    {
-        let iface = music
-            .object_server()
-            .interface::<_, Player>(PLAYER_PATH)
-            .unwrap();
-        let mut player = iface.get_mut();
+    with_player(&music, |player| {
         player.title = "Song C";
         player.position = Some(100_000_000);
         player.since = Instant::now();
-    }
+    });
     invalidate(&music);
 
     let deadline = Instant::now() + SOON;
@@ -1237,36 +1185,44 @@ fn a_track_change_while_a_beat_asks_where_it_is_never_lends_the_old_track_the_ne
 /// before it answers, so the signal reaches the Host right ahead of the answer it overtakes.
 fn moving_on_player(bus: &Bus) -> (Connection, Arc<Mutex<(u32, bool)>>) {
     let music = Connection::session_at(bus);
-    let calls = zbus::blocking::MessageIterator::from(&music);
+    let mut calls = MessageStream::from(&music);
     let state = Arc::new(Mutex::new((0, false)));
     let (answering, playing) = (music.clone(), state.clone());
     std::thread::spawn(move || {
-        for call in calls.flatten() {
-            let header = call.header();
-            if header.member().map(|m| m.as_str()) != Some("Get") {
-                continue;
-            }
-            let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
-                continue;
-            };
-            let mut state = playing.lock().unwrap();
-            let answer = match property.as_str() {
-                "PlaybackStatus" => Variant::from("Paused"),
-                "Metadata" => metadata_titled(&format!("Song {}", state.0)),
-                "Rate" => Variant::from(1.0),
-                "Position" => {
-                    if state.1 {
-                        *state = (state.0 + 1, false);
-                        invalidate(&answering);
-                    }
-                    Variant::from(i64::from(state.0) * 10_000_000)
+        zbus::block_on(async move {
+            while let Some(call) = next_message(&mut calls).await {
+                let header = call.header();
+                if header.member().map(|m| m.as_str()) != Some("Get") {
+                    continue;
                 }
-                _ => continue,
-            };
-            let _ = answering.reply(&header, &answer);
-        }
+                let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
+                    continue;
+                };
+                let (answer, moved) = {
+                    let mut state = playing.lock().unwrap();
+                    match property.as_str() {
+                        "PlaybackStatus" => (Variant::from("Paused"), false),
+                        "Metadata" => (metadata_titled(&format!("Song {}", state.0)), false),
+                        "Rate" => (Variant::from(1.0), false),
+                        "Position" => {
+                            let moved = state.1;
+                            if moved {
+                                *state = (state.0 + 1, false);
+                            }
+                            (Variant::from(i64::from(state.0) * 10_000_000), moved)
+                        }
+                        _ => continue,
+                    }
+                };
+                // It moved on just before it answers: the invalidation goes out ahead of it.
+                if moved {
+                    invalidation(&answering).await;
+                }
+                let _ = answering.reply(&header, &answer).await;
+            }
+        })
     });
-    music.request_name(NAME).unwrap();
+    zbus::block_on(music.request_name(NAME)).unwrap();
     (music, state)
 }
 
@@ -1321,12 +1277,7 @@ fn a_look_alike_of_another_length_never_carries_the_last_recordings_position() {
 
     // Slow to answer, it moves to a one-minute recording of the same title, artists and album, a
     // third of the way in, and says what it now plays.
-    music
-        .object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap()
-        .get_mut()
-        .delay = Duration::from_millis(250);
+    with_player(&music, |player| player.delay = Duration::from_millis(250));
     change(&music, |p| {
         p.position = Some(20_000_000);
         p.length = Some(60_000_000);
@@ -1357,32 +1308,34 @@ fn scripted_player(
     answer: impl Fn(&str, u32) -> Option<Variant<'static>> + Send + 'static,
 ) -> (Connection, Receiver<Message>) {
     let music = Connection::session_at(bus);
-    let calls = zbus::blocking::MessageIterator::from(&music);
+    let mut calls = MessageStream::from(&music);
     let (held_tx, held) = mpsc::channel();
     let answering = music.clone();
     std::thread::spawn(move || {
-        let mut asked: HashMap<String, u32> = HashMap::new();
-        for call in calls.flatten() {
-            let header = call.header();
-            if header.member().map(|m| m.as_str()) != Some("Get") {
-                continue;
-            }
-            let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
-                continue;
-            };
-            let n = asked.entry(property.clone()).or_default();
-            *n += 1;
-            match answer(&property, *n) {
-                Some(value) => {
-                    let _ = answering.reply(&header, &value);
+        zbus::block_on(async move {
+            let mut asked: HashMap<String, u32> = HashMap::new();
+            while let Some(call) = next_message(&mut calls).await {
+                let header = call.header();
+                if header.member().map(|m| m.as_str()) != Some("Get") {
+                    continue;
                 }
-                None => {
-                    let _ = held_tx.send(call.clone());
+                let Ok((_, property)) = call.body().deserialize::<(String, String)>() else {
+                    continue;
+                };
+                let n = asked.entry(property.clone()).or_default();
+                *n += 1;
+                match answer(&property, *n) {
+                    Some(value) => {
+                        let _ = answering.reply(&header, &value).await;
+                    }
+                    None => {
+                        let _ = held_tx.send(call.clone());
+                    }
                 }
             }
-        }
+        })
     });
-    music.request_name(NAME).unwrap();
+    zbus::block_on(music.request_name(NAME)).unwrap();
     (music, held)
 }
 
@@ -1408,18 +1361,15 @@ fn a_position_read_before_a_seek_never_goes_out_after_it() {
         .expect("no beat asked where the track is");
 
     // The player seeks to 100 s, then gives the beat the 25 s it read before the seek.
-    music
-        .emit_signal(
-            None::<()>,
-            PLAYER_PATH,
-            "org.mpris.MediaPlayer2.Player",
-            "Seeked",
-            &(100_000_000i64,),
-        )
-        .unwrap();
-    music
-        .reply(&beat.header(), &Variant::from(25_000_000i64))
-        .unwrap();
+    zbus::block_on(music.emit_signal(
+        None::<()>,
+        PLAYER_PATH,
+        "org.mpris.MediaPlayer2.Player",
+        "Seeked",
+        &(100_000_000i64,),
+    ))
+    .unwrap();
+    zbus::block_on(music.reply(&beat.header(), &Variant::from(25_000_000i64))).unwrap();
     let after_seek = held.recv_timeout(SOON).expect("the seek asked nothing");
 
     // Until the player says where the seek went, the track runs on from 30 s.
@@ -1431,9 +1381,7 @@ fn a_position_read_before_a_seek_never_goes_out_after_it() {
             "a position read before the seek went out: {at} ms"
         );
     }
-    music
-        .reply(&after_seek.header(), &Variant::from(100_000_000i64))
-        .unwrap();
+    zbus::block_on(music.reply(&after_seek.header(), &Variant::from(100_000_000i64))).unwrap();
     app.snapshot_where(SOON, |s| position_ms(s).is_some_and(|at| at >= 100_000));
 }
 
@@ -1452,24 +1400,15 @@ fn a_beat_that_waited_on_a_slow_answer_reads_nothing_once_the_pc_locks() {
     rig.tablet_present();
     app.snapshot_where(SOON, |s| position_ms(s).is_some());
     let position_reads = || {
-        music
-            .object_server()
-            .interface::<_, Player>(PLAYER_PATH)
-            .unwrap()
-            .get()
-            .position_reads
-            .load(Ordering::SeqCst)
+        with_player(&music, |player| {
+            player.position_reads.load(Ordering::SeqCst)
+        })
     };
 
     // Each read of its rate and position now takes 1.5 s: a beat asks it, and the next beat
     // comes while that answer is still on its way.
     after_a_beat(&mut app);
-    music
-        .object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap()
-        .get_mut()
-        .delay = Duration::from_millis(1_500);
+    with_player(&music, |player| player.delay = Duration::from_millis(1_500));
     after_a_beat(&mut app);
     after_a_beat(&mut app);
     // Then the PC locks before the answer comes: Standby polls no player.
@@ -1507,13 +1446,9 @@ fn a_player_the_host_does_not_follow_is_never_asked_where_it_is() {
         title(s) == Some("Song A") && position_ms(s).is_some()
     });
     let position_reads = || {
-        other
-            .object_server()
-            .interface::<_, Player>(PLAYER_PATH)
-            .unwrap()
-            .get()
-            .position_reads
-            .load(Ordering::SeqCst)
+        with_player(&other, |player| {
+            player.position_reads.load(Ordering::SeqCst)
+        })
     };
 
     // The other player seeks, then signals its track and status at a new rate, and nobody asks
@@ -1559,15 +1494,14 @@ fn a_seek_goes_out_at_once_while_its_player_is_slow_to_answer() {
     app.snapshot_where(SOON, |s| position_ms(s) == Some(30_000));
     after_a_beat(&mut app);
 
-    music
-        .emit_signal(
-            None::<()>,
-            PLAYER_PATH,
-            "org.mpris.MediaPlayer2.Player",
-            "Seeked",
-            &(100_000_000i64,),
-        )
-        .unwrap();
+    zbus::block_on(music.emit_signal(
+        None::<()>,
+        PLAYER_PATH,
+        "org.mpris.MediaPlayer2.Player",
+        "Seeked",
+        &(100_000_000i64,),
+    ))
+    .unwrap();
     let question = held.recv_timeout(SOON).expect("the seek asked nothing");
     let line = app
         .next_line(Duration::from_millis(1_000))
@@ -1596,21 +1530,15 @@ fn a_seek_from_a_player_without_a_position_sends_none() {
     after_a_beat(&mut app);
 
     // It signals a seek, all the same, and is slow to say it has no position.
-    music
-        .object_server()
-        .interface::<_, Player>(PLAYER_PATH)
-        .unwrap()
-        .get_mut()
-        .delay = Duration::from_millis(1_500);
-    music
-        .emit_signal(
-            None::<()>,
-            PLAYER_PATH,
-            "org.mpris.MediaPlayer2.Player",
-            "Seeked",
-            &(100_000_000i64,),
-        )
-        .unwrap();
+    with_player(&music, |player| player.delay = Duration::from_millis(1_500));
+    zbus::block_on(music.emit_signal(
+        None::<()>,
+        PLAYER_PATH,
+        "org.mpris.MediaPlayer2.Player",
+        "Seeked",
+        &(100_000_000i64,),
+    ))
+    .unwrap();
     let deadline = Instant::now() + Duration::from_millis(1_200);
     while let Some(line) = app.next_line(deadline.saturating_duration_since(Instant::now())) {
         let snapshot = check_snapshot(&line);
@@ -1624,19 +1552,18 @@ fn a_seek_from_a_player_without_a_position_sends_none() {
 fn signal_rate(connection: &Connection, rate: f64) {
     let mut changed = HashMap::new();
     changed.insert("Rate".to_string(), Variant::from(rate));
-    connection
-        .emit_signal(
-            None::<()>,
-            PLAYER_PATH,
-            "org.freedesktop.DBus.Properties",
-            "PropertiesChanged",
-            &(
-                "org.mpris.MediaPlayer2.Player",
-                changed,
-                Vec::<String>::new(),
-            ),
-        )
-        .unwrap();
+    zbus::block_on(connection.emit_signal(
+        None::<()>,
+        PLAYER_PATH,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        &(
+            "org.mpris.MediaPlayer2.Player",
+            changed,
+            Vec::<String>::new(),
+        ),
+    ))
+    .unwrap();
 }
 
 /// A player earlier by name than the scripted one, playing First Song from 100 s.
@@ -1693,7 +1620,7 @@ fn a_player_no_longer_followed_is_not_asked_where_it_is_after_its_rate() {
         title(s) == Some("First Song") && position_ms(s).is_some()
     });
     let asked = position_reads.load(Ordering::SeqCst);
-    music.reply(&rate.header(), &Variant::from(1.0)).unwrap();
+    zbus::block_on(music.reply(&rate.header(), &Variant::from(1.0))).unwrap();
 
     assert_first_song_runs_on(&mut app, Duration::from_millis(1_500));
     assert_eq!(
@@ -1742,9 +1669,7 @@ fn a_player_no_longer_followed_is_not_asked_where_it_is_after_its_track() {
         rate_reads.load(Ordering::SeqCst),
         position_reads.load(Ordering::SeqCst),
     );
-    music
-        .reply(&track.header(), &metadata_titled("Song A"))
-        .unwrap();
+    zbus::block_on(music.reply(&track.header(), &metadata_titled("Song A"))).unwrap();
 
     assert_first_song_runs_on(&mut app, Duration::from_millis(1_500));
     assert_eq!(
@@ -1787,9 +1712,7 @@ fn a_position_read_before_its_player_stopped_being_followed_is_dropped() {
     // Song A's answer says 200 s.
     let first = first_player(&bus);
     app.snapshot_where(SOON, |s| title(s) == Some("First Song"));
-    music
-        .reply(&beat.header(), &Variant::from(200_000_000i64))
-        .unwrap();
+    zbus::block_on(music.reply(&beat.header(), &Variant::from(200_000_000i64))).unwrap();
     // The answer is dropped, and Song A asked again what it plays.
     wait_until("Song A was not asked again what it plays", || {
         status_reads.load(Ordering::SeqCst) >= 2
@@ -1843,9 +1766,7 @@ fn a_position_read_before_its_player_stopped_being_followed_is_dropped_though_it
         },
     );
     app.snapshot_where(SOON, |s| title(s) == Some("Last Song"));
-    music
-        .reply(&track.header(), &Variant::from(200_000_000i64))
-        .unwrap();
+    zbus::block_on(music.reply(&track.header(), &Variant::from(200_000_000i64))).unwrap();
 
     // Until it says where it is now, its track runs on from 30 s.
     let snapshot = app.snapshot_where(SOON, |s| title(s) == Some("Song A"));
@@ -1892,9 +1813,7 @@ fn a_stale_answer_that_says_its_player_plays_never_takes_the_follow_back() {
         },
     );
     app.snapshot_where(SOON, |s| title(s) == Some("Last Song"));
-    music
-        .reply(&track.header(), &Variant::from(200_000_000i64))
-        .unwrap();
+    zbus::block_on(music.reply(&track.header(), &Variant::from(200_000_000i64))).unwrap();
 
     // The whole answer is dropped: Song A never takes the follow back.
     let deadline = Instant::now() + Duration::from_millis(1_500);

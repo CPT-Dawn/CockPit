@@ -8,8 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
-use zbus::blocking::Connection;
-use zbus::zvariant::Value as Variant;
+use zbus::{Connection, Variant};
 
 use support::*;
 
@@ -83,22 +82,16 @@ fn serve_player(
     refuses: bool,
 ) -> (Connection, Arc<Mutex<Vec<&'static str>>>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let connection = zbus::blocking::connection::Builder::address(bus.address.as_str())
-        .unwrap()
-        .name(format!("org.mpris.MediaPlayer2.{name}"))
-        .unwrap()
-        .serve_at(
-            PLAYER_PATH,
-            Player {
-                status,
-                title,
-                calls: calls.clone(),
-                refuses,
-            },
-        )
-        .unwrap()
-        .build()
-        .unwrap();
+    let (name, player) = (
+        format!("org.mpris.MediaPlayer2.{name}"),
+        Player {
+            status,
+            title,
+            calls: calls.clone(),
+            refuses,
+        },
+    );
+    let connection = bus.connect(move |builder| builder.name(name).serve_at(PLAYER_PATH, player));
     (connection, calls)
 }
 

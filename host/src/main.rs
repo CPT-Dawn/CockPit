@@ -4,6 +4,7 @@
 mod adb;
 mod alerts;
 mod art;
+mod bus;
 mod camera;
 mod command;
 mod config;
