@@ -17,6 +17,7 @@ concurrency:
 jobs:
   host:
     name: host and contract
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       # This repo uses SHA-256 object IDs, which actions/checkout can't fetch.
@@ -41,6 +42,7 @@ jobs:
 
   app:
     name: app JVM tests
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       # This repo uses SHA-256 object IDs, which actions/checkout can't fetch.
@@ -62,6 +64,7 @@ jobs:
 
   scripts:
     name: deploy script
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       # This repo uses SHA-256 object IDs, which actions/checkout can't fetch.
