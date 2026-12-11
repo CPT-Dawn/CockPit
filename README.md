@@ -14,6 +14,7 @@ The PC sends one line of JSON every two seconds, and the tablet does all the dra
 [![Host](https://img.shields.io/badge/host-rust-orange?style=flat-square&logo=rust)](host)
 [![App](https://img.shields.io/badge/app-kotlin%20%C2%B7%20compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](android)
 [![Android](https://img.shields.io/badge/android-8.1-3DDC84?style=flat-square&logo=android&logoColor=white)](android)
+[![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue?style=flat-square)](#licence)
 
 [What's on it](#whats-on-the-glass) · [How it works](#how-it-works) · [Setup](docs/setup.md) · [Contract](contract/README.md) · [Glossary](GLOSSARY.md)
 
@@ -92,3 +93,9 @@ This runs what CI runs on every pull request: the Host's fmt, clippy and tests, 
 | [Contract](contract/README.md) | The wire format, versions, and every reading a Snapshot carries |
 | [Glossary](GLOSSARY.md) | Host, Snapshot, Link, Standby, Control and the rest |
 | [Decisions](docs/adr/) | Why the tablet renders and the PC only sends |
+
+## Licence
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT licence](LICENSE-MIT), at your option.
+
+The fonts in [`android/fonts`](android/fonts) keep their own licences, which [its README](android/fonts/README.md) lists.
