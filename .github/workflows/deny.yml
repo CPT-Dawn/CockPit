@@ -29,9 +29,13 @@ jobs:
     # A fresh advisory should not block an unrelated pull request.
     continue-on-error: ${{ matrix.checks == 'advisories' && github.event_name == 'pull_request' }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # This repo uses SHA-256 object IDs, which actions/checkout can't fetch.
+      - name: checkout
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth=1 origin "${{ github.ref }}"
+          git checkout -q --detach FETCH_HEAD
 
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
