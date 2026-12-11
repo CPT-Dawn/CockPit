@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
         present = ::present,
         fall = { down ->
             veil.animate().cancel()
+            riseDue = false
             veil.animate().alpha(1f).setStartDelay(0).setDuration(((1f - veil.alpha) * FALL_MILLIS).toLong())
                 .setInterpolator(AccelerateInterpolator()).withEndAction(down).start()
         },
@@ -188,7 +189,7 @@ class MainActivity : ComponentActivity() {
             setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(stillScreen, telemetry, controls = controls) } }
         }
         val live = ComposeView(this).apply {
-            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(screen, telemetry, scrim, controls) } }
+            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(shown, telemetry, scrim, controls) } }
         }
         setContentView(FrameLayout(this).apply {
             addView(still)
