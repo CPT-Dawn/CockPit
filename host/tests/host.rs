@@ -291,6 +291,38 @@ fn reports_each_cores_load_from_two_proc_stat_samples() {
 }
 
 #[test]
+fn a_reading_too_soon_for_proc_stat_to_move_repeats_the_last_loads() {
+    let rig = Rig::new();
+    let host = rig.start();
+    let mut app = host.app();
+    rig.tablet_present();
+    app.next_snapshot();
+
+    rig.write_proc("stat", STAT_B);
+    let mut snapshot = app.next_snapshot();
+    for _ in 0..2 {
+        if snapshot["system"]["cpu"]["load_percent"].as_f64() == Some(75.0) {
+            break;
+        }
+        snapshot = app.next_snapshot();
+    }
+    assert_eq!(
+        snapshot["system"]["cpu"]["load_percent"], 75.0,
+        "{snapshot}"
+    );
+
+    // /proc/stat stays as it was, as it does over the few ms between a beat and the news of a
+    // track paused: the loads stay what they were, never absent.
+    let next = app.next_snapshot();
+    assert_eq!(next["system"]["cpu"]["load_percent"], 75.0, "{next}");
+    assert_eq!(
+        next["system"]["cpu"]["core_load_percent"],
+        serde_json::json!([100.0, 50.0]),
+        "{next}"
+    );
+}
+
+#[test]
 fn reports_uptime_in_whole_seconds() {
     let rig = Rig::new();
     let host = rig.start();
