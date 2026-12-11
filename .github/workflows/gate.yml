@@ -58,7 +58,7 @@ jobs:
           java-version: "17"
       # Pushes to main save the Gradle cache, and PR runs restore it read-only. That cache holds
       # Robolectric's android-all jars too (android/app/build.gradle.kts), so PR runs don't fetch them.
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - uses: oven-sh/setup-bun@v2
       - run: bun run gate:app
 
