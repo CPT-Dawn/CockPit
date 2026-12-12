@@ -2,6 +2,8 @@
 
 Every flaky failure seen in CI or locally, newest first: the date, what failed, why, and what was done.
 
+- 2026-12-12 · CI "cargo-deny advisories" on PR #103, run 48905420618 · the job failed before it ran: building cargo-deny-action's Docker image, `curl --silent` of the cargo-deny release tarball from GitHub fed `tar` something that was not a gzip ("Error is not recoverable"). Not related to the change (#103 touched only `host/src/measure.rs` and a test); the same job passed on main minutes earlier. The pushed flake entry reran it.
+
 - 2026-12-08 · CI "app JVM tests" on PR #83 (#82), run 48079787949 · `GraphTest` and `StrokesTest` (14 tests) failed in their class fixture: Robolectric's `MavenArtifactFetcher.java:129` got an `IOException` from `HttpURLConnection`. This is the fourth failure of this artifact download. Not related to the change (#82 touched only `host/` and `contract/README.md`). The pushed flake entry reran the job. The lasting fix logged below, caching that jar where PR runs can read it, is still open.
   - Fixed in #84: the download was the `android-all-instrumented` jars, which Robolectric fetched itself at test time, outside Gradle's cache. `android/app/build.gradle.kts` now has Gradle resolve them, so they ride in the Gradle cache that main's runs save and PR runs restore, and the unit tests run Robolectric offline (`robolectric.offline`) from the copy in `app/build/robolectric-jars`. Robolectric no longer goes to Maven Central at all. A Robolectric upgrade, or a test on a new SDK, needs its jar added to that list; the test fails with "Unable to locate dependency" until it is.
 
