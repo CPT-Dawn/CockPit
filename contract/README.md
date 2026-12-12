@@ -40,7 +40,7 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 ## The bar feed
 
 - The Host runs `factory cockpit --json` while the tablet is present, at most once every 30 s, and ends a run that takes longer than its `feed_timeout_seconds` (30 by default). It never starts a run while one runs.
-- `bar_feed.feed` is the factory's document as it printed it, with only the whitespace between tokens taken out: same keys, same order, same numbers. The factory owns its shape; the app reads chips (`glance`) and `sections` of version 1, which `factory bar` printed, of version 2 and of version 3 (both below), and ignores what it does not know: a row of an unknown `kind` is skipped, and an unknown or missing tone reads as muted.
+- `bar_feed.feed` is the factory's document as it printed it, with only the whitespace between tokens taken out: same keys, same order, same numbers. The factory owns its shape; the app reads chips (`glance`) and `sections` of version 1, which `factory bar` printed, of version 2, of version 3 and of version 4 (all below), and ignores what it does not know: a row of an unknown `kind` is skipped, and an unknown or missing tone reads as muted.
 - A run that fails, times out or prints no JSON object leaves the last good feed in place with `bar_feed.stale` set; the next good run clears it. Until a run has succeeded there is no `bar_feed`.
 - A meter row's `until` is when its usage window resets; the app counts down to it in hours and minutes (`62h 14m`, rounded up), once a minute on its own clock.
 
@@ -62,6 +62,15 @@ The Host sends Snapshots to the app; this folder is what both sides agree on, an
 - The Docket counts the owner's open issues and PRs across all their repos except archived ones and forks, and names none: no title, author or link. `yours` holds what waits on the owner (`triage`: needs-triage or unlabelled issues; `build`: ready-for-human issues; `review`: non-draft PRs no lead holds) and how many of those kinds opened and closed today (`opened_today`, `closed_today`, since local midnight); `agents` holds the ready-for-agent issues (`waiting`, and `in_progress` when a lead holds one) and its own `opened_today` and `closed_today`; `parked` counts needs-info issues; wontfix is left out. `repos` names at most three of the busiest repos, busiest first, as `owner/name` in GitHub's forms, each with its `yours` and `agents` counts, at least one above 0. Every count is a whole number from 0 to 9999; the factory sends 9999 for more, so every count fits its place on the CockPit.
 - The Docket has no chip and no tone: a pile of work is never an Alert, and the app draws Yours in mint and Agents' in cyan, never amber or red. Like any section it carries an `error` when it could not be read, with its last known counts and `stale_since`, or with no counts at all; a Docket read whole carries every count.
 - The rest is version 2's: every object closed, every title fixed, every row label from its section's set, every text in its one form, so the schema still leaves no room for a holder, slot owner or waiter.
+
+## The cockpit feed, version 4
+
+- `cockpit-feed.v4.schema.json` is the factory's feed of version 4 (JSON Schema 2020-12), which `factory cockpit --json` prints once the factory switches, and the Host relays as `bar_feed.feed` as it does every feed. CockPit owns it and Factory pins a copy, as with versions 2 and 3. Its examples are in `examples/cockpit-feed-v4`, each a v3 example ported; `examples/cockpit-feed-v4-refused` holds documents it must refuse: the v3 set ported, one that still carries a Leads section and one whose Docket still counts agents in progress. `examples/v1/cockpit-feed-v4.json` is a Snapshot that relays its `full.json`.
+- It is version 3 changed in two ways, because the factory has run no leads since it retired its lead layer (ADR 0003), so both parts would always be 0. It is a new version because version 3 requires both, so a feed without them is no v3 feed.
+- Its sections are Systems, Queue, Harnesses, Lab, CI and Docket, each exactly once: the Leads section and its chip are gone.
+- The Docket's `agents` holds `waiting` (the ready-for-agent issues), `opened_today` and `closed_today`, and no `in_progress`. `yours.review` counts every open PR that is not a draft.
+- The rest is version 3's: every object closed, every title fixed, every row label from its section's set, every text in its one form, so the schema still leaves no room for a holder, slot owner or waiter.
+- The app ships first. It reads versions 2, 3 and 4 alike: a feed without a Leads section stacks Queue, Lab and Systems in the Factory panel, and a Docket without `in_progress` shows Agents' as its waiting issues alone. Factory switches to version 4 once the tablet runs that app; until then it sends version 3 with its Leads counts at 0.
 
 ## Fans
 
