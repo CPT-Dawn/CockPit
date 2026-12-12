@@ -38,6 +38,30 @@ class LightsTest {
         assertEquals(listOf(1, 2, 5, 0, 4), feedPlaces(v2).getValue(Spot.FACTORY).map { it.index })
     }
 
+    /** The cockpit feed v4's sections, in the factory's order: v3's without the Leads, the Docket kept out as the app keeps it. */
+    private val v4 = listOf(
+        section("systems", "docker", "stacks"),
+        section("queue", "waiting", "oldest"),
+        section("harnesses", "claude 5h", "claude weekly"),
+        section("lab", "slots", "phones"),
+        section("ci", "OWNER/REPO"),
+    )
+
+    @Test
+    fun aFeedWithoutLeadsStacksQueueLabAndSystemsWithNoPlaceLeftForThem() {
+        val places = feedPlaces(v4)
+        assertEquals(
+            mapOf(Spot.HARNESSES to listOf("harnesses"), Spot.FACTORY to listOf("queue", "lab", "systems"), Spot.CI to listOf("ci")),
+            places.mapValues { (_, sections) -> sections.map { it.value.id } },
+        )
+        assertEquals(listOf(1, 3, 0), places.getValue(Spot.FACTORY).map { it.index })
+        // Each Alert lights the section it names, by its place in this feed: no light falls on a missing Leads.
+        val lit = lights(listOf(Alert(Tone.CRITICAL, "queue 40", "glance:queue"), Alert(Tone.WARN, "lab phones", "feed:lab:phones")), feed(v4))
+        assertEquals(mapOf(Spot.FACTORY to Tone.CRITICAL), lit.panels)
+        assertEquals(mapOf(1 to Tone.CRITICAL, 3 to Tone.WARN), lit.sections)
+        assertEquals(mapOf((3 to 1) to Tone.WARN), lit.rows)
+    }
+
     @Test
     fun theBarFeedsOwnHarnessSectionsGoToTheHarnessesPanel() {
         val v1 = listOf(section("claude", "5h"), section("factory", "lead-a"), section("ci", "runners"), section("agy", "5h"), section("codex", "5h"))

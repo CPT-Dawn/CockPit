@@ -20,7 +20,10 @@ fun feedSpot(id: String): Spot =
         else -> Spot.FACTORY
     }
 
-/** How the Factory panel stacks its sections; any other (the v2 Host section, the bar feed's own) follows in the feed's order. */
+/**
+ * How the Factory panel stacks its sections; any other (the v2 Host section, the bar feed's own) follows in the feed's order.
+ * A section the feed lacks (feed v4 has no Leads) takes no place: the rest close up.
+ */
 private val FACTORY_STACK = listOf("leads", "queue", "lab", "systems")
 
 /** The feed's sections by the panel that shows them, each with its place in the feed; a panel with none is left out. */

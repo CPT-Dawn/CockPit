@@ -441,6 +441,46 @@ class FullViewTest {
     }
 
     @Test
+    fun theCockpitFeedV4ShowsNoLeadsAndADocketWithoutAgentsInProgress() {
+        val turns = overTurns(readings("v1/cockpit-feed-v4.json"), 3) { it.shown() }
+        val texts = turns.flatten().map { it.text }
+        val expected = listOf(
+            "DOCKET", "3 PARKED", "YOURS", "9", "4 triage", "2 build", "3 review", "2 opened · 5 closed", "TODAY",
+            // Agents' are the waiting issues alone.
+            "AGENTS'", "6", "6 waiting", "3 opened · 4 closed",
+            "QUEUE", "LAB", "SYSTEMS", "CI", "OWNER/REPO", "31 others green",
+        )
+        assertEquals(emptyList<String>(), expected.filterNot { it in texts })
+        assertEquals(emptyList<String>(), texts.filter { it == "LEADS" || it.endsWith("in progress") || it == "Waiting for the factory" })
+        assertTrue("Agents' total sits in the Docket in cyan", turns.first().any { it.text == "6" && it.bounds?.let { b -> E.docket.holds(b) } == true && it.color.copy(alpha = 1f) == Palette.cyan })
+    }
+
+    @Test
+    fun aV4DocketsSplitBarHasNoInProgressPart() {
+        val audit = laidOut(readings("v1/cockpit-feed-v4.json"))
+        assertTrue(audit.marks().toString(), "docket:bar:4,2,3:6" in audit.marks())
+    }
+
+    @Test
+    fun aFeedWithoutLeadsStacksQueueWhereTheLeadsStoodWithNoGap() {
+        val (v3, v4) = each(readings("v1/cockpit-feed-v3.json"), readings("v1/cockpit-feed-v4.json")) { audit -> listOf("LEADS", "QUEUE", "LAB", "SYSTEMS").associateWith { audit.bounds(it) } }
+        assertEquals(null, v4["LEADS"])
+        // Queue opens the Factory panel, where v3's Leads stood, and Lab and Systems follow it.
+        assertEquals(v3.getValue("LEADS")!!.top, v4.getValue("QUEUE")!!.top, 1f)
+        for (title in listOf("QUEUE", "LAB", "SYSTEMS")) assertTrue("$title in Factory", v4[title]?.let { E.factory.holds(it) } == true)
+        assertTrue(v4.getValue("QUEUE")!!.top < v4.getValue("LAB")!!.top && v4.getValue("LAB")!!.top < v4.getValue("SYSTEMS")!!.top)
+    }
+
+    @Test
+    fun everyV4ExampleLaysOutWhole() {
+        val examples = listOf("full.json", "ci-all-green.json", "daemon-down.json", "docket-longest.json", "docket-stale.json")
+        val shown = each(*examples.map(::withFeedV4).toTypedArray()) { audit -> docketTexts(audit).map { it.text } }
+        // At its longest, the Docket still shows every count whole.
+        assertEquals(emptyList<String>(), listOf("29997", "9999", "9999 waiting", "9999 PARKED").filterNot { it in shown[3] })
+        assertEquals(emptyList<String>(), shown.flatten().filter { it.endsWith("in progress") })
+    }
+
+    @Test
     fun aRepoTileNamesItsOwnerOnlyWhenAnotherShownRepoSharesItsName() {
         val json = File(contract, "examples/v1/cockpit-feed-v3.json").readText()
         val shared = json.replace(""""repo": "OWNER/THIRD-REPO"""", """"repo": "ANOTHER-OWNER/repo"""")

@@ -10,10 +10,11 @@ import kotlinx.serialization.json.doubleOrNull
 
 /**
  * The feed versions this app reads: 1, `factory bar`'s; 2, `factory cockpit`'s, which keeps 1's
- * shape; and 3, which drops 2's Host section, counts CI's green repos, its jobs and its runners, and
- * adds the Docket (see contract/README.md). CockPit owns the contract; the factory makes the feed.
+ * shape; 3, which drops 2's Host section, counts CI's green repos, its jobs and its runners, and
+ * adds the Docket; and 4, which drops 3's Leads section and the Docket's agents in progress (see
+ * contract/README.md and ADR 0003). CockPit owns the contract; the factory makes the feed.
  */
-val FEED_VERSIONS = setOf(1.0, 2.0, 3.0)
+val FEED_VERSIONS = setOf(1.0, 2.0, 3.0, 4.0)
 
 /** The factory's judgment of a chip or row, in the bar feed's own words. */
 enum class Tone { OK, BUSY, WARN, CRITICAL, MUTED }
@@ -45,9 +46,9 @@ data class Docket(val counts: Counts?, val error: String? = null, val staleSince
         val total: Int get() = triage + build + review
     }
 
-    /** What is queued for the agents, and how much of it opened and closed today. */
-    data class Agents(val waiting: Int, val inProgress: Int, val openedToday: Int, val closedToday: Int) {
-        val total: Int get() = waiting + inProgress
+    /** What is queued for the agents, and how much of it opened and closed today; [inProgress] null from feed v4 on, which counts none. */
+    data class Agents(val waiting: Int, val inProgress: Int?, val openedToday: Int, val closedToday: Int) {
+        val total: Int get() = waiting + (inProgress ?: 0)
     }
 
     /** One of the busiest repos, [repo] as owner/name, with its Yours and Agents' counts. */
@@ -147,7 +148,8 @@ data class Track(
 internal fun barFeed(barFeed: JsonObject): BarFeed? {
     val stale = (barFeed["stale"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: return null
     val feed = barFeed["feed"] as? JsonObject ?: return null
-    if (feed.number("version")?.doubleOrNull !in FEED_VERSIONS) return null
+    val version = feed.number("version")?.doubleOrNull
+    if (version !in FEED_VERSIONS) return null
     // Rows are named over every section and row the Host walked, read or not, so a row the app
     // cannot read never shifts the names of those after it.
     val names = SourceNames()
@@ -156,7 +158,8 @@ internal fun barFeed(barFeed: JsonObject): BarFeed? {
     var docket: Docket? = null
     for (raw in feed["sections"] as? JsonArray ?: JsonArray(emptyList())) {
         if (raw is JsonObject && raw.text("id") == "docket") {
-            docket = docket ?: readDocket(raw)
+            // Feed v3 counts the agents' issues in progress; v4 has none to count.
+            docket = docket ?: readDocket(raw, countsInProgress = version == 3.0)
             continue
         }
         val read = (raw as? JsonObject)?.let(::section)
@@ -176,7 +179,7 @@ internal fun barFeed(barFeed: JsonObject): BarFeed? {
     )
 }
 
-private fun readDocket(docket: JsonObject): Docket {
+private fun readDocket(docket: JsonObject, countsInProgress: Boolean): Docket {
     fun JsonObject.group(key: String): JsonObject? = this[key] as? JsonObject
     val counts = run {
         val yours = docket.group("yours") ?: return@run null
@@ -191,7 +194,7 @@ private fun readDocket(docket: JsonObject): Docket {
             ),
             agents = Docket.Agents(
                 waiting = agents.count("waiting") ?: return@run null,
-                inProgress = agents.count("in_progress") ?: return@run null,
+                inProgress = if (countsInProgress) agents.count("in_progress") ?: return@run null else null,
                 openedToday = agents.count("opened_today") ?: return@run null,
                 closedToday = agents.count("closed_today") ?: return@run null,
             ),
