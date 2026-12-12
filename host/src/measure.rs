@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -15,11 +15,35 @@ struct CpuTimes {
     total: u64,
 }
 
-/// One `/proc/stat` sample: the aggregate line and each core's line, in the file's order.
+/// One `/proc/stat` sample: the aggregate line and each core's line, in the file's order, and
+/// when it was taken.
 #[derive(Clone, Debug)]
 struct CpuSample {
     all: CpuTimes,
     cores: Vec<(String, CpuTimes)>,
+    at: Instant,
+}
+
+/// The shortest window a load or a rate is taken over. A reading the Host takes out of turn, for
+/// news such as a track paused, can come milliseconds after the last: the kernel's counters move
+/// in ticks of 10 ms, so over such a window a load is nothing or one tick's worth and a rate a
+/// spike. Such a reading gives the last window's loads and rates and leaves the baseline as it
+/// was. Below the shortest cadence, so every beat closes a window.
+const MIN_WINDOW: Duration = Duration::from_millis(80);
+
+/// The loads over the last closed window: the whole CPU's and each core's.
+#[derive(Default)]
+struct CpuLoads {
+    all: Option<f64>,
+    cores: Option<Vec<f64>>,
+}
+
+/// The rates over the last closed window: the network's (in, out) and each block device's (read,
+/// written), by device.
+#[derive(Default)]
+struct LastRates {
+    network: Option<(f64, f64)>,
+    disks: HashMap<String, (f64, f64)>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -117,10 +141,12 @@ pub struct Meter {
     proc_dir: PathBuf,
     sys_dir: PathBuf,
     last_cpu: Option<CpuSample>,
+    loads: CpuLoads,
     /// The hwmon file with the CPU's temperature, found once when measuring starts.
     cpu_sensor: Option<PathBuf>,
     gpu: GpuReader,
     baseline: Option<Baseline>,
+    rates: LastRates,
     /// The files whose last read failed, so each failure is logged once.
     failing: HashSet<String>,
 }
@@ -133,9 +159,11 @@ impl Meter {
             proc_dir: root.join("proc"),
             sys_dir: root.join("sys"),
             last_cpu: None,
+            loads: CpuLoads::default(),
             cpu_sensor: None,
             gpu: GpuReader::open(gpu),
             baseline: None,
+            rates: LastRates::default(),
             failing: HashSet::new(),
         };
         meter.last_cpu = meter.cpu_times();
@@ -148,12 +176,22 @@ impl Meter {
         let temperature_celsius = self.cpu_temperature();
         let cpu = match self.cpu_times() {
             Some(now) => {
-                let before = self.last_cpu.replace(now.clone());
+                // A window too short, or one the kernel's counters never moved in, says nothing.
+                let closes = self.last_cpu.as_ref().is_none_or(|b| {
+                    now.at.duration_since(b.at) >= MIN_WINDOW && now.all.total != b.all.total
+                });
+                if closes {
+                    let before = self.last_cpu.replace(now.clone());
+                    self.loads = CpuLoads {
+                        all: before.as_ref().and_then(|b| load_percent(b.all, now.all)),
+                        cores: before
+                            .as_ref()
+                            .and_then(|b| core_loads(&b.cores, &now.cores)),
+                    };
+                }
                 Some(Cpu {
-                    load_percent: before.as_ref().and_then(|b| load_percent(b.all, now.all)),
-                    core_load_percent: before
-                        .as_ref()
-                        .and_then(|b| core_loads(&b.cores, &now.cores)),
+                    load_percent: self.loads.all,
+                    core_load_percent: self.loads.cores.clone(),
                     temperature_celsius,
                 })
             }
@@ -218,8 +256,9 @@ impl Meter {
         fraction.ok()
     }
 
-    /// Reads the byte counters and turns them into rates against the baseline. A sample on
-    /// which the clock has not moved gives no rates and leaves the baseline as it was.
+    /// Reads the byte counters and turns them into rates against the baseline. A sample less
+    /// than [`MIN_WINDOW`] after the baseline gives the last window's rates and leaves the
+    /// baseline as it was.
     fn counters(&mut self, uptime: Option<f64>) -> Rates {
         let now = Baseline {
             at: Clock {
@@ -234,24 +273,47 @@ impl Meter {
             .as_ref()
             .map(|before| now.at.seconds_since(before.at));
         let before = match elapsed {
-            Some(seconds) if seconds > 0.0 => self.baseline.take().map(|b| (b, seconds)),
+            Some(seconds) if seconds >= MIN_WINDOW.as_secs_f64() => {
+                self.baseline.take().map(|b| (b, seconds))
+            }
             _ => None,
         };
-        let net_rates = before.as_ref().and_then(|(before, seconds)| {
-            total_rate(before.net.as_ref()?, now.net.as_ref()?, *seconds)
-        });
-        let disks = self.disks().map(|disks| {
+        // Only a window that closed moves the rates on; any other sample repeats the last.
+        let closes = before.is_some() || self.baseline.is_none();
+        let net_rates = if closes {
+            let rates = before.as_ref().and_then(|(before, seconds)| {
+                total_rate(before.net.as_ref()?, now.net.as_ref()?, *seconds)
+            });
+            self.rates.network = rates;
+            rates
+        } else {
+            self.rates.network
+        };
+        let disks = self.disks();
+        let last = &mut self.rates.disks;
+        if closes {
+            last.clear();
+        }
+        let disks = disks.map(|disks| {
             disks
                 .into_iter()
                 .map(|(device, mut disk)| {
-                    let io = before.as_ref().and_then(|(before, seconds)| {
-                        one_rate(
-                            before.disks.as_ref()?,
-                            now.disks.as_ref()?,
-                            &device,
-                            *seconds,
-                        )
-                    });
+                    let io = if closes {
+                        let io = before.as_ref().and_then(|(before, seconds)| {
+                            one_rate(
+                                before.disks.as_ref()?,
+                                now.disks.as_ref()?,
+                                &device,
+                                *seconds,
+                            )
+                        });
+                        if let Some(io) = io {
+                            last.insert(device.clone(), io);
+                        }
+                        io
+                    } else {
+                        last.get(&device).copied()
+                    };
                     disk.read_bytes_per_second = io.map(|r| r.0);
                     disk.write_bytes_per_second = io.map(|r| r.1);
                     disk
@@ -609,7 +671,11 @@ fn parse_stat(text: &str) -> Option<CpuSample> {
             Some((name, parse_cpu_line(l)?))
         })
         .collect();
-    Some(CpuSample { all, cores })
+    Some(CpuSample {
+        all,
+        cores,
+        at: Instant::now(),
+    })
 }
 
 /// Each core's load between two samples, or None when the samples do not list the same cores
