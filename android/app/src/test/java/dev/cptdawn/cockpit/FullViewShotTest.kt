@@ -125,6 +125,19 @@ class FullViewShotTest {
         save("full-view-docket" + (example?.removeSuffix(".json")?.let { "-$it" } ?: "")) { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
     }
 
+    /**
+     * The cockpit feed v4: no Leads in the Factory panel, and Agents' as their waiting issues alone.
+     * COCKPIT_SHOT_FEED names another v4 example to show.
+     */
+    @Test
+    fun theFullViewWithTheFeedV4() {
+        assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
+        val example = System.getenv("COCKPIT_SHOT_FEED")
+        val readings = if (example == null) readings("v1/cockpit-feed-v4.json") else withFeedV4(example)
+        val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
+        save("full-view-v4" + (example?.removeSuffix(".json")?.let { "-$it" } ?: "")) { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
+    }
+
     /** Standby with the Lab's glance as the factory sends it. */
     @Test
     fun standbyAsAPicture() {

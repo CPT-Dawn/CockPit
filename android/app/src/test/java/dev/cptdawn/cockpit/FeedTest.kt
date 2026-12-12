@@ -133,7 +133,7 @@ class FeedTest {
     @Test
     fun aFeedOfAnotherVersionIsNotRead() {
         val line = """{"version": 1, "generated_at": "2026-12-06T18:00:00Z", "system": {},
-            "bar_feed": {"stale": false, "feed": {"version": 4, "glance": [{"id": "a", "label": "a", "text": "1", "tone": "ok"}], "sections": []}}}"""
+            "bar_feed": {"stale": false, "feed": {"version": 5, "glance": [{"id": "a", "label": "a", "text": "1", "tone": "ok"}], "sections": []}}}"""
 
         assertNull((Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings).feed)
     }
@@ -173,6 +173,52 @@ class FeedTest {
         assertEquals(8, feed.docket!!.counts!!.agents.total)
         // Its rows keep the Host's names: the CI row is still the one its Alert names.
         assertEquals(mapOf((5 to 0) to Tone.CRITICAL), lights(listOf(Alert(Tone.CRITICAL, "CI OWNER/REPO red", "feed:ci:OWNER/REPO")), feed).rows)
+    }
+
+    @Test
+    fun aSnapshotCarryingTheCockpitFeedV4ReadsNoLeadsAndADocketWithoutAgentsInProgress() {
+        val feed = readings("v1/cockpit-feed-v4.json").feed!!
+
+        assertEquals(listOf("systems", "queue", "harnesses", "lab", "ci"), feed.chips.map { it.id })
+        assertEquals(listOf("Systems", "Queue", "Harnesses", "Lab", "CI"), feed.sections.map { it.title })
+        assertEquals(
+            Docket.Counts(
+                yours = Docket.Yours(triage = 4, build = 2, review = 3, openedToday = 2, closedToday = 5),
+                agents = Docket.Agents(waiting = 6, inProgress = null, openedToday = 3, closedToday = 4),
+                parked = 3,
+                repos = listOf(Docket.Repo("OWNER/REPO", 4, 5), Docket.Repo("OWNER/OTHER-REPO", 3, 2), Docket.Repo("OWNER/THIRD-REPO", 2, 1)),
+            ),
+            feed.docket!!.counts,
+        )
+        // Agents' are the waiting issues alone.
+        assertEquals(6, feed.docket.counts!!.agents.total)
+        // One fewer section before CI, and its row is still the one its Alert names.
+        assertEquals(mapOf((4 to 0) to Tone.CRITICAL), lights(listOf(Alert(Tone.CRITICAL, "CI OWNER/REPO red", "feed:ci:OWNER/REPO")), feed).rows)
+
+        // A v4 feed that sends in_progress anyway still counts none; a v3 one keeps it.
+        assertNull(withFeedV4Docket("agents", "in_progress", 2).feed!!.docket!!.counts!!.agents.inProgress)
+        assertEquals(2, readings("v1/cockpit-feed-v3.json").feed!!.docket!!.counts!!.agents.inProgress)
+
+        val stale = withFeedV4("docket-stale.json").feed!!.docket!!
+        assertEquals("github unreachable", stale.error)
+        assertEquals(6, stale.counts!!.agents.total)
+        assertEquals(Docket(counts = null, error = "daemon down"), withFeedV4("daemon-down.json").feed!!.docket)
+        val longest = withFeedV4("docket-longest.json").feed!!.docket!!.counts!!
+        assertEquals(29997, longest.yours.total)
+        assertEquals(9999, longest.agents.total)
+    }
+
+    @Test
+    fun aV3DocketWithoutAgentsInProgressHasNoCounts() {
+        val snapshot = Json.parseToJsonElement(File(contract, "examples/v1/cockpit-feed-v3.json").readText()).jsonObject
+        val barFeed = snapshot.getValue("bar_feed").jsonObject
+        val feed = barFeed.getValue("feed").jsonObject
+        val sections = (feed.getValue("sections") as JsonArray).map { section ->
+            val s = section.jsonObject
+            if (s["id"] != JsonPrimitive("docket")) section else JsonObject(s + ("agents" to JsonObject(s.getValue("agents").jsonObject - "in_progress")))
+        }
+        val line = JsonObject(snapshot + ("bar_feed" to JsonObject(barFeed + ("feed" to JsonObject(feed + ("sections" to JsonArray(sections))))))).toString()
+        assertNull((Screen.LinkLost.after(LinkEvent.Line(line)) as Screen.Readings).feed!!.docket!!.counts)
     }
 
     @Test

@@ -90,14 +90,21 @@ fn relays_the_cockpit_feed_v2_and_alerts_its_critical_rows() {
     );
 }
 
-/// The contract's v3 examples, as `factory cockpit --json` prints them: each relayed as it came, the
-/// Docket raising no Alert however long it is, and the critical CI and Systems rows alerting as in v2.
+/// The contract's v3 and v4 examples, as `factory cockpit --json` prints them: each relayed as it
+/// came, the Docket raising no Alert however long it is, and the critical CI and Systems rows alerting
+/// as in v2.
 #[test]
-fn relays_the_cockpit_feed_v3_unchanged_and_the_docket_raises_no_alert() {
-    for name in ["full.json", "docket-longest.json"] {
+fn relays_the_cockpit_feed_v3_and_v4_unchanged_and_the_docket_raises_no_alert() {
+    for (folder, name) in [
+        ("cockpit-feed-v3", "full.json"),
+        ("cockpit-feed-v3", "docket-longest.json"),
+        ("cockpit-feed-v4", "full.json"),
+        ("cockpit-feed-v4", "docket-longest.json"),
+    ] {
+        let name = format!("{folder}/{name}");
         let rig = Rig::new();
         rig.use_fake_factory();
-        let example = contract_dir().join("examples/cockpit-feed-v3").join(name);
+        let example = contract_dir().join("examples").join(&name);
         std::fs::copy(&example, rig.factory_dir().join("feed.json")).unwrap();
         let expected: Value =
             serde_json::from_str(&std::fs::read_to_string(&example).unwrap()).unwrap();
@@ -120,7 +127,7 @@ fn relays_the_cockpit_feed_v3_unchanged_and_the_docket_raises_no_alert() {
             feed_alerts.iter().all(|s| !s.contains("docket")),
             "{name}: {feed_alerts:?}"
         );
-        if name == "full.json" {
+        if name.ends_with("/full.json") {
             assert_eq!(
                 feed_alerts,
                 vec!["feed:systems:docker", "feed:ci:OWNER/REPO"],

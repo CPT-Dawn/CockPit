@@ -288,7 +288,7 @@ private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
             DocketGroup("Yours", yours.total, listOf("${yours.triage} triage", "${yours.build} build", "${yours.review} review"), Palette.mint, fade, end = false)
             Spacer(Modifier.weight(1f))
             Spacer(Modifier.width(SIDE_GAP))
-            DocketGroup("Agents'", agents.total, listOf("${agents.waiting} waiting", "${agents.inProgress} in progress"), Palette.cyan, fade, end = true)
+            DocketGroup("Agents'", agents.total, listOfNotNull("${agents.waiting} waiting", agents.inProgress?.let { "$it in progress" }), Palette.cyan, fade, end = true)
         }
         // Today's counts under each side, the word between them once.
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -302,7 +302,7 @@ private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
             Txt("${agents.openedToday} opened · ${agents.closedToday} closed", today)
         }
         Spacer(Modifier.height(8.dp))
-        SplitBar(listOf(yours.triage, yours.build, yours.review), listOf(agents.waiting, agents.inProgress), fade)
+        SplitBar(listOf(yours.triage, yours.build, yours.review), listOfNotNull(agents.waiting, agents.inProgress), fade)
         Spacer(Modifier.height(10.dp))
         // The tiles share the room the panel has left, so a Docket of short names fills it and one of long names still fits.
         val most = counts.repos.maxOfOrNull { it.yours + it.agents } ?: 0

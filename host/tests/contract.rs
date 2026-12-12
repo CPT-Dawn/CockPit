@@ -767,45 +767,67 @@ fn the_schema_takes_a_tracks_position_and_length_only_as_whole_ms_and_a_rate_wit
     }
 }
 
-// The cockpit feed, version 3: version 2 without the Host section, with CI's green repos as a
-// count and the Docket's typed counts of the owner's open issues and PRs. CockPit owns it; the
-// factory makes it.
+// The cockpit feeds from version 3 on. Version 3 is version 2 without the Host section, with CI's
+// green repos as a count and the Docket's typed counts of the owner's open issues and PRs. Version 4
+// is version 3 without the Leads section and the Docket's agents in progress (ADR 0003). CockPit
+// owns them; the factory makes them. Each check below holds for both, unless it says otherwise.
 
-fn feed_v3_errors(doc: &Value) -> Vec<String> {
-    let path = contract_dir().join("cockpit-feed.v3.schema.json");
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let schema: Value = serde_json::from_str(&text).unwrap();
-    jsonschema::options()
-        .should_validate_formats(true)
-        .build(&schema)
+/// A cockpit feed version from 3 on: its schema and its examples.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Feed(u64);
+
+const V3: Feed = Feed(3);
+const V4: Feed = Feed(4);
+
+impl Feed {
+    fn errors(self, doc: &Value) -> Vec<String> {
+        let path = contract_dir().join(format!("cockpit-feed.v{}.schema.json", self.0));
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let schema: Value = serde_json::from_str(&text).unwrap();
+        jsonschema::options()
+            .should_validate_formats(true)
+            .build(&schema)
+            .unwrap()
+            .iter_errors(doc)
+            .map(|e| format!("{e} at {}", e.instance_path()))
+            .collect()
+    }
+
+    /// The folder of this version's examples, or of those it refuses with `-refused`.
+    fn examples(self, suffix: &str) -> String {
+        format!("cockpit-feed-v{}{suffix}", self.0)
+    }
+
+    fn example(self, name: &str) -> Value {
+        let path = contract_dir()
+            .join("examples")
+            .join(self.examples(""))
+            .join(name);
+        serde_json::from_str(
+            &fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+        )
         .unwrap()
-        .iter_errors(doc)
-        .map(|e| format!("{e} at {}", e.instance_path()))
-        .collect()
-}
+    }
 
-fn v3_example(name: &str) -> Value {
-    let path = contract_dir().join("examples/cockpit-feed-v3").join(name);
-    serde_json::from_str(
-        &fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
-    )
-    .unwrap()
-}
+    /// This version's full example, changed by `change`.
+    fn full_with(self, change: impl FnOnce(&mut Value)) -> Value {
+        let mut doc = self.example("full.json");
+        change(&mut doc);
+        doc
+    }
 
-/// The full v3 example, changed by `change`.
-fn full_v3_with(change: impl FnOnce(&mut Value)) -> Value {
-    let mut doc = v3_example("full.json");
-    change(&mut doc);
-    doc
-}
+    fn assert_valid(self, doc: &Value, what: &str) {
+        let errors = self.errors(doc);
+        assert!(errors.is_empty(), "v{}: {what}: {errors:?}", self.0);
+    }
 
-fn assert_v3_valid(doc: &Value, what: &str) {
-    let errors = feed_v3_errors(doc);
-    assert!(errors.is_empty(), "{what}: {errors:?}");
-}
-
-fn assert_v3_refused(doc: &Value, what: &str) {
-    assert!(!feed_v3_errors(doc).is_empty(), "the v3 schema took {what}");
+    fn assert_refused(self, doc: &Value, what: &str) {
+        assert!(
+            !self.errors(doc).is_empty(),
+            "the v{} schema took {what}",
+            self.0
+        );
+    }
 }
 
 fn file_names(found: &[(PathBuf, Value)]) -> Vec<String> {
@@ -816,656 +838,781 @@ fn file_names(found: &[(PathBuf, Value)]) -> Vec<String> {
 }
 
 #[test]
-fn every_feed_v3_example_is_a_valid_feed() {
-    let found = examples("cockpit-feed-v3");
-    let names = file_names(&found);
-    for name in [
-        "full.json",
-        "docket-longest.json",
-        "docket-stale.json",
-        "daemon-down.json",
-        "ci-all-green.json",
-    ] {
-        assert!(names.contains(&name.to_string()), "no {name} in {names:?}");
-    }
-    for (path, doc) in &found {
-        assert_v3_valid(doc, &path.display().to_string());
-    }
-}
-
-#[test]
-fn every_refused_feed_v3_example_is_a_version_3_feed_the_schema_refuses() {
-    let found = examples("cockpit-feed-v3-refused");
-    let names = file_names(&found);
-    for name in [
-        "names-a-holder.json",
-        "names-a-waiter.json",
-        "host-section.json",
-        "green-ci-row.json",
-        "ci-names-a-runner.json",
-        "ci-names-a-job.json",
-    ] {
-        assert!(names.contains(&name.to_string()), "no {name} in {names:?}");
-    }
-    for (path, doc) in &found {
-        assert_eq!(doc["version"], 3, "{}", path.display());
-        assert_v3_refused(doc, &path.display().to_string());
-    }
-}
-
-/// The index of the section `id` in a v3 feed.
-fn v3_section(doc: &Value, id: &str) -> usize {
-    section(doc, id)
-}
-
-#[test]
-fn the_v3_examples_hold_a_docket_at_its_longest_and_a_stale_one() {
-    let longest = v3_example("docket-longest.json");
-    let docket = &longest["sections"][v3_section(&longest, "docket")];
-    for (group, parts) in [
-        (
-            "yours",
-            &["triage", "build", "review", "opened_today", "closed_today"][..],
-        ),
-        (
-            "agents",
-            &["waiting", "in_progress", "opened_today", "closed_today"][..],
-        ),
-    ] {
-        for part in parts {
-            assert_eq!(docket[group][part], 9999, "{group}.{part}");
+fn every_feed_example_is_a_valid_feed_of_its_version() {
+    for feed in [V3, V4] {
+        let found = examples(&feed.examples(""));
+        let names = file_names(&found);
+        for name in [
+            "full.json",
+            "docket-longest.json",
+            "docket-stale.json",
+            "daemon-down.json",
+            "ci-all-green.json",
+        ] {
+            assert!(names.contains(&name.to_string()), "no {name} in {names:?}");
+        }
+        for (path, doc) in &found {
+            feed.assert_valid(doc, &path.display().to_string());
         }
     }
-    assert_eq!(docket["parked"], 9999);
-    let repos = docket["repos"].as_array().unwrap();
-    assert_eq!(repos.len(), 3);
-    for repo in repos {
-        let (owner, name) = repo["repo"].as_str().unwrap().split_once('/').unwrap();
-        assert_eq!((owner.len(), name.len()), (39, 100), "{repo}");
-        assert_eq!(
-            (&repo["yours"], &repo["agents"]),
-            (&9999.into(), &9999.into())
-        );
+}
+
+#[test]
+fn every_refused_feed_example_is_a_feed_of_its_version_its_schema_refuses() {
+    for feed in [V3, V4] {
+        let found = examples(&feed.examples("-refused"));
+        let names = file_names(&found);
+        let mut wanted = vec![
+            "names-a-holder.json",
+            "names-a-waiter.json",
+            "host-section.json",
+            "green-ci-row.json",
+            "ci-names-a-runner.json",
+            "ci-names-a-job.json",
+        ];
+        if feed == V4 {
+            wanted.extend(["leads-section.json", "docket-in-progress.json"]);
+        }
+        for name in wanted {
+            assert!(names.contains(&name.to_string()), "no {name} in {names:?}");
+        }
+        for (path, doc) in &found {
+            assert_eq!(doc["version"], feed.0, "{}", path.display());
+            feed.assert_refused(doc, &path.display().to_string());
+        }
     }
-    assert_eq!(docket["error"], "vps runners unreachable");
-    assert!(docket.get("stale_since").is_some());
+}
 
-    let stale = v3_example("docket-stale.json");
-    let docket = &stale["sections"][v3_section(&stale, "docket")];
-    assert_eq!(docket["error"], "github unreachable");
-    assert!(docket.get("stale_since").is_some() && docket.get("yours").is_some());
+#[test]
+fn the_feed_examples_hold_a_docket_at_its_longest_and_a_stale_one() {
+    for feed in [V3, V4] {
+        let longest = feed.example("docket-longest.json");
+        let docket = &longest["sections"][section(&longest, "docket")];
+        for (group, parts) in [
+            (
+                "yours",
+                &["triage", "build", "review", "opened_today", "closed_today"][..],
+            ),
+            (
+                "agents",
+                if feed == V3 {
+                    &["waiting", "in_progress", "opened_today", "closed_today"][..]
+                } else {
+                    &["waiting", "opened_today", "closed_today"][..]
+                },
+            ),
+        ] {
+            for part in parts {
+                assert_eq!(docket[group][part], 9999, "{group}.{part}");
+            }
+        }
+        assert_eq!(docket["parked"], 9999);
+        let repos = docket["repos"].as_array().unwrap();
+        assert_eq!(repos.len(), 3);
+        for repo in repos {
+            let (owner, name) = repo["repo"].as_str().unwrap().split_once('/').unwrap();
+            assert_eq!((owner.len(), name.len()), (39, 100), "{repo}");
+            assert_eq!(
+                (&repo["yours"], &repo["agents"]),
+                (&9999.into(), &9999.into())
+            );
+        }
+        assert_eq!(docket["error"], "vps runners unreachable");
+        assert!(docket.get("stale_since").is_some());
 
-    let down = v3_example("daemon-down.json");
-    let docket = &down["sections"][v3_section(&down, "docket")];
-    assert_eq!(docket["error"], "daemon down");
-    assert!(docket.get("yours").is_none());
+        let stale = feed.example("docket-stale.json");
+        let docket = &stale["sections"][section(&stale, "docket")];
+        assert_eq!(docket["error"], "github unreachable");
+        assert!(docket.get("stale_since").is_some() && docket.get("yours").is_some());
+
+        let down = feed.example("daemon-down.json");
+        let docket = &down["sections"][section(&down, "docket")];
+        assert_eq!(docket["error"], "daemon down");
+        assert!(docket.get("yours").is_none());
+    }
 }
 
 #[test]
 fn a_v2_feed_is_no_v3_feed_and_a_v3_feed_no_v2_feed() {
-    assert_v3_refused(&full_feed_with(|_| {}), "the v2 example");
-    assert_v3_refused(
+    V3.assert_refused(&full_feed_with(|_| {}), "the v2 example");
+    V3.assert_refused(
         &full_feed_with(|doc| doc["version"] = 3.into()),
         "the v2 example as version 3",
     );
     assert!(
-        !feed_errors(&full_v3_with(|_| {})).is_empty(),
+        !feed_errors(&V3.full_with(|_| {})).is_empty(),
         "the v2 schema took the v3 example"
     );
 }
 
 #[test]
-fn the_v3_feed_carries_its_seven_sections_once_with_the_docket_and_no_host() {
-    let v2 = full_feed_with(|_| {});
-    let host = v2["sections"][section(&v2, "host")].clone();
-    let host_chip = v2["glance"]
+fn a_v3_feed_is_no_v4_feed_and_a_v4_feed_no_v3_feed() {
+    for (path, doc) in examples(&V3.examples("")) {
+        V4.assert_refused(&doc, &path.display().to_string());
+        // Relabelled, it still carries the Leads section and the Docket's agents in progress.
+        let mut relabelled = doc.clone();
+        relabelled["version"] = 4.into();
+        V4.assert_refused(&relabelled, &format!("{} as version 4", path.display()));
+    }
+    for (path, doc) in examples(&V4.examples("")) {
+        V3.assert_refused(&doc, &path.display().to_string());
+        let mut relabelled = doc.clone();
+        relabelled["version"] = 3.into();
+        V3.assert_refused(&relabelled, &format!("{} as version 3", path.display()));
+    }
+    assert!(
+        !feed_errors(&V4.full_with(|_| {})).is_empty(),
+        "the v2 schema took the v4 example"
+    );
+}
+
+#[test]
+fn the_v4_feed_carries_no_leads_section_no_leads_chip_and_no_agents_in_progress() {
+    let v3 = V3.full_with(|_| {});
+    let leads = v3["sections"][section(&v3, "leads")].clone();
+    let leads_chip = v3["glance"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["id"] == "host")
+        .find(|c| c["id"] == "leads")
         .unwrap()
         .clone();
-    assert_v3_refused(
-        &full_v3_with(|doc| doc["sections"].as_array_mut().unwrap().push(host.clone())),
-        "a Host section",
+    V4.assert_valid(&V4.full_with(|_| {}), "the v4 example");
+    V4.assert_refused(
+        &V4.full_with(|doc| doc["sections"].as_array_mut().unwrap().push(leads.clone())),
+        "a Leads section",
     );
-    assert_v3_refused(
-        &full_v3_with(|doc| {
+    V4.assert_refused(
+        &V4.full_with(|doc| {
             let sections = doc["sections"].as_array_mut().unwrap();
-            let docket = sections.iter().position(|s| s["id"] == "docket").unwrap();
-            sections[docket] = host.clone();
+            let queue = sections.iter().position(|s| s["id"] == "queue").unwrap();
+            sections[queue] = leads.clone();
         }),
-        "a Host section in the Docket's place",
+        "a Leads section in the Queue's place",
     );
-    assert_v3_refused(
-        &full_v3_with(|doc| {
+    V4.assert_refused(
+        &V4.full_with(|doc| {
             doc["glance"]
                 .as_array_mut()
                 .unwrap()
-                .push(host_chip.clone())
+                .push(leads_chip.clone())
         }),
-        "a Host chip",
+        "a Leads chip",
     );
-    assert_v3_refused(
-        &full_v3_with(|doc| {
-            doc["sections"]
-                .as_array_mut()
+    // The Leads rows' labels fit no other section.
+    for label in ["running", "waiting on owner", "idle"] {
+        V4.assert_refused(
+            &V4.full_with(|doc| {
+                let queue = section(doc, "queue");
+                doc["sections"][queue]["rows"][0]["label"] = label.into();
+            }),
+            &format!("a Queue row labelled {label:?}"),
+        );
+    }
+    // Six sections, each once: none may be missing, and a seventh has no place.
+    for id in ["systems", "queue", "harnesses", "lab", "ci", "docket"] {
+        V4.assert_refused(
+            &V4.full_with(|doc| {
+                doc["sections"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|s| s["id"] != id)
+            }),
+            &format!("a feed without {id}"),
+        );
+    }
+    // The Docket's agents count only those waiting.
+    for in_progress in [0, 2] {
+        V4.assert_refused(
+            &V4.full_with(|doc| {
+                let docket = section(doc, "docket");
+                doc["sections"][docket]["agents"]["in_progress"] = in_progress.into();
+            }),
+            &format!("agents.in_progress {in_progress}"),
+        );
+    }
+    V4.assert_refused(
+        &V4.full_with(|doc| {
+            let docket = section(doc, "docket");
+            doc["sections"][docket]["agents"]
+                .as_object_mut()
                 .unwrap()
-                .retain(|s| s["id"] != "docket")
+                .remove("waiting");
         }),
-        "a feed without the Docket",
+        "agents without waiting",
     );
-    assert_v3_refused(
-        &full_v3_with(|doc| {
-            let docket = doc["sections"][section(doc, "docket")].clone();
-            doc["sections"].as_array_mut().unwrap().push(docket);
-        }),
-        "the Docket twice",
-    );
-    assert_v3_refused(
-        &full_v3_with(|doc| {
+}
+
+#[test]
+fn the_feed_carries_each_section_once_with_the_docket_and_no_host() {
+    for feed in [V3, V4] {
+        let v2 = full_feed_with(|_| {});
+        let host = v2["sections"][section(&v2, "host")].clone();
+        let host_chip = v2["glance"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "host")
+            .unwrap()
+            .clone();
+        feed.assert_refused(
+            &feed.full_with(|doc| doc["sections"].as_array_mut().unwrap().push(host.clone())),
+            "a Host section",
+        );
+        feed.assert_refused(
+            &feed.full_with(|doc| {
+                let sections = doc["sections"].as_array_mut().unwrap();
+                let docket = sections.iter().position(|s| s["id"] == "docket").unwrap();
+                sections[docket] = host.clone();
+            }),
+            "a Host section in the Docket's place",
+        );
+        feed.assert_refused(
+            &feed.full_with(|doc| {
+                doc["glance"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(host_chip.clone())
+            }),
+            "a Host chip",
+        );
+        feed.assert_refused(
+            &feed.full_with(|doc| {
+                doc["sections"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|s| s["id"] != "docket")
+            }),
+            "a feed without the Docket",
+        );
+        feed.assert_refused(
+            &feed.full_with(|doc| {
+                let docket = doc["sections"][section(doc, "docket")].clone();
+                doc["sections"].as_array_mut().unwrap().push(docket);
+            }),
+            "the Docket twice",
+        );
+        feed.assert_refused(
+        &feed.full_with(|doc| {
             doc["glance"].as_array_mut().unwrap().push(serde_json::json!({ "id": "docket", "label": "\u{f0c78}", "text": "12", "tone": "ok" }));
         }),
         "a Docket chip, which could raise an Alert",
     );
+    }
 }
 
 #[test]
-fn a_v3_ci_section_has_rows_only_for_red_and_unknown_repos_and_counts_the_green_ones() {
-    let ci = section(&full_v3_with(|_| {}), "ci");
-    let with_row = |text: &str, tone: &str| {
-        full_v3_with(|doc| {
+fn a_ci_section_has_rows_only_for_red_and_unknown_repos_and_counts_the_green_ones() {
+    for feed in [V3, V4] {
+        let ci = section(&feed.full_with(|_| {}), "ci");
+        let with_row = |text: &str, tone: &str| {
+            feed.full_with(|doc| {
             doc["sections"][ci]["rows"][0] = serde_json::json!({ "kind": "text", "label": "CPT-Dawn/Factory", "text": text, "tone": tone });
         })
-    };
-    for (text, tone) in [
-        ("red", "critical"),
-        ("red", "warn"),
-        ("unknown", "muted"),
-        ("unknown", "warn"),
-    ] {
-        assert_v3_valid(&with_row(text, tone), &format!("a {text} row in {tone}"));
-    }
-    for (text, tone) in [
-        ("green", "ok"),
-        ("green", "muted"),
-        ("red", "ok"),
-        ("passing", "ok"),
-        ("1 red", "critical"),
-    ] {
-        assert_v3_refused(
-            &with_row(text, tone),
-            &format!("a CI row {text:?} in {tone}"),
-        );
-    }
-    let meter = full_v3_with(|doc| {
+        };
+        for (text, tone) in [
+            ("red", "critical"),
+            ("red", "warn"),
+            ("unknown", "muted"),
+            ("unknown", "warn"),
+        ] {
+            feed.assert_valid(&with_row(text, tone), &format!("a {text} row in {tone}"));
+        }
+        for (text, tone) in [
+            ("green", "ok"),
+            ("green", "muted"),
+            ("red", "ok"),
+            ("passing", "ok"),
+            ("1 red", "critical"),
+        ] {
+            feed.assert_refused(
+                &with_row(text, tone),
+                &format!("a CI row {text:?} in {tone}"),
+            );
+        }
+        let meter = feed.full_with(|doc| {
         doc["sections"][ci]["rows"][0] = serde_json::json!({ "kind": "meter", "label": "CPT-Dawn/Factory", "value": 1, "text": "red", "tone": "critical" });
     });
-    assert_v3_refused(&meter, "a CI meter");
-    for green in [0, 31, 9999] {
-        assert_v3_valid(
-            &full_v3_with(|doc| doc["sections"][ci]["green"] = green.into()),
-            &format!("green {green}"),
+        feed.assert_refused(&meter, "a CI meter");
+        for green in [0, 31, 9999] {
+            feed.assert_valid(
+                &feed.full_with(|doc| doc["sections"][ci]["green"] = green.into()),
+                &format!("green {green}"),
+            );
+        }
+        for green in [
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("31"),
+            serde_json::json!(10000),
+        ] {
+            feed.assert_refused(
+                &feed.full_with(|doc| doc["sections"][ci]["green"] = green.clone()),
+                &format!("green {green}"),
+            );
+        }
+        let read = feed.full_with(|doc| {
+            let section = doc["sections"][ci].as_object_mut().unwrap();
+            section.remove("error");
+            section.remove("stale_since");
+            section.remove("green");
+        });
+        feed.assert_refused(&read, "a CI section read whole with no green count");
+        let unread = feed.full_with(|doc| {
+            let section = doc["sections"][ci].as_object_mut().unwrap();
+            section.remove("stale_since");
+            section.remove("green");
+            section.remove("jobs");
+            section.remove("runners");
+            section.insert("rows".to_string(), serde_json::json!([]));
+        });
+        feed.assert_valid(&unread, "a CI section that could not be read");
+        // Last known rows and green count come together, and say since when.
+        let ci_with = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+            feed.full_with(|doc| change(doc["sections"][ci].as_object_mut().unwrap()))
+        };
+        let stale_rows_no_count = ci_with(&|s| {
+            s.remove("green");
+        });
+        feed.assert_refused(
+            &stale_rows_no_count,
+            "last known CI rows without their green count",
         );
-    }
-    for green in [
-        serde_json::json!(-1),
-        serde_json::json!(1.5),
-        serde_json::json!("31"),
-        serde_json::json!(10000),
-    ] {
-        assert_v3_refused(
-            &full_v3_with(|doc| doc["sections"][ci]["green"] = green.clone()),
-            &format!("green {green}"),
+        let stale_count_unstamped = ci_with(&|s| {
+            s.remove("stale_since");
+            s.insert("rows".to_string(), serde_json::json!([]));
+        });
+        feed.assert_refused(
+            &stale_count_unstamped,
+            "a last known green count with no stale_since",
         );
-    }
-    let read = full_v3_with(|doc| {
-        let section = doc["sections"][ci].as_object_mut().unwrap();
-        section.remove("error");
-        section.remove("stale_since");
-        section.remove("green");
-    });
-    assert_v3_refused(&read, "a CI section read whole with no green count");
-    let unread = full_v3_with(|doc| {
-        let section = doc["sections"][ci].as_object_mut().unwrap();
-        section.remove("stale_since");
-        section.remove("green");
-        section.remove("jobs");
-        section.remove("runners");
-        section.insert("rows".to_string(), serde_json::json!([]));
-    });
-    assert_v3_valid(&unread, "a CI section that could not be read");
-    // Last known rows and green count come together, and say since when.
-    let ci_with = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
-        full_v3_with(|doc| change(doc["sections"][ci].as_object_mut().unwrap()))
-    };
-    let stale_rows_no_count = ci_with(&|s| {
-        s.remove("green");
-    });
-    assert_v3_refused(
-        &stale_rows_no_count,
-        "last known CI rows without their green count",
-    );
-    let stale_count_unstamped = ci_with(&|s| {
-        s.remove("stale_since");
-        s.insert("rows".to_string(), serde_json::json!([]));
-    });
-    assert_v3_refused(
-        &stale_count_unstamped,
-        "a last known green count with no stale_since",
-    );
-    let stale_rows_unstamped = ci_with(&|s| {
-        s.remove("stale_since");
-    });
-    assert_v3_refused(
-        &stale_rows_unstamped,
-        "last known CI rows with no stale_since",
-    );
-    let stale_count_alone = ci_with(&|s| {
-        s.insert("rows".to_string(), serde_json::json!([]));
-    });
-    assert_v3_valid(
-        &stale_count_alone,
-        "a last known green count, stamped, with no row",
-    );
-    for label in [
-        "lead-a",
-        "OWNER/REPO#1198",
-        "OWNER/REPO lead-a",
-        "owner_x/repo",
-    ] {
-        let doc = full_v3_with(|doc| doc["sections"][ci]["rows"][0]["label"] = label.into());
-        assert_v3_refused(&doc, &format!("a CI row labelled {label:?}"));
+        let stale_rows_unstamped = ci_with(&|s| {
+            s.remove("stale_since");
+        });
+        feed.assert_refused(
+            &stale_rows_unstamped,
+            "last known CI rows with no stale_since",
+        );
+        let stale_count_alone = ci_with(&|s| {
+            s.insert("rows".to_string(), serde_json::json!([]));
+        });
+        feed.assert_valid(
+            &stale_count_alone,
+            "a last known green count, stamped, with no row",
+        );
+        for label in [
+            "lead-a",
+            "OWNER/REPO#1198",
+            "OWNER/REPO lead-a",
+            "owner_x/repo",
+        ] {
+            let doc = feed.full_with(|doc| doc["sections"][ci]["rows"][0]["label"] = label.into());
+            feed.assert_refused(&doc, &format!("a CI row labelled {label:?}"));
+        }
     }
 }
 
 #[test]
-fn a_v3_ci_section_counts_its_jobs_and_runners_and_names_none() {
-    let full = full_v3_with(|_| {});
-    let ci = section(&full, "ci");
-    assert_eq!(
-        full["sections"][ci]["jobs"],
-        serde_json::json!({ "queued": 3, "queued_since": "2026-12-07T17:08:00.000Z", "running": 2 })
-    );
-    assert_eq!(
-        full["sections"][ci]["runners"],
-        serde_json::json!({ "busy": 2, "idle": 1, "total": 4 })
-    );
-    let ci_with = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
-        full_v3_with(|doc| change(doc["sections"][ci].as_object_mut().unwrap()))
-    };
-    let with = |part: &'static str, value: Value| {
-        ci_with(&move |s| {
-            s.insert(part.to_string(), value.clone());
-        })
-    };
-
-    // Both are optional, so a feed from a factory that counts neither is still a v3 feed, and an
-    // owner who runs no runner has no slots to show.
-    let neither = ci_with(&|s| {
-        s.remove("jobs");
-        s.remove("runners");
-    });
-    assert_v3_valid(&neither, "a CI section without jobs or runners");
-    let no_runners = ci_with(&|s| {
-        s.remove("runners");
-    });
-    assert_v3_valid(&no_runners, "a CI section without runners");
-
-    // Jobs: two counts, and since when the longest-waiting has waited, only while one waits.
-    for jobs in [
-        serde_json::json!({ "queued": 0, "running": 0 }),
-        serde_json::json!({ "queued": 2, "running": 0 }),
-        serde_json::json!({ "queued": 9999, "queued_since": "2025-01-01T00:00:00.000Z", "running": 9999 }),
-    ] {
-        assert_v3_valid(&with("jobs", jobs.clone()), &format!("jobs {jobs}"));
-    }
-    for jobs in [
-        serde_json::json!({ "queued": 0, "queued_since": "2026-12-07T17:08:00.000Z", "running": 1 }),
-        serde_json::json!({ "queued": 3 }),
-        serde_json::json!({ "running": 2 }),
-        serde_json::json!({ "queued": 3, "queued_since": "42m", "running": 2 }),
-        serde_json::json!({ "queued": 3, "queued_since": 1796720394000_i64, "running": 2 }),
-        serde_json::json!({ "queued": 3, "queued_since": "2026-12-07", "running": 2 }),
-        serde_json::json!("3 queued, oldest 42m"),
-        serde_json::json!([3, 2]),
-    ] {
-        assert_v3_refused(&with("jobs", jobs.clone()), &format!("jobs {jobs}"));
-    }
-
-    // Runners: the slots busy and idle out of all there should be, at least one.
-    for runners in [
-        serde_json::json!({ "busy": 0, "idle": 0, "total": 1 }),
-        serde_json::json!({ "busy": 9999, "idle": 0, "total": 9999 }),
-    ] {
-        assert_v3_valid(
-            &with("runners", runners.clone()),
-            &format!("runners {runners}"),
+fn a_ci_section_counts_its_jobs_and_runners_and_names_none() {
+    for feed in [V3, V4] {
+        let full = feed.full_with(|_| {});
+        let ci = section(&full, "ci");
+        assert_eq!(
+            full["sections"][ci]["jobs"],
+            serde_json::json!({ "queued": 3, "queued_since": "2026-12-07T17:08:00.000Z", "running": 2 })
         );
-    }
-    for runners in [
-        serde_json::json!({ "busy": 0, "idle": 0, "total": 0 }),
-        serde_json::json!({ "busy": 2, "idle": 1 }),
-        serde_json::json!({ "busy": 2, "total": 4 }),
-        serde_json::json!({ "idle": 1, "total": 4 }),
-        serde_json::json!("2/4 busy"),
-    ] {
-        assert_v3_refused(
-            &with("runners", runners.clone()),
-            &format!("runners {runners}"),
+        assert_eq!(
+            full["sections"][ci]["runners"],
+            serde_json::json!({ "busy": 2, "idle": 1, "total": 4 })
         );
-    }
+        let ci_with = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+            feed.full_with(|doc| change(doc["sections"][ci].as_object_mut().unwrap()))
+        };
+        let with = |part: &'static str, value: Value| {
+            ci_with(&move |s| {
+                s.insert(part.to_string(), value.clone());
+            })
+        };
 
-    // Every count is a whole number from 0 to 9999, as everywhere in the feed.
-    for (part, member) in [
-        ("jobs", "queued"),
-        ("jobs", "running"),
-        ("runners", "busy"),
-        ("runners", "idle"),
-        ("runners", "total"),
-    ] {
-        for bad in [
-            serde_json::json!(-1),
-            serde_json::json!(1.5),
-            serde_json::json!("3"),
-            serde_json::json!(10000),
-            Value::Null,
-        ] {
-            let doc = ci_with(&|s| {
-                s[part][member] = bad.clone();
-            });
-            assert_v3_refused(&doc, &format!("{part}.{member} {bad}"));
-        }
-    }
-
-    // Neither has room for a name: no job, workflow, runner or repo.
-    for part in ["jobs", "runners"] {
-        for member in [
-            "name", "repo", "label", "labels", "runner", "job", "workflow", "holder", "text",
-            "oldest", "offline",
-        ] {
-            let doc = ci_with(&|s| {
-                s[part][member] = "smoke (driver)".into();
-            });
-            assert_v3_refused(&doc, &format!("{part}.{member}"));
-        }
-    }
-
-    // They are counts of a read, so they come only with the green count: a section that was never
-    // read carries neither, and last known ones say since when, as the rows do.
-    for part in ["jobs", "runners"] {
-        let unread = ci_with(&|s| {
-            s.remove("stale_since");
-            s.remove("green");
-            s.insert("rows".to_string(), serde_json::json!([]));
-            let other = if part == "jobs" { "runners" } else { "jobs" };
-            s.remove(other);
+        // Both are optional, so a feed from a factory that counts neither is still a feed of its version, and an
+        // owner who runs no runner has no slots to show.
+        let neither = ci_with(&|s| {
+            s.remove("jobs");
+            s.remove("runners");
         });
-        assert_v3_refused(&unread, &format!("{part} in a CI section never read"));
-        let unstamped = ci_with(&|s| {
-            s.remove("stale_since");
-            s.insert("rows".to_string(), serde_json::json!([]));
+        feed.assert_valid(&neither, "a CI section without jobs or runners");
+        let no_runners = ci_with(&|s| {
+            s.remove("runners");
         });
-        assert_v3_refused(
-            &unstamped,
-            &format!("last known {part} with no stale_since"),
+        feed.assert_valid(&no_runners, "a CI section without runners");
+
+        // Jobs: two counts, and since when the longest-waiting has waited, only while one waits.
+        for jobs in [
+            serde_json::json!({ "queued": 0, "running": 0 }),
+            serde_json::json!({ "queued": 2, "running": 0 }),
+            serde_json::json!({ "queued": 9999, "queued_since": "2025-01-01T00:00:00.000Z", "running": 9999 }),
+        ] {
+            feed.assert_valid(&with("jobs", jobs.clone()), &format!("jobs {jobs}"));
+        }
+        for jobs in [
+            serde_json::json!({ "queued": 0, "queued_since": "2026-12-07T17:08:00.000Z", "running": 1 }),
+            serde_json::json!({ "queued": 3 }),
+            serde_json::json!({ "running": 2 }),
+            serde_json::json!({ "queued": 3, "queued_since": "42m", "running": 2 }),
+            serde_json::json!({ "queued": 3, "queued_since": 1796720394000_i64, "running": 2 }),
+            serde_json::json!({ "queued": 3, "queued_since": "2026-12-07", "running": 2 }),
+            serde_json::json!("3 queued, oldest 42m"),
+            serde_json::json!([3, 2]),
+        ] {
+            feed.assert_refused(&with("jobs", jobs.clone()), &format!("jobs {jobs}"));
+        }
+
+        // Runners: the slots busy and idle out of all there should be, at least one.
+        for runners in [
+            serde_json::json!({ "busy": 0, "idle": 0, "total": 1 }),
+            serde_json::json!({ "busy": 9999, "idle": 0, "total": 9999 }),
+        ] {
+            feed.assert_valid(
+                &with("runners", runners.clone()),
+                &format!("runners {runners}"),
+            );
+        }
+        for runners in [
+            serde_json::json!({ "busy": 0, "idle": 0, "total": 0 }),
+            serde_json::json!({ "busy": 2, "idle": 1 }),
+            serde_json::json!({ "busy": 2, "total": 4 }),
+            serde_json::json!({ "idle": 1, "total": 4 }),
+            serde_json::json!("2/4 busy"),
+        ] {
+            feed.assert_refused(
+                &with("runners", runners.clone()),
+                &format!("runners {runners}"),
+            );
+        }
+
+        // Every count is a whole number from 0 to 9999, as everywhere in the feed.
+        for (part, member) in [
+            ("jobs", "queued"),
+            ("jobs", "running"),
+            ("runners", "busy"),
+            ("runners", "idle"),
+            ("runners", "total"),
+        ] {
+            for bad in [
+                serde_json::json!(-1),
+                serde_json::json!(1.5),
+                serde_json::json!("3"),
+                serde_json::json!(10000),
+                Value::Null,
+            ] {
+                let doc = ci_with(&|s| {
+                    s[part][member] = bad.clone();
+                });
+                feed.assert_refused(&doc, &format!("{part}.{member} {bad}"));
+            }
+        }
+
+        // Neither has room for a name: no job, workflow, runner or repo.
+        for part in ["jobs", "runners"] {
+            for member in [
+                "name", "repo", "label", "labels", "runner", "job", "workflow", "holder", "text",
+                "oldest", "offline",
+            ] {
+                let doc = ci_with(&|s| {
+                    s[part][member] = "smoke (driver)".into();
+                });
+                feed.assert_refused(&doc, &format!("{part}.{member}"));
+            }
+        }
+
+        // They are counts of a read, so they come only with the green count: a section that was never
+        // read carries neither, and last known ones say since when, as the rows do.
+        for part in ["jobs", "runners"] {
+            let unread = ci_with(&|s| {
+                s.remove("stale_since");
+                s.remove("green");
+                s.insert("rows".to_string(), serde_json::json!([]));
+                let other = if part == "jobs" { "runners" } else { "jobs" };
+                s.remove(other);
+            });
+            feed.assert_refused(&unread, &format!("{part} in a CI section never read"));
+            let unstamped = ci_with(&|s| {
+                s.remove("stale_since");
+                s.insert("rows".to_string(), serde_json::json!([]));
+            });
+            feed.assert_refused(
+                &unstamped,
+                &format!("last known {part} with no stale_since"),
+            );
+        }
+
+        let longest = feed.example("docket-longest.json");
+        let ci = &longest["sections"][section(&longest, "ci")];
+        assert_eq!(
+            (&ci["jobs"]["queued"], &ci["jobs"]["running"]),
+            (&9999.into(), &9999.into())
+        );
+        assert_eq!(
+            (&ci["runners"]["busy"], &ci["runners"]["total"]),
+            (&9999.into(), &9999.into())
+        );
+        let green = feed.example("ci-all-green.json");
+        let ci = &green["sections"][section(&green, "ci")];
+        assert_eq!(ci["jobs"], serde_json::json!({ "queued": 0, "running": 0 }));
+        assert_eq!(
+            ci["runners"],
+            serde_json::json!({ "busy": 0, "idle": 7, "total": 7 })
         );
     }
-
-    let longest = v3_example("docket-longest.json");
-    let ci = &longest["sections"][section(&longest, "ci")];
-    assert_eq!(
-        (&ci["jobs"]["queued"], &ci["jobs"]["running"]),
-        (&9999.into(), &9999.into())
-    );
-    assert_eq!(
-        (&ci["runners"]["busy"], &ci["runners"]["total"]),
-        (&9999.into(), &9999.into())
-    );
-    let green = v3_example("ci-all-green.json");
-    let ci = &green["sections"][section(&green, "ci")];
-    assert_eq!(ci["jobs"], serde_json::json!({ "queued": 0, "running": 0 }));
-    assert_eq!(
-        ci["runners"],
-        serde_json::json!({ "busy": 0, "idle": 7, "total": 7 })
-    );
 }
 
 #[test]
 fn the_docket_carries_typed_counts_with_no_room_for_a_name_a_title_or_an_author() {
-    let docket = section(&full_v3_with(|_| {}), "docket");
-    let at = |inner: &str| format!("/sections/{docket}{inner}");
-    for place in [at(""), at("/yours"), at("/agents"), at("/repos/0")] {
-        for member in [
-            "holder", "owner", "waiter", "lead", "slot", "url", "tooltip", "note", "title",
-            "author", "issue", "issues", "rows", "label",
-        ] {
-            let doc = full_v3_with(|doc| {
-                doc.pointer_mut(&place)
+    for feed in [V3, V4] {
+        let docket = section(&feed.full_with(|_| {}), "docket");
+        let at = |inner: &str| format!("/sections/{docket}{inner}");
+        for place in [at(""), at("/yours"), at("/agents"), at("/repos/0")] {
+            for member in [
+                "holder", "owner", "waiter", "lead", "slot", "url", "tooltip", "note", "title",
+                "author", "issue", "issues", "rows", "label",
+            ] {
+                let doc = feed.full_with(|doc| {
+                    doc.pointer_mut(&place)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .insert(member.to_string(), Value::String("lead-a".to_string()));
+                });
+                feed.assert_refused(&doc, &format!("{member} at {place}"));
+            }
+        }
+        let mut count_places = vec![
+            at("/yours/triage"),
+            at("/yours/build"),
+            at("/yours/review"),
+            at("/yours/opened_today"),
+            at("/yours/closed_today"),
+            at("/agents/waiting"),
+            at("/agents/opened_today"),
+            at("/agents/closed_today"),
+            at("/parked"),
+            at("/repos/0/yours"),
+            at("/repos/0/agents"),
+        ];
+        if feed == V3 {
+            count_places.push(at("/agents/in_progress"));
+        }
+        let with = |place: &str, value: Value| {
+            feed.full_with(|doc| *doc.pointer_mut(place).unwrap() = value)
+        };
+        for place in &count_places {
+            for good in [serde_json::json!(1), serde_json::json!(9999)] {
+                feed.assert_valid(&with(place, good.clone()), &format!("{good} at {place}"));
+            }
+            for bad in [
+                serde_json::json!(-1),
+                serde_json::json!(1.5),
+                serde_json::json!("3"),
+                serde_json::json!(10000),
+                serde_json::json!("lead-a"),
+                Value::Null,
+            ] {
+                feed.assert_refused(&with(place, bad.clone()), &format!("{bad} at {place}"));
+            }
+            let (parent, member) = place.rsplit_once('/').unwrap();
+            let without = feed.full_with(|doc| {
+                doc.pointer_mut(parent)
                     .unwrap()
                     .as_object_mut()
                     .unwrap()
-                    .insert(member.to_string(), Value::String("lead-a".to_string()));
+                    .remove(member);
             });
-            assert_v3_refused(&doc, &format!("{member} at {place}"));
+            feed.assert_refused(&without, &format!("no {place}"));
         }
-    }
-    let count_places = [
-        at("/yours/triage"),
-        at("/yours/build"),
-        at("/yours/review"),
-        at("/yours/opened_today"),
-        at("/yours/closed_today"),
-        at("/agents/waiting"),
-        at("/agents/in_progress"),
-        at("/agents/opened_today"),
-        at("/agents/closed_today"),
-        at("/parked"),
-        at("/repos/0/yours"),
-        at("/repos/0/agents"),
-    ];
-    let with =
-        |place: &str, value: Value| full_v3_with(|doc| *doc.pointer_mut(place).unwrap() = value);
-    for place in &count_places {
-        for good in [serde_json::json!(1), serde_json::json!(9999)] {
-            assert_v3_valid(&with(place, good.clone()), &format!("{good} at {place}"));
-        }
-        for bad in [
-            serde_json::json!(-1),
-            serde_json::json!(1.5),
-            serde_json::json!("3"),
-            serde_json::json!(10000),
-            serde_json::json!("lead-a"),
-            Value::Null,
-        ] {
-            assert_v3_refused(&with(place, bad.clone()), &format!("{bad} at {place}"));
-        }
-        let (parent, member) = place.rsplit_once('/').unwrap();
-        let without = full_v3_with(|doc| {
-            doc.pointer_mut(parent)
-                .unwrap()
-                .as_object_mut()
-                .unwrap()
-                .remove(member);
-        });
-        assert_v3_refused(&without, &format!("no {place}"));
     }
 }
 
 #[test]
 fn the_docket_names_at_most_three_busy_repos_each_as_owner_slash_name() {
-    let docket = section(&full_v3_with(|_| {}), "docket");
-    let with_repo = |repo: Value| full_v3_with(|doc| doc["sections"][docket]["repos"][0] = repo);
-    let longest = format!("{}/{}", "o".repeat(39), "n".repeat(100));
-    for name in [
-        "CPT-Dawn/CockPit",
-        "a/b",
-        "OWNER/repo_with.dots-and_1",
-        longest.as_str(),
-    ] {
-        assert_v3_valid(
-            &with_repo(serde_json::json!({ "repo": name, "yours": 1, "agents": 0 })),
-            name,
+    for feed in [V3, V4] {
+        let docket = section(&feed.full_with(|_| {}), "docket");
+        let with_repo =
+            |repo: Value| feed.full_with(|doc| doc["sections"][docket]["repos"][0] = repo);
+        let longest = format!("{}/{}", "o".repeat(39), "n".repeat(100));
+        for name in [
+            "CPT-Dawn/CockPit",
+            "a/b",
+            "OWNER/repo_with.dots-and_1",
+            longest.as_str(),
+        ] {
+            feed.assert_valid(
+                &with_repo(serde_json::json!({ "repo": name, "yours": 1, "agents": 0 })),
+                name,
+            );
+        }
+        let too_long_owner = format!("{}/repo", "o".repeat(40));
+        let too_long_name = format!("owner/{}", "n".repeat(101));
+        for name in [
+            "lead-a",
+            "OWNER/REPO#1198",
+            "OWNER/REPO fix the login bug",
+            "OWNER/REPO lead-a",
+            "OWNER/REPO/extra",
+            "owner_x/repo",
+            "/repo",
+            "owner/",
+            too_long_owner.as_str(),
+            too_long_name.as_str(),
+        ] {
+            feed.assert_refused(
+                &with_repo(serde_json::json!({ "repo": name, "yours": 1, "agents": 0 })),
+                &format!("repo {name:?}"),
+            );
+        }
+        feed.assert_refused(
+            &with_repo(serde_json::json!({ "repo": "OWNER/QUIET", "yours": 0, "agents": 0 })),
+            "a repo with nothing open",
         );
-    }
-    let too_long_owner = format!("{}/repo", "o".repeat(40));
-    let too_long_name = format!("owner/{}", "n".repeat(101));
-    for name in [
-        "lead-a",
-        "OWNER/REPO#1198",
-        "OWNER/REPO fix the login bug",
-        "OWNER/REPO lead-a",
-        "OWNER/REPO/extra",
-        "owner_x/repo",
-        "/repo",
-        "owner/",
-        too_long_owner.as_str(),
-        too_long_name.as_str(),
-    ] {
-        assert_v3_refused(
-            &with_repo(serde_json::json!({ "repo": name, "yours": 1, "agents": 0 })),
-            &format!("repo {name:?}"),
+        feed.assert_refused(
+            &with_repo(serde_json::json!({ "repo": "OWNER/REPO", "yours": 1 })),
+            "a repo without its Agents' count",
         );
+        let four = feed.full_with(|doc| {
+            doc["sections"][docket]["repos"] = serde_json::json!([
+                { "repo": "OWNER/A", "yours": 4, "agents": 1 },
+                { "repo": "OWNER/B", "yours": 3, "agents": 1 },
+                { "repo": "OWNER/C", "yours": 2, "agents": 1 },
+                { "repo": "OWNER/D", "yours": 1, "agents": 1 },
+            ]);
+        });
+        feed.assert_refused(&four, "four repos");
+        let none = feed.full_with(|doc| doc["sections"][docket]["repos"] = serde_json::json!([]));
+        feed.assert_valid(&none, "no repo with anything open");
     }
-    assert_v3_refused(
-        &with_repo(serde_json::json!({ "repo": "OWNER/QUIET", "yours": 0, "agents": 0 })),
-        "a repo with nothing open",
-    );
-    assert_v3_refused(
-        &with_repo(serde_json::json!({ "repo": "OWNER/REPO", "yours": 1 })),
-        "a repo without its Agents' count",
-    );
-    let four = full_v3_with(|doc| {
-        doc["sections"][docket]["repos"] = serde_json::json!([
-            { "repo": "OWNER/A", "yours": 4, "agents": 1 },
-            { "repo": "OWNER/B", "yours": 3, "agents": 1 },
-            { "repo": "OWNER/C", "yours": 2, "agents": 1 },
-            { "repo": "OWNER/D", "yours": 1, "agents": 1 },
-        ]);
-    });
-    assert_v3_refused(&four, "four repos");
-    let none = full_v3_with(|doc| doc["sections"][docket]["repos"] = serde_json::json!([]));
-    assert_v3_valid(&none, "no repo with anything open");
 }
 
 #[test]
 fn a_docket_that_could_not_be_read_says_why_and_since_when() {
-    let docket = section(&full_v3_with(|_| {}), "docket");
-    let counts = ["yours", "agents", "parked", "repos"];
-    let with = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
-        full_v3_with(|doc| change(doc["sections"][docket].as_object_mut().unwrap()))
-    };
-    let stamp = |s: &mut serde_json::Map<String, Value>| {
-        s.insert("error".into(), "github unreachable".into());
-        s.insert("stale_since".into(), "2026-12-07T17:55:00.000Z".into());
-    };
-    assert_v3_valid(&with(&stamp), "last known counts, stamped");
-    assert_v3_valid(
-        &with(&|s| {
-            s.insert("error".into(), "read failed".into());
-            for c in counts {
-                s.remove(c);
-            }
-        }),
-        "no counts, with an error",
-    );
-    assert_v3_refused(
-        &with(&|s| {
+    for feed in [V3, V4] {
+        let docket = section(&feed.full_with(|_| {}), "docket");
+        let counts = ["yours", "agents", "parked", "repos"];
+        let with = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+            feed.full_with(|doc| change(doc["sections"][docket].as_object_mut().unwrap()))
+        };
+        let stamp = |s: &mut serde_json::Map<String, Value>| {
             s.insert("error".into(), "github unreachable".into());
-        }),
-        "last known counts with no stale_since",
-    );
-    assert_v3_refused(
-        &with(&|s| {
             s.insert("stale_since".into(), "2026-12-07T17:55:00.000Z".into());
-        }),
-        "stale_since with no error",
-    );
-    for count in counts {
-        assert_v3_refused(
+        };
+        feed.assert_valid(&with(&stamp), "last known counts, stamped");
+        feed.assert_valid(
             &with(&|s| {
-                s.remove(count);
+                s.insert("error".into(), "read failed".into());
+                for c in counts {
+                    s.remove(c);
+                }
             }),
-            &format!("a Docket without {count}"),
+            "no counts, with an error",
         );
-        assert_v3_refused(
+        feed.assert_refused(
             &with(&|s| {
-                stamp(s);
-                s.remove(count);
+                s.insert("error".into(), "github unreachable".into());
             }),
-            &format!("a stale Docket without {count}"),
+            "last known counts with no stale_since",
         );
-    }
-    for error in ["github down for lead-a", "rate limited", "lead-a"] {
-        assert_v3_refused(
+        feed.assert_refused(
             &with(&|s| {
-                s.insert("error".into(), error.into());
                 s.insert("stale_since".into(), "2026-12-07T17:55:00.000Z".into());
             }),
-            &format!("error {error:?}"),
+            "stale_since with no error",
         );
+        for count in counts {
+            feed.assert_refused(
+                &with(&|s| {
+                    s.remove(count);
+                }),
+                &format!("a Docket without {count}"),
+            );
+            feed.assert_refused(
+                &with(&|s| {
+                    stamp(s);
+                    s.remove(count);
+                }),
+                &format!("a stale Docket without {count}"),
+            );
+        }
+        for error in ["github down for lead-a", "rate limited", "lead-a"] {
+            feed.assert_refused(
+                &with(&|s| {
+                    s.insert("error".into(), error.into());
+                    s.insert("stale_since".into(), "2026-12-07T17:55:00.000Z".into());
+                }),
+                &format!("error {error:?}"),
+            );
+        }
     }
 }
 
 #[test]
-fn no_member_or_text_of_the_v3_feed_has_room_for_a_holder_slot_owner_or_waiter() {
-    let full = full_v3_with(|_| {});
-    let mut places: Vec<String> = vec!["".into(), "/glance/0".into()];
-    let mut texts = Vec::new();
-    for (c, _) in full["glance"].as_array().unwrap().iter().enumerate() {
-        texts.push(format!("/glance/{c}/text"));
-    }
-    for (s, section) in full["sections"].as_array().unwrap().iter().enumerate() {
-        places.push(format!("/sections/{s}"));
-        texts.push(format!("/sections/{s}/error"));
-        for part in ["jobs", "runners"] {
-            if section.get(part).is_some() {
-                places.push(format!("/sections/{s}/{part}"));
+fn no_member_or_text_of_the_feed_has_room_for_a_holder_slot_owner_or_waiter() {
+    for feed in [V3, V4] {
+        let full = feed.full_with(|_| {});
+        let mut places: Vec<String> = vec!["".into(), "/glance/0".into()];
+        let mut texts = Vec::new();
+        for (c, _) in full["glance"].as_array().unwrap().iter().enumerate() {
+            texts.push(format!("/glance/{c}/text"));
+        }
+        for (s, section) in full["sections"].as_array().unwrap().iter().enumerate() {
+            places.push(format!("/sections/{s}"));
+            texts.push(format!("/sections/{s}/error"));
+            for part in ["jobs", "runners"] {
+                if section.get(part).is_some() {
+                    places.push(format!("/sections/{s}/{part}"));
+                }
+            }
+            for (r, _) in section["rows"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+            {
+                places.push(format!("/sections/{s}/rows/{r}"));
+                texts.push(format!("/sections/{s}/rows/{r}/text"));
             }
         }
-        for (r, _) in section["rows"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
-            places.push(format!("/sections/{s}/rows/{r}"));
-            texts.push(format!("/sections/{s}/rows/{r}/text"));
+        assert!(texts.len() > 20, "{texts:?}");
+        for place in &places {
+            for member in [
+                "holder", "owner", "waiter", "lead", "slot", "url", "tooltip", "note",
+            ] {
+                let doc = feed.full_with(|doc| {
+                    doc.pointer_mut(place)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .insert(member.to_string(), "lead-a".into());
+                });
+                feed.assert_refused(&doc, &format!("{member} at {place:?}"));
+            }
         }
-    }
-    assert!(texts.len() > 20, "{texts:?}");
-    for place in &places {
-        for member in [
-            "holder", "owner", "waiter", "lead", "slot", "url", "tooltip", "note",
-        ] {
-            let doc = full_v3_with(|doc| {
-                doc.pointer_mut(place)
-                    .unwrap()
-                    .as_object_mut()
-                    .unwrap()
-                    .insert(member.to_string(), "lead-a".into());
-            });
-            assert_v3_refused(&doc, &format!("{member} at {place:?}"));
-        }
-    }
-    for place in &texts {
-        for named in [
-            "lead-a",
-            "3 running lead-a",
-            "2 waiting: lead-c, lead-d",
-            "2/4 active (slot owner: lead-a)",
-            "red codex",
-            "down codex",
-            "38% codex",
-        ] {
-            let doc = full_v3_with(|doc| {
-                let (parent, member) = place.rsplit_once('/').unwrap();
-                let object = doc.pointer_mut(parent).unwrap().as_object_mut().unwrap();
-                object.insert(member.to_string(), named.into());
-                object.insert("stale_since".to_string(), "2026-12-07T17:50:00.000Z".into());
-            });
-            assert_v3_refused(&doc, &format!("{named:?} at {place}"));
+        for place in &texts {
+            for named in [
+                "lead-a",
+                "3 running lead-a",
+                "2 waiting: lead-c, lead-d",
+                "2/4 active (slot owner: lead-a)",
+                "red codex",
+                "down codex",
+                "38% codex",
+            ] {
+                let doc = feed.full_with(|doc| {
+                    let (parent, member) = place.rsplit_once('/').unwrap();
+                    let object = doc.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+                    object.insert(member.to_string(), named.into());
+                    object.insert("stale_since".to_string(), "2026-12-07T17:50:00.000Z".into());
+                });
+                feed.assert_refused(&doc, &format!("{named:?} at {place}"));
+            }
         }
     }
 }
