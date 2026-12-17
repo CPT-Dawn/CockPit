@@ -4,6 +4,8 @@ name: gate
 
 on:
   pull_request:
+  # The daily bun audit starts this on the fix it opens.
+  workflow_dispatch:
   push:
     branches: [main]
 
