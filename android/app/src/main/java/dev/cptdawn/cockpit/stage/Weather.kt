@@ -3,7 +3,6 @@ package dev.cptdawn.cockpit.stage
 import androidx.compose.ui.geometry.Rect
 import dev.cptdawn.cockpit.panel.loadColor
 import kotlin.math.cos
-import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -11,7 +10,7 @@ import kotlin.math.sqrt
 
 /**
  * What stirs the sky and the sea: it tells the gas what moves through it, and strikes the Memory
- * ocean when its level, the music or a knock on the desk does.
+ * ocean when its level changes.
  */
 internal class Weather(private val frame: Frame, private val stage: Stage, private val gas: GasEngine, private val music: Music, private val worlds: Worlds, private val windshield: Windshield) {
     /** The Memory ocean's surface. */
@@ -20,34 +19,17 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
     /** When the view the sea last filled came up. */
     private var filled = -1.0
 
-    /** Where the last knock struck the sea, and how much of it still counts, 0 to 1: a desk rings on, and that is no new knock. */
-    private var struck = 0f
-    private var rings = 0f
-
     /** What the bodies in the gas were when it last heard. */
     private var solid = emptyList<Rect>()
 
-    /** Moves the sea: the glass filling up, a change of the memory's level and a knock on the desk each strike it, and the [Dance] does too. A knock runs through the gas too. */
-    fun feel() {
+    /** Moves the sea: the glass filling up and a change of the memory's level each sway it, and the [Dance] strikes it too. */
+    fun rock() {
         val seconds = frame.seconds
         if (frame.full && frame.shownAt != filled) {
             filled = frame.shownAt
             sea.sway(1f)
         }
         sea.sway(frame.telemetry.ram.glide.velocity * seconds * SLOSHES)
-        val knock = stage.knocked()
-        rings *= exp(-seconds / RINGS_ON)
-        if (knock > rings) {
-            // A knock that grows over a few samples strikes one place, each time by what it grew.
-            val fresh = rings < .05f
-            if (fresh) struck = frame.random.nextFloat() * 1.2f - .6f
-            sea.strike(struck, (if (fresh) .4f else 0f) + .6f * (knock - rings), .2f)
-            rings = knock
-        }
-        if (knock > 0f) {
-            val x = frame.random.nextFloat() * WIDE
-            gas.tell { burst(x, 760f, 500f * knock, 420f) }
-        }
         sea.step(seconds)
     }
 
@@ -146,8 +128,5 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
 
         /** How hard the sea sways for each share of the memory that comes or goes. */
         const val SLOSHES = 7f
-
-        /** How long a knock rings on in the desk, in seconds. */
-        const val RINGS_ON = .12f
     }
 }

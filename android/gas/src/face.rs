@@ -180,13 +180,13 @@ extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_spray(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_dust(
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_wander(
     _: EnvUnowned,
     _: JObject,
     gas: jlong,
     motes: jint,
 ) {
-    at(gas).dust(count(motes));
+    at(gas).wander(count(motes));
 }
 
 #[unsafe(no_mangle)]

@@ -150,6 +150,7 @@ internal class GasEngine(wide: Int = 256, high: Int = 160, broad: Int = 2) : Aut
         /** When it was made, by the time that had passed, which state it is, and whether the drawing has yet to see it. */
         var made = 0.0
         var number = 0L
+        @Volatile
         var fresh = false
 
         private fun bytes(size: Int) = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())

@@ -94,7 +94,7 @@ fn a_spray_flies_its_way_and_then_goes_out() {
 fn the_same_spray_flies_the_same_every_time() {
     let thrown = || {
         let mut gas = gas();
-        gas.dust(100);
+        gas.wander(100);
         gas.spray(&SPRAY);
         run(&mut gas, 0.3);
         shown(&gas)
@@ -121,7 +121,7 @@ fn a_streak_is_the_way_of_a_thirtieth_of_a_second() {
 #[test]
 fn there_are_never_too_many() {
     let mut gas = gas();
-    gas.dust(2_000);
+    gas.wander(2_000);
     for _ in 0..10 {
         gas.spray(&Spray {
             count: 1_000_000,
@@ -132,17 +132,17 @@ fn there_are_never_too_many() {
     run(&mut gas, 0.2);
     let many = shown(&gas).len();
     assert!((2_800..=MOST_MOTES).contains(&many), "{many} show");
-    gas.dust(1_000_000);
+    gas.wander(1_000_000);
     gas.spray(&SPRAY);
-    gas.dust(0);
+    gas.wander(0);
     gas.step(STEP);
     assert_eq!(shown(&gas), []);
 }
 
 #[test]
-fn dust_is_dim_till_the_gas_lights_it() {
+fn wandering_motes_are_dim_till_the_gas_lights_them() {
     let mut gas = gas();
-    gas.dust(2_000);
+    gas.wander(2_000);
     run(&mut gas, 0.5);
     let dim = shown(&gas);
     assert!(dim.iter().all(|m| m.light() < 60), "dim in still, dark gas");
@@ -169,9 +169,9 @@ fn dust_is_dim_till_the_gas_lights_it() {
 }
 
 #[test]
-fn dust_fills_the_whole_sky_and_stays_full() {
+fn wandering_motes_fill_the_whole_sky_and_keep_it_full() {
     let mut gas = gas();
-    gas.dust(1_000);
+    gas.wander(1_000);
     for seconds in [0.5, 20.0] {
         for _ in 0..(seconds / 0.05) as usize {
             gas.push(640.0, 400.0, 0.0, 0.0, 3_000.0, [0.1; 3]);
@@ -194,7 +194,7 @@ fn motes_keep_their_light_off_words_and_the_floor() {
         .map(|c| if c % 128 < 64 { 0 } else { 100 })
         .collect();
     gas.shade(percent, 128, 80, 10.0, 500.0);
-    gas.dust(MOST_MOTES);
+    gas.wander(MOST_MOTES);
     // A wind blows them down past it.
     gas.push(640.0, 400.0, 0.0, 300.0, 3_000.0, [1.0; 3]);
     run(&mut gas, 0.3);

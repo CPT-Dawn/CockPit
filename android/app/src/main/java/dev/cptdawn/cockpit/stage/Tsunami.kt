@@ -39,9 +39,8 @@ internal class Tsunami(private val frame: Frame, private val music: Music, priva
         if (runs) return
         val lasts = beats(1.15f)
         sea.sway(hard)
-        // Copies, as the album's dyes go on changing.
-        splash[0] = left.copyOf()
-        splash[1] = right.copyOf()
+        splash[0] = left
+        splash[1] = right
         walls += Wall(-60f, STAR_X - 40f, lasts, hard, splash[0], foam)
         walls += Wall(WIDE + 60f, STAR_X + 40f, lasts, hard, splash[1], foam)
         clash = hard
@@ -54,7 +53,7 @@ internal class Tsunami(private val frame: Frame, private val music: Music, priva
         if (since < ROLL_APART || walls.isNotEmpty()) return
         since = 0f
         val leftward = side > 0f
-        walls += Wall(if (leftward) WIDE + 60f else -60f, if (leftward) -120f else WIDE + 120f, beats(1.7f), .55f * hard, dye.copyOf(), foam)
+        walls += Wall(if (leftward) WIDE + 60f else -60f, if (leftward) -120f else WIDE + 120f, beats(1.7f), .55f * hard, dye, foam)
     }
 
     /** About [seconds], as a whole number of beats from the next one where the tempo is sure. */

@@ -19,7 +19,9 @@ updates:
       prefix: "chore(deps)"
 
   - package-ecosystem: cargo
-    directory: /host
+    directories:
+      - /host
+      - /android/gas
     schedule:
       interval: weekly
       day: monday

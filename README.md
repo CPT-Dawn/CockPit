@@ -18,9 +18,9 @@ The PC sends one line of JSON every two seconds and a short one 30 times a secon
 
 [What's on it](#whats-on-the-glass) · [How it works](#how-it-works) · [Setup](docs/setup.md) · [Contract](contract/README.md) · [Glossary](GLOSSARY.md)
 
-<img src="assets/layout.svg" width="100%" alt="A sketch of the CockPit's full view: the CPU as an eclipse, with memory's ocean and the GPU's ringed planet beside it and network and disk streams at the edges, then the Docket, harness quotas, factory and CI panels, and the clock and sound deck at the foot">
+<img src="assets/full-view.webp" width="100%" alt="The CockPit's full view while a song plays: the CPU as an eclipse, with memory's ocean and the GPU's ringed planet beside it, network and disk streams at the edges and gas in the album's red, violet and blue swirling behind them, then the Docket, harness quotas, queue and CI panels, and the clock and sound deck at the foot">
 
-<sub>The full view's 1280×800 layout, drawn from the app's own grid. The numbers are made up, and so is the music.</sub>
+<sub>The full view on the tablet, 1280×800, while a song plays. The numbers are made up, and so is the song.</sub>
 
 </div>
 

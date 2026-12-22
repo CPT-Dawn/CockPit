@@ -166,6 +166,20 @@ class EarTest {
     }
 
     @Test
+    fun everyKickOfAFastRollIsHeard() {
+        val ear = Ear()
+        val song = Song()
+        var heard = 0
+        // Three Pulses apart, ten a second, each as hard as the last.
+        repeat(90) {
+            if (it % 3 == 0) song.kick()
+            ear.hear(song.next())
+            if (ear.kick > 0f) heard++
+        }
+        assertEquals(30, heard)
+    }
+
+    @Test
     fun everyDrumIsToldApart() {
         val kicks = play(Ear(), Song(), 12f, 2f) { if (it % 4 == 0) kick() }.after(2f)
         assertEquals("a kick is no snare", 0, kicks.count { it.snare > 0f })

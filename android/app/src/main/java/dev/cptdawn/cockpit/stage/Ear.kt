@@ -235,9 +235,9 @@ internal class Ear {
         /** Longer than any rest between two hits, in Pulses. */
         private const val LONG_AGO = 1000
 
-        /** How many Pulses after a hit the same drum or band is still that hit. The kick's is the Host's own. */
+        /** How many Pulses after a hit the same drum or band is still that hit. The Host tells each kick once and none for 80 ms after it; an older Host may tell one twice, two Pulses apart. */
         private const val HIT_REST = 3
-        private const val KICK_REST = 3
+        private const val KICK_REST = 2
         private const val SNARE_REST = 4
         private const val HAT_REST = 2
 

@@ -12,7 +12,7 @@ import kotlin.math.sqrt
 /**
  * The gas's dance to the music. Each part of the sound has a part of the flow: the bass throws rings
  * and fronts out from the star, the eight bands stand as fountains along the console's edge, the
- * voice turns two whirls round the star, the snare drives streams together, the hats throw sparks.
+ * voice turns two whirls round the star, the snare drives streams together, the hats throw motes.
  * A lull draws the sky in, and the drop throws it all out again. The [figure] a drum dances changes
  * every few bars, so a song on repeat never looks the same twice.
  */
@@ -32,8 +32,6 @@ internal class Dance(private val frame: Frame, private val music: Music, private
 
     private val tsunami = Tsunami(frame, music, sea, tell)
 
-    /** The fountains' push and light for the gas, five floats each: x, y, up, across and light, and three of colour. */
-    private val jets = Array(2) { FloatArray(JETS * JET_HOLDS) }
 
     fun move() {
         dye()
@@ -75,13 +73,15 @@ internal class Dance(private val frame: Frame, private val music: Music, private
         }
     }
 
-    /** The [k]th dye as the dance has turned them. */
-    private fun dye(k: Int): FloatArray = dyes[(k + turned) % 3]
+    /** The [k]th dye as the dance has turned them: a copy, as the gas's thread reads it while the album's go on changing. */
+    private fun dye(k: Int): FloatArray = dyes[(k + turned) % 3].copyOf()
 
     /** The bands as fountains along the console's edge, the lowest in the middle and the highest at the sides, each side as loud as its speaker. */
     private fun fountains(play: Float) {
         val seconds = frame.seconds
-        val jets = jets[frame.count and 1]
+        // For each its place, its push up and across, its light in three colours and its width. New each frame, as the gas's thread reads it later.
+        val jets = FloatArray(JETS * JET_HOLDS)
+        val dyes = Array(3) { dye(it) }
         for (i in 0 until JETS) {
             val side = if (i % 2 == 0) -1f else 1f
             val band = i / 2
@@ -91,8 +91,8 @@ internal class Dance(private val frame: Frame, private val music: Music, private
             val over = ((loud - .22f) / .78f).coerceIn(0f, 1f)
             val hard = over * over * (.6f + .4f * music.intensity) + .5f * hit * loud
             val t = band / 7f
-            val a = if (t < .5f) dye(0) else dye(1)
-            val b = if (t < .5f) dye(1) else dye(2)
+            val a = if (t < .5f) dyes[0] else dyes[1]
+            val b = if (t < .5f) dyes[1] else dyes[2]
             val f = if (t < .5f) t * 2f else t * 2f - 1f
             val o = i * JET_HOLDS
             val sway = sin(frame.clock * (.7 + .13 * band) + i * 1.9).toFloat()
@@ -197,7 +197,7 @@ internal class Dance(private val frame: Frame, private val music: Music, private
         }
     }
 
-    /** The hats: sparks the gas carries off, thrown from the side they sound from. */
+    /** The hats: motes the gas carries off, thrown from the side they sound from. */
     private fun hats(hard: Float) {
         val color = dye(2)
         val x = hatsAt(music.pan[7], frame.random.nextFloat())
@@ -213,7 +213,7 @@ internal class Dance(private val frame: Frame, private val music: Music, private
         figure = 0
         music.front(STAR_X, y, 70f * hard)
         tsunami.rise((.45f + .55f * hard).coerceAtMost(1f), dye(0), dye(2), FOAM)
-        val dyes = Array(3) { dye(it).copyOf() }
+        val dyes = Array(3) { dye(it) }
         tell {
             burst(STAR_X, y, 1_500f + 1_300f * hard, 420f)
             for (k in 0 until 3) ring(STAR_X, y, 160f + 80f * k, 52f, 900f * hard, dyes[k][0] * .6f, dyes[k][1] * .6f, dyes[k][2] * .6f)

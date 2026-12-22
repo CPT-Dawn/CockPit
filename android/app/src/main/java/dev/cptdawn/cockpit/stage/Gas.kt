@@ -56,7 +56,7 @@ internal class Gas(wide: Int, high: Int, broad: Int) : AutoCloseable {
         NativeGas.spray(gas, x, y, vx, vy, spread, count, life, size, red, green, blue)
 
     /** Keeps [count] motes wandering the whole sky, dim until lit gas or fast gas is round them. There are [MOST_MOTES] at most, thrown ones included. */
-    fun dust(count: Int) = NativeGas.dust(gas, count)
+    fun wander(count: Int) = NativeGas.wander(gas, count)
 
     /**
      * Keeps the motes' light off words: [percent] of it shows in each of [wide] by [high] squares, [cell]
@@ -110,7 +110,7 @@ private object NativeGas {
     external fun temper(gas: Long, ink: Float, speed: Float, swirl: Float, lift: Float)
     external fun bodies(gas: Long, circles: FloatArray)
     external fun spray(gas: Long, x: Float, y: Float, vx: Float, vy: Float, spread: Float, motes: Int, life: Float, size: Float, red: Float, green: Float, blue: Float)
-    external fun dust(gas: Long, motes: Int)
+    external fun wander(gas: Long, motes: Int)
     external fun shade(gas: Long, percent: ByteArray, wide: Int, high: Int, cell: Float, floor: Float)
     external fun step(gas: Long, seconds: Float)
     external fun pack(gas: Long, drift: ByteBuffer, ink: ByteBuffer, motes: ByteBuffer): Int

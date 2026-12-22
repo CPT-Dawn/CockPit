@@ -22,7 +22,7 @@ fn main() {
         }
         let mut gas = Gas::new(wide, high, broad);
         gas.bodies(&[330.0, 300.0, 78.0, 950.0, 300.0, 78.0]);
-        gas.dust(1_800);
+        gas.wander(1_800);
         let mut drift = vec![0; wide * high];
         let mut ink = vec![0; wide * high];
         let mut motes = vec![0; MOST_MOTES * MOTE_WORDS];

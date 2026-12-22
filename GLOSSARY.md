@@ -41,7 +41,7 @@ What draws the light, the motion and every figure that counts, with OpenGL ES on
 _Avoid_: canvas, renderer (one class in it), background
 
 **Gas**:
-What the full view's sky is made of: a flow solved on the tablet, which the star's wind, the bytes in flight, a finger, the music and a knock on the desk push, and which carries their light along.
+What the full view's sky is made of: a flow solved on the tablet, which the star's wind, the bytes in flight, a finger and the music push, and which carries their light along.
 _Avoid_: fluid, smoke, particles
 
 **Mote**:
