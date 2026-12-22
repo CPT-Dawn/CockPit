@@ -12,7 +12,7 @@ import kotlin.math.sqrt
 /** Draws the charts: the last minutes of some readings as ribbons of light. */
 internal class Charts(private val frame: Frame, private val strip: Strip) {
     /** A chart's points, rebuilt once a Snapshot. */
-    private class Drawn(val traces: List<Trace>, val least: Trace?, val most: Trace?, var built: Int = -1, var anchor: Long = 0L)
+    private class Drawn(val traces: List<Trace>, val least: Trace?, val most: Trace?, var built: Int = -1)
 
     private val charts = HashMap<Placed, Drawn>()
 

@@ -63,8 +63,9 @@ internal class Night(private val frame: Frame, private val figures: Figures, pri
         moonY = -999f
         // Its true hours and its true phase, on an arc that keeps it in the picture and over the clock, as the sun keeps to the horizon.
         firmament.moonAlong?.let { along ->
-            moonX = 60f + 1160f * along
-            moonY = horizon(moonX) + 20f - 352f * sin(along * PI).toFloat()
+            val x = 60f + 1160f * along
+            moonX = x + frame.set.shiftX
+            moonY = horizon(x) + 20f - 352f * sin(along * PI).toFloat() + frame.set.shiftY
             val full = .5f - .5f * cos(firmament.phase * TAU)
             behind.box(moonX, moonY, 6f, 6f, 6f, INK, .30f * full * arrives, soft = 78f, add = 1f, glow = .8f)
         }
@@ -116,9 +117,9 @@ internal class Night(private val frame: Frame, private val figures: Figures, pri
         val named = ((age - 4f) / 2f).coerceIn(0f, 1f) * fade
         if (named <= 0f) return
         val face = FIGURE_FACE
-        var x = (left + right) / 2 - atlas.width(face, shown.name, 0, shown.name.length) / 2
+        var x = (left + right) / 2 - atlas.width(face, shown.name, 0, shown.name.length) / 2 + frame.set.shiftX
         // Under the figure, or over it when the horizon is near.
-        val base = snapped(if (foot + 44f < horizon(((left + right) / 2).coerceIn(0f, WIDE))) foot + 24f else head - 16f, frame.scale)
+        val base = snapped(if (foot + 44f < horizon(((left + right) / 2).coerceIn(0f, WIDE))) foot + 24f else head - 16f, frame.scale) + frame.set.shiftY
         for (c in shown.name) {
             val cell = atlas.advance(face, c)
             figures.letter(face, c, x, base, cell, CYAN, .62f * named, .4f)
@@ -141,8 +142,8 @@ internal class Night(private val frame: Frame, private val figures: Figures, pri
         val behind = frame.behind
         val t = ((frame.clock - struckAt) / COMET_SECONDS).toFloat()
         if (t !in 0f..1f) return
-        val x = 1_330f - 1_400f * t
-        val y = 210f - 150f * sin(t * PI).toFloat() + 60f * t
+        val x = 1_330f - 1_400f * t + frame.set.shiftX
+        val y = 210f - 150f * sin(t * PI).toFloat() + 60f * t + frame.set.shiftY
         var ux = x - sun.x
         var uy = y - (horizon(sun.x) - sun.height)
         val length = max(1f, sqrt(ux * ux + uy * uy))

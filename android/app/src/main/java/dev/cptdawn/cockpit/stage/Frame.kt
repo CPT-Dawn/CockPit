@@ -123,17 +123,27 @@ internal class Hush {
     var words = emptyList<Rect>()
         private set
 
-    /** Keeps the light off [words] from now on; false when it already did. */
-    fun keep(words: List<Rect>): Boolean {
-        if (words == this.words) return false
+    /** Keeps the light off [words] from now on. */
+    fun keep(words: List<Rect>) {
+        if (words == this.words) return
         this.words = words
-        for (iy in 0 until HUSH_HIGH) for (ix in 0 until HUSH_WIDE) {
-            val x = (ix + .5f) * HUSH_CELL
-            val y = (iy + .5f) * HUSH_CELL
-            val away = words.minOfOrNull { r -> max(max(max(r.left - x, x - r.right), 0f), max(max(r.top - y, y - r.bottom), 0f)) } ?: HUSH * 2
-            hushed[iy * HUSH_WIDE + ix] = (((away - 5f) / HUSH).coerceIn(0f, 1f) * 100).toInt().toByte()
+        hushed.fill(100)
+        // Only the cells near a word differ, and words change while the picture moves, so only those are measured.
+        for (r in words) {
+            val reach = HUSH + 5f
+            val left = ((r.left - reach) / HUSH_CELL).toInt().coerceIn(0, HUSH_WIDE)
+            val right = ((r.right + reach) / HUSH_CELL).toInt().coerceIn(-1, HUSH_WIDE - 1)
+            val top = ((r.top - reach) / HUSH_CELL).toInt().coerceIn(0, HUSH_HIGH)
+            val bottom = ((r.bottom + reach) / HUSH_CELL).toInt().coerceIn(-1, HUSH_HIGH - 1)
+            for (iy in top..bottom) for (ix in left..right) {
+                val x = (ix + .5f) * HUSH_CELL
+                val y = (iy + .5f) * HUSH_CELL
+                val away = max(max(max(r.left - x, x - r.right), 0f), max(max(r.top - y, y - r.bottom), 0f))
+                val shows = (((away - 5f) / HUSH).coerceIn(0f, 1f) * 100).toInt()
+                val cell = iy * HUSH_WIDE + ix
+                if (shows < hushed[cell]) hushed[cell] = shows.toByte()
+            }
         }
-        return true
     }
 
     /** How much of the sky's light shows at ([x], [y]): none where words stand, and all of it a little way off. */

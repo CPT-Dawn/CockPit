@@ -17,6 +17,7 @@ internal class GasEngine {
     /** What pushes the gas next, in the order it was told; and the time that has passed since its last step. */
     private var told = ArrayList<Gas.() -> Unit>()
     private var due = 0f
+    private var step = STEP
 
     private val drift = FloatArray(gas.wide * gas.high * 2)
     private val ink = FloatArray(gas.wide * gas.high * 3)
@@ -30,11 +31,6 @@ internal class GasEngine {
     private var driftTexture = 0
     private var inkTexture = 0
 
-    /** How long the last step took, in milliseconds. */
-    @Volatile
-    var took = 0f
-        private set
-
     init {
         Thread(::run, "cockpit-gas").apply {
             isDaemon = true
@@ -45,23 +41,23 @@ internal class GasEngine {
     /** Tells the gas to do [act] before its next step. */
     fun tell(act: Gas.() -> Unit) = synchronized(lock) { if (told.size < MOST_TOLD) told += act }.let { }
 
-    /** Lets [seconds] pass. */
-    fun turn(seconds: Float) = synchronized(lock) {
+    /** Lets [seconds] pass; [slow] halves how often the gas steps. */
+    fun turn(seconds: Float, slow: Boolean) = synchronized(lock) {
+        step = if (slow) STEP * 2 else STEP
         due += seconds
-        if (due >= STEP) lock.notifyAll()
+        if (due >= step) lock.notifyAll()
     }
 
     private fun run() {
         var acts = ArrayList<Gas.() -> Unit>()
         while (true) {
             val seconds = synchronized(lock) {
-                while (due < STEP) lock.wait()
+                while (due < step) lock.wait()
                 val now = told
                 told = acts
                 acts = now
                 due.also { due = 0f }
             }
-            val began = System.nanoTime()
             for (act in acts) gas.act()
             acts.clear()
             gas.step(seconds)
@@ -71,7 +67,6 @@ internal class GasEngine {
                 for (i in inks.indices) inks[i] = tenth(ink[i * 3]) or (tenth(ink[i * 3 + 1]) shl 10) or (tenth(ink[i * 3 + 2]) shl 20)
                 fresh = true
             }
-            took = (System.nanoTime() - began) / 1e6f
         }
     }
 

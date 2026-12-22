@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
             val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1).takeIf { it >= 0 }?.let { it * 100 / scale }
             tabletAlerts = battery.alerts(tenths, health, level)
             tabletBattery = battery.icon(tenths, health, status, level)
+            stage.saving = battery.saves(level)
             screen = screen.withTablet(tabletAlerts, tabletBattery)
         }
     }

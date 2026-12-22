@@ -199,6 +199,11 @@ internal class Windshield(private val frame: Frame, private val stage: Stage, pr
         }
     }
 
+    /** Forgets the finger: its view has gone. */
+    fun letGo() {
+        heldFor = 0f
+    }
+
     /** How far the well has wound up: a tap opens none. */
     private fun wound(): Float = ((heldFor - .3f) / 2.2f).coerceIn(0f, 1f).let { if (it <= 0f) 0f else .15f + .85f * eased(it) }
 

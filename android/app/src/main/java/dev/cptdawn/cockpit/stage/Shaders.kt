@@ -182,7 +182,7 @@ void main() {
   float lit = 1. / (1. + r * r * .0000062);
   float wave = exp(-abs(r - u_wave) * .022) * step(r, u_wave + 40.);
   vec3 col = sky * sky * shade.r + u_light * (lit * shade.g * .030 + wave * .05);
-  col += texture(u_glow, at).rgb * .85 + texture(u_near, v).rgb * .30;
+  col += texture(u_glow, v).rgb * .85 + texture(u_near, v).rgb * .30;
   o = vec4(sqrt(min(col, 1.)), min((lit * .62 + wave * .9) * .6, 1.));
 }
 """

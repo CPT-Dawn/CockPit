@@ -92,7 +92,7 @@ internal class Gas(val wide: Int = 112, val high: Int = 70) {
     }
 
     fun step(seconds: Float) {
-        val dt = min(seconds, .05f)
+        val dt = min(seconds, .07f)
         time += dt
         stir(dt)
         swirl(dt)

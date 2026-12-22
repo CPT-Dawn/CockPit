@@ -45,6 +45,14 @@ class BatteryTest {
     }
 
     @Test
+    fun aLowBatterySavesChargeUntilItStandsWellClear() {
+        val battery = Battery()
+        assertEquals(listOf(false, false, true, true, true, false, false), listOf(100, 30, 29, 35, 44, 45, 31).map(battery::saves))
+        // A reading without a level changes nothing.
+        assertEquals(false, battery.saves(null))
+    }
+
+    @Test
     fun aBatteryRunningLowWarnsThenTurnsCriticalWhateverTheCableDoes() {
         fun at(level: Int) = Battery().alerts(tenthsCelsius = 300, health = BatteryManager.BATTERY_HEALTH_GOOD, level = level).map { it.tone to it.text }
         assertEquals(emptyList<Pair<Tone, String>>(), at(100))

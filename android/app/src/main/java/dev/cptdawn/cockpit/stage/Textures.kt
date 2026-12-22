@@ -89,11 +89,67 @@ private fun layered(seed: Long, cells: Int, ridged: Boolean): FloatArray {
 }
 
 /**
+ * The glass and its dimming as the shaders read them. The glass takes every pixel of the screen to
+ * make and changes only with the view, but words change width while the picture moves, so their
+ * shade is laid over the small dimming alone.
+ */
+internal class Glass(val texture: Int, val shade: Int) {
+    private var panes: List<Rect>? = null
+    private var words: List<Rect>? = null
+    private var bare = ByteArray(0)
+    private val told = FloatArray(SHADE_WIDTH * SHADE_HEIGHT)
+
+    /** Forgets what the textures hold: they are new, or the screen is. */
+    fun forget() {
+        panes = null
+    }
+
+    /** Brings the textures up to [panes] and [words] on a screen of [width] by [height]. */
+    fun keep(width: Int, height: Int, panes: List<Rect>, words: List<Rect>) {
+        val same = panes == this.panes
+        if (same && words == this.words) return
+        if (!same) bare = fillGlass(texture, width, height, panes)
+        this.panes = panes
+        this.words = words
+        shadeWords(told, words)
+        val dimmed = bare.copyOf()
+        for (i in told.indices) if (told[i] < 1f) dimmed[i * 4] = ((bare[i * 4].toInt() and 0xFF) * told[i]).toInt().toByte()
+        pour(shade, SHADE_WIDTH, SHADE_HEIGHT, dimmed)
+    }
+}
+
+/** How far from a word its shade reaches, in design pixels. */
+private const val SHADE_REACH = 30f
+
+/** Fills [told] with how much of the sky passes beside [words]: they stand in a soft shade of their own, so no gas ever drowns them. */
+internal fun shadeWords(told: FloatArray, words: List<Rect>) {
+    told.fill(1f)
+    val cellX = 1280f / SHADE_WIDTH
+    val cellY = 800f / SHADE_HEIGHT
+    for (r in words) {
+        val top = ((r.top - SHADE_REACH) / cellY).toInt().coerceIn(0, SHADE_HEIGHT)
+        val bottom = ((r.bottom + SHADE_REACH) / cellY).toInt().coerceIn(-1, SHADE_HEIGHT - 1)
+        val left = ((r.left - SHADE_REACH) / cellX).toInt().coerceIn(0, SHADE_WIDTH)
+        val right = ((r.right + SHADE_REACH) / cellX).toInt().coerceIn(-1, SHADE_WIDTH - 1)
+        for (y in top..bottom) for (x in left..right) {
+            val px = (x + .5f) * cellX
+            val py = (y + .5f) * cellY
+            val away = maxOf(maxOf(r.left - px, px - r.right), maxOf(r.top - py, py - r.bottom), 0f)
+            val near = (1f - away / SHADE_REACH).coerceIn(0f, 1f)
+            val passes = 1f - .42f * near * near * (3 - 2 * near)
+            val i = y * SHADE_WIDTH + x
+            if (passes < told[i]) told[i] = passes
+        }
+    }
+}
+
+/**
  * The glass of [panes] as the ground shader reads it, a texel a pixel: how much glass covers it in
  * red, its lit edge and the sheen under it in green, a grain that hides banding in blue, and the
- * shadow round it in alpha.
+ * shadow round it in alpha. Returns the glass's dimming, a quarter of the size: how much of the
+ * sky passes, the cover, and which way the edge bends what lies behind it.
  */
-internal fun fillMap(texture: Int, shade: Int, width: Int, height: Int, panes: List<Rect>, words: List<Rect>) {
+private fun fillGlass(texture: Int, width: Int, height: Int, panes: List<Rect>): ByteArray {
     val s = width / 1280f
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     bitmap.eraseColor(android.graphics.Color.BLACK)
@@ -150,10 +206,7 @@ internal fun fillMap(texture: Int, shade: Int, width: Int, height: Int, panes: L
         val i = (y * SHADE_WIDTH + x) * 4
         val px = (x + .5f) * 1280f / SHADE_WIDTH
         val py = (y + .5f) * 800f / SHADE_HEIGHT
-        // Words on the open sky stand in a soft shade of their own, so no gas ever drowns them.
-        val away = words.minOfOrNull { r -> maxOf(r.left - px, px - r.right, r.top - py, py - r.bottom, 0f) } ?: 99f
-        val told = 1f - .42f * (1f - away / 30f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
-        small[i] = level((cover * .62f + (1f - cover) * (1f - shadow * .55f)) * told)
+        small[i] = level(cover * .62f + (1f - cover) * (1f - shadow * .55f))
         small[i + 1] = level(cover)
         // The glass is thick at its edge and bends what lies behind it: which way and how far, a half being not at all.
         var bendX = 0f
@@ -167,7 +220,7 @@ internal fun fillMap(texture: Int, shade: Int, width: Int, height: Int, panes: L
         small[i + 2] = level(.5f + .5f * bendX)
         small[i + 3] = level(.5f + .5f * bendY)
     }
-    pour(shade, SHADE_WIDTH, SHADE_HEIGHT, small)
+    return small
 }
 
 /** How far in from its edge a pane's glass bends the light, in design pixels. */
@@ -207,6 +260,9 @@ internal class Atlas(private val resources: Resources, private val scale: Float)
     private var dirty = true
 
     val texture = newTexture(GLES30.GL_LINEAR, GLES30.GL_CLAMP_TO_EDGE)
+
+    /** Gives its texture back. */
+    fun free() = GLES30.glDeleteTextures(1, intArrayOf(texture), 0)
 
     private fun paint(face: Face) = paints.getOrPut(face) {
         Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {

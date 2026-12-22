@@ -127,7 +127,7 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
             val light = seconds * 1.4f * m.strength * (1f - t)
             gas.tell { push(m.x + m.dx * gone, m.y + m.dy * gone, m.dx * seconds * 2.2f, m.dy * seconds * 2.2f, 24f, m.color.red * light, m.color.green * light, m.color.blue * light) }
         }
-        gas.turn(seconds)
+        gas.turn(seconds, stage.saving)
     }
 
     private companion object {

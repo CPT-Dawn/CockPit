@@ -80,7 +80,7 @@ class GasTest {
     fun noPushIsTooHard() {
         repeat(90) {
             gas.push(640f, 400f, 90_000f, -90_000f, 100f, 9f, 9f, 9f)
-            gas.step(.05f)
+            gas.step(.07f)
         }
         for (y in 5 until 800 step 40) for (x in 5 until 1280 step 40) for (part in 0..6) {
             val held = gas.at(x.toFloat(), y.toFloat(), part)

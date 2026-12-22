@@ -9,6 +9,10 @@ private const val HOT_TENTHS = 450
 private const val LOW_PERCENT = 20
 private const val EMPTY_PERCENT = 10
 
+/** Under this many percent the stage draws half as often, and from this many on in full again. */
+private const val SAVE_PERCENT = 30
+private const val SAVED_PERCENT = 45
+
 /**
  * The tablet's own battery, as Android's sticky ACTION_BATTERY_CHANGED reports it. It calls
  * out a battery above 45 °C as a warning, one in poor health as critical, and one running low as
@@ -39,6 +43,17 @@ class Battery {
             level?.takeIf { it <= LOW_PERCENT }?.let { Alert(if (it <= EMPTY_PERCENT) Tone.CRITICAL else Tone.WARN, "Tablet battery $it%", "tablet:battery-level") },
             tenthsCelsius?.takeIf { hot }?.let { Alert(Tone.WARN, "Tablet battery ${it / 10}.${it % 10} °C", "tablet:battery-heat") },
         )
+    }
+
+    private var saving = false
+
+    /**
+     * Whether the CockPit must save charge at [level] percent: a cable gives little more than the
+     * full picture takes, so below a line it takes less, until the battery stands well clear of it again.
+     */
+    fun saves(level: Int?): Boolean {
+        if (level != null) saving = level < if (saving) SAVED_PERCENT else SAVE_PERCENT
+        return saving
     }
 
     /**

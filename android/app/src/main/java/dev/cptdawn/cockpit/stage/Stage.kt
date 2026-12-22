@@ -165,6 +165,10 @@ class Stage {
     internal var tilt = 0f
         private set
 
+    /** Whether the tablet's battery is low enough that the stage draws less, so its cable can fill it. */
+    @Volatile
+    var saving = false
+
     /** Where the first finger rests on the glass, or null for none. */
     @Volatile
     var finger: Offset? = null

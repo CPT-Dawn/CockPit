@@ -56,15 +56,16 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private lateinit var dialFace: Target
 
     private var noise = 0
-    private var map = 0
-    private var shade = 0
-    private var mapped: List<Rect>? = null
+    private lateinit var glass: Glass
 
     /** The disc, the rim and the count of cores the dial was drawn for. */
     private var dialled = Triple(0f, 0f, 0f)
 
     /** Whether the nebula and the corona are both drawn this frame; else one of the two, by turns: they drift too slowly to tell. */
     private var wholeSky = true
+
+    /** This context's atlas, given back when a new size needs another. */
+    private var atlas: Atlas? = null
     private var width = 1280
     private var height = 800
 
@@ -125,9 +126,9 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         wholeSky = true
         noise = noiseTexture()
         gas.open()
-        map = newTexture(GLES30.GL_NEAREST, GLES30.GL_CLAMP_TO_EDGE)
-        shade = newTexture(GLES30.GL_LINEAR, GLES30.GL_CLAMP_TO_EDGE)
-        mapped = null
+        glass = Glass(newTexture(GLES30.GL_NEAREST, GLES30.GL_CLAMP_TO_EDGE), newTexture(GLES30.GL_LINEAR, GLES30.GL_CLAMP_TO_EDGE))
+        // The old context took its atlas with it.
+        atlas = null
         frame.restart()
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_DITHER)
@@ -138,9 +139,10 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         this.width = width
         this.height = height
         frame.scale = width / WIDE
-        frame.atlas = Atlas(resources, frame.scale)
+        atlas?.free()
+        atlas = Atlas(resources, frame.scale).also { frame.atlas = it }
         figures.clear()
-        mapped = null
+        glass.forget()
     }
 
     override fun onDrawFrame(unused: GL10?) {
@@ -160,10 +162,13 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             gather()
         }
         paint()
-        if (frame.set.view == View.STANDBY) rest(now)
+        if (slow) rest(now)
     }
 
-    /** Standby mostly sits still, so it draws every other frame: past the first refresh since [start], and the swap waits for the second. */
+    /** Whether every other frame is enough: Standby mostly sits still, and a low battery must gain on its cable. */
+    private val slow: Boolean get() = frame.set.view == View.STANDBY || stage.saving
+
+    /** Sits out every other frame: past the first refresh since [start], and the swap waits for the second. */
     private fun rest(start: Long) {
         GLES30.glFlush()
         val left = STANDBY_MILLIS - (System.nanoTime() - start) / 1_000_000
@@ -171,12 +176,15 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     }
 
     private fun take(next: Stage.Set) {
-        if (next.view != frame.set.view) wholeSky = true
+        if (next.view != frame.set.view) {
+            wholeSky = true
+            windshield.letGo()
+        }
         frame.take(next)
         val here = next.nodes.toHashSet()
         figures.keep(here)
         charts.keep(here)
-        if (frame.hush.keep(next.nodes.filter { it.node is Quiet }.map { it.at })) mapped = null
+        frame.hush.keep(next.nodes.filter { it.node is Quiet }.map { it.at })
     }
 
     // Gathering a frame, under the Telemetry's lock.
@@ -241,10 +249,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val sun = sun(frame.set.hour)
         // Counted from when the view came up, so a float keeps it fine; it starts over, with a jump, only after eight hours in one view.
         val t = ((frame.clock - frame.shownAt) % 28_800.0).toFloat()
-        if (frame.set.panes != mapped) {
-            fillMap(map, shade, width, height, frame.set.panes, if (full) frame.hush.words else emptyList())
-            mapped = frame.set.panes
-        }
+        glass.keep(width, height, frame.set.panes, if (full) frame.hush.words else emptyList())
         val light = loadColor(frame.energy)
         val shine = if (full) (.40f + .75f * frame.energy) * power else .12f
 
@@ -271,7 +276,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         blend.use()
         blend.texture("u_nebula", 0, sky.texture)
         blend.texture("u_glow", 1, glowBack.texture)
-        blend.texture("u_shade", 2, shade)
+        blend.texture("u_shade", 2, glass.shade)
         blend.texture("u_near", 3, glow.texture)
         blend.set("u_shift", frame.set.shiftX / WIDE, frame.set.shiftY / HIGH)
         blend.set("u_star", STAR_X, heart)
@@ -286,7 +291,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val base = if (wave > 9_999f) ground else waking
         base.use()
         base.texture("u_under", 0, under.texture)
-        base.texture("u_map", 1, map)
+        base.texture("u_map", 1, glass.texture)
         base.set("u_shift", frame.set.shiftX / WIDE, frame.set.shiftY / HIGH)
         // The alpha it is multiplied by was stored at three fifths.
         base.set("u_light", light.red * shine / .6f, light.green * shine / .6f, light.blue * shine / .6f)
