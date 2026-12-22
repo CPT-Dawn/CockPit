@@ -119,6 +119,16 @@ class MusicTest {
     }
 
     @Test
+    fun theHatsStayOnTheirSideAndOnTheScreen() {
+        for (pan in listOf(-1f, -.5f, 0f, .5f, 1f)) for (chance in listOf(0f, .5f, 1f)) {
+            val x = hatsAt(pan, chance)
+            assertTrue("a pan of $pan threw them at $x", x in 40f..WIDE - 40f)
+        }
+        assertTrue("all left stays left", hatsAt(-1f, 1f) < STAR_X)
+        assertTrue("all right stays right", hatsAt(1f, 0f) > STAR_X)
+    }
+
+    @Test
     fun aRollerComesOnlyNowAndThen() {
         var rolls = 0
         repeat(60 * 20) {

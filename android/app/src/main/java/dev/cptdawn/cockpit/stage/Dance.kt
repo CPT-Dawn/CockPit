@@ -52,7 +52,7 @@ internal class Dance(private val frame: Frame, private val music: Music, private
         draw(y, play)
         if (music.kick > 0f) kick(music.kick, y)
         if (music.snare > .05f) snare(music.snare, y)
-        if (music.hat > .05f) hats(music.hat, y)
+        if (music.hat > .05f) hats(music.hat)
         if (music.drop > 0f) drop(music.drop, y)
     }
 
@@ -198,10 +198,9 @@ internal class Dance(private val frame: Frame, private val music: Music, private
     }
 
     /** The hats: sparks the gas carries off, thrown from the side they sound from. */
-    private fun hats(hard: Float, y: Float) {
+    private fun hats(hard: Float) {
         val color = dye(2)
-        val side = music.pan[7] + frame.random.nextFloat() * 1.6f - .8f
-        val x = STAR_X + side * 560f
+        val x = hatsAt(music.pan[7], frame.random.nextFloat())
         val up = frame.random.nextFloat()
         val count = (10 + 26 * hard).toInt()
         tell { spray(x, 30f + 250f * up, (STAR_X - x) * .35f, -60f, 230f, count, 1.7f, 2.1f, .45f + .55f * color[0], .45f + .55f * color[1], .45f + .55f * color[2]) }
@@ -248,4 +247,10 @@ internal class Dance(private val frame: Frame, private val music: Music, private
         /** What stands in for an album with no colour of its own. */
         val OWN = arrayOf(CYAN, Color(0xFFFF5AC8), MINT)
     }
+}
+
+/** Where across the sky the hats throw their motes, for a [pan] of -1 to 1 and a [chance] of 0 to 1: near the side they sound from, and never past the screen's edge, where the gas would drop them. */
+internal fun hatsAt(pan: Float, chance: Float): Float {
+    val stray = .8f - .5f * abs(pan)
+    return STAR_X + 560f * (.6f * pan + stray * (2f * chance - 1f))
 }
