@@ -25,13 +25,8 @@ private const val NORTH = 20.0
 /** The height Standby looks up at, in degrees, facing south, so what rises comes up at the left and sets at the right, as its sun does. */
 private const val LOOKS_UP = 50.0
 
-/** How wide the sky is drawn: the pixels a stereographic projection gives twice the tangent of half an angle, and the row it looks at. */
-private const val SPREAD = 560f
-private const val MIDDLE_X = 640f
-private const val MIDDLE_Y = 140f
-
 /**
- * The real sky over the PC: the stars down to the fourth magnitude, the constellations and the moon,
+ * The real sky over the PC: the stars down to magnitude 4.5, the constellations and the moon,
  * where they stand at a given moment. [turn] it to the moment, then ask where anything stands.
  */
 class Firmament(lines: Sequence<String>) {
@@ -159,10 +154,14 @@ class Firmament(lines: Sequence<String>) {
     }
 
     companion object {
-        /** What the shader needs to look back from a pixel to a direction. */
-        const val SPREADS = SPREAD
-        const val LOOKS_AT_X = MIDDLE_X
-        const val LOOKS_AT_Y = MIDDLE_Y
+        /**
+         * How wide the sky is drawn: the pixels a stereographic projection gives twice the tangent of
+         * half an angle, and the point of the screen that shows where it looks. The nebula's shader
+         * needs them to look back from a pixel to a direction.
+         */
+        const val SPREAD = 560f
+        const val MIDDLE_X = 640f
+        const val MIDDLE_Y = 140f
 
         private val GALAXY_POLE = direction(192.86, 27.13)
         private val GALAXY_HEART = direction(266.42, -29.01)

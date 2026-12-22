@@ -59,8 +59,10 @@ void main() {
 
 /**
  * The nebula, drawn small and stretched: clouds of teal and violet folded through each other, the
- * star's corona reaching out through them, and a warm band low in the sky at dawn and dusk. It
- * keeps the square root of each colour, so the darks keep their steps.
+ * star's corona reaching out through them, and a warm band low in the sky at dawn and dusk. The
+ * gas bends the clouds by its drift (u_drift) and lights them with its ink (u_ink). On Standby the
+ * star gives way to the dawn and the Milky Way. It keeps the square root of each colour, so the darks
+ * keep their steps.
  */
 internal const val NEBULA = HEAD + RAMP + CORES + """
 in vec2 v;
@@ -163,7 +165,7 @@ void main() {
  * What lies under the glass, drawn small: the nebula dimmed by the glass and its shadow, the bloom
  * of everything that glows (u_glow its wide blur, u_near its own light), and in the alpha how much of the star's light the glass's edges catch
  * there, with the front that crosses the screen as the view lights up. u_shade holds the
- * dimming and the glass's cover. Like the nebula it keeps the square root of each colour.
+ * dimming, the glass's cover and which way its edge bends the nebula. Like the nebula it keeps the square root of each colour.
  */
 internal const val BLEND = HEAD + """
 in vec2 v;

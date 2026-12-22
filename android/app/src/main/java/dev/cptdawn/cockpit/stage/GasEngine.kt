@@ -63,8 +63,8 @@ internal class GasEngine {
             gas.step(seconds)
             gas.copyTo(drift, ink)
             synchronized(drift) {
-                for (i in halves.indices) halves[i] = half(drift[i])
-                for (i in inks.indices) inks[i] = tenth(ink[i * 3]) or (tenth(ink[i * 3 + 1]) shl 10) or (tenth(ink[i * 3 + 2]) shl 20)
+                for (i in halves.indices) halves[i] = halfFloat(drift[i])
+                for (i in inks.indices) inks[i] = tenBits(ink[i * 3]) or (tenBits(ink[i * 3 + 1]) shl 10) or (tenBits(ink[i * 3 + 2]) shl 20)
                 fresh = true
             }
         }
@@ -99,10 +99,10 @@ internal class GasEngine {
     private fun bytes(size: Int) = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
 
     /** An ink of 0 to [Gas.MOST_INK] as its square root in ten bits, so the darks keep their steps. */
-    private fun tenth(ink: Float): Int = (sqrt(ink / Gas.MOST_INK) * 1023f + .5f).toInt().coerceIn(0, 1023)
+    private fun tenBits(ink: Float): Int = (sqrt(ink / Gas.MOST_INK) * 1023f + .5f).toInt().coerceIn(0, 1023)
 
-    /** A half float: the drift stays within a few thousand pixels, so only what is too small to see needs care. */
-    private fun half(value: Float): Short {
+    /** [value] as a half float: the drift stays within a few thousand pixels, so only what is too small to see needs care. */
+    private fun halfFloat(value: Float): Short {
         val bits = value.toRawBits()
         val exponent = (bits ushr 23 and 0xFF) - 112
         if (exponent <= 0) return 0

@@ -141,6 +141,7 @@ class MainActivity : ComponentActivity() {
     /** The full view's Controls, whose Commands go up the current link. */
     private val controls = Controls(send = { link.send(it) })
 
+    private val sensors by lazy { getSystemService(SensorManager::class.java) }
     private val feel = Feel(rotation = { panel.display?.rotation ?: Surface.ROTATION_0 }, felt = stage::feel)
 
     private val link: Link = Link { event ->
@@ -198,7 +199,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        getSystemService(SensorManager::class.java)?.let(feel::stop)
+        feel.stop(sensors)
         surface.onPause()
         super.onPause()
     }
@@ -214,7 +215,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         surface.onResume()
-        getSystemService(SensorManager::class.java)?.let(feel::start)
+        feel.start(sensors)
         kiosk.resumed()
     }
 
@@ -247,8 +248,10 @@ class MainActivity : ComponentActivity() {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = event.actionIndex
-                fingers.put(event.getPointerId(i), floatArrayOf(designX(event.getX(i)), designY(event.getY(i))))
-                stage.touched(designX(event.getX(i)), designY(event.getY(i)))
+                val x = designX(event.getX(i))
+                val y = designY(event.getY(i))
+                fingers.put(event.getPointerId(i), floatArrayOf(x, y))
+                stage.touched(x, y)
             }
             MotionEvent.ACTION_MOVE -> for (i in 0 until event.pointerCount) {
                 val was = fingers.get(event.getPointerId(i)) ?: continue

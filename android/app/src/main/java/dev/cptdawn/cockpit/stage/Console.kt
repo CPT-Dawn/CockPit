@@ -52,11 +52,11 @@ internal class Console(private val frame: Frame) {
         val tint = if (spots.isEmpty()) MINT else mix(Color(spots[0].color), INK, .35f)
         if (fraction == null) {
             // A live stream has no length: the groove is lit, and a gleam runs along it while it plays.
-            front.box(at.center.x, y, at.width / 2, 1.6f, 1.6f, Color(0xFF5AD7FF), .28f * dim, glow = .4f)
+            front.box(at.center.x, y, at.width / 2, 1.6f, 1.6f, CYAN, .28f * dim, glow = .4f)
             if (!playback.playing) return
             val x = at.left + 40f + ((frame.clock / 7.0) % 1.0).toFloat() * (at.width - 80f)
-            front.box(x - 18f, y, 18f, 1.6f, 1.6f, Color(0xFF5AD7FF), 0f, Color(0xFF5AD7FF), .9f * dim, glow = .8f)
-            front.box(x + 18f, y, 18f, 1.6f, 1.6f, Color(0xFF5AD7FF), .9f * dim, Color(0xFF5AD7FF), 0f, glow = .8f)
+            front.box(x - 18f, y, 18f, 1.6f, 1.6f, CYAN, 0f, CYAN, .9f * dim, glow = .8f)
+            front.box(x + 18f, y, 18f, 1.6f, 1.6f, CYAN, .9f * dim, CYAN, 0f, glow = .8f)
             return
         }
         val x = at.left + at.width * fraction
@@ -84,7 +84,7 @@ internal class Console(private val frame: Frame) {
         val hx = at.width / 2 + node.outset
         val hy = at.height / 2
         if (node.halo > 0f) front.box(x, y, hx, hy, node.radius, node.edge, .55f * breath * node.edge.alpha, stroke = node.stroke, soft = node.halo, add = 1f, glow = -.8f)
-        val fill = node.fill.alpha + if (node.since != null) lift else 0f
+        val fill = node.fill.alpha + lift
         if (fill > 0f) front.box(x, y, hx, hy, node.radius, node.fill.copy(alpha = 1f), fill, glow = if (node.edge.alpha > 0f) 0f else node.glow)
         if (node.edge.alpha > 0f) front.box(x, y, hx, hy, node.radius, node.edge.copy(alpha = 1f), node.edge.alpha * breath, stroke = node.stroke, glow = node.glow)
         if (node.sweep && age < .6f) {

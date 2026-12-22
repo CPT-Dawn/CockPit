@@ -79,7 +79,7 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
                 val color = mix(loadColor(frame.energy), loadColor(load), .4f)
                 val hard = seconds * (70f + 330f * load + 260f * beat)
                 val light = seconds * (.12f + .36f * load + .4f * beat) * frame.power
-                wind[i * 5] = (i + .5f) / n * TAU - TAU / 4
+                wind[i * 5] = angleAt((i + .5f) / n)
                 wind[i * 5 + 1] = hard
                 wind[i * 5 + 2] = color.red * light
                 wind[i * 5 + 3] = color.green * light
@@ -100,8 +100,8 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
             is Stream -> {
                 val rate = flow(node.rate.value)
                 if (rate <= 0f) continue
-                val side = if (node.fromLeft) -1f else 1f
-                val y = frame.starY + if (node.inward) -38f else 30f
+                val side = node.side
+                val y = frame.starY + node.lane
                 val push = seconds * 150f * rate * if (node.inward) -side else side
                 val light = seconds * .22f * rate
                 val color = node.color
@@ -122,8 +122,8 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
             else -> Unit
         }
         for (m in windshield.meteors) {
-            val t = ((frame.clock - m.born) / Windshield.METEOR_SECONDS).toFloat()
-            val gone = t * t * (3 - 2 * t) * .35f + t * .65f
+            val t = m.age(frame.clock)
+            val gone = m.gone(t)
             val light = seconds * 1.4f * m.strength * (1f - t)
             gas.tell { push(m.x + m.dx * gone, m.y + m.dy * gone, m.dx * seconds * 2.2f, m.dy * seconds * 2.2f, 24f, m.color.red * light, m.color.green * light, m.color.blue * light) }
         }

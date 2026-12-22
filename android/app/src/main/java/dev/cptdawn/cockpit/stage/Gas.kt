@@ -18,7 +18,9 @@ import kotlin.math.sqrt
  * everything along it, which stays calm however hard it is pushed. Positions and speeds come in
  * as design pixels and pixels a second. Not thread-safe: see [GasEngine].
  */
-internal class Gas(val wide: Int = 112, val high: Int = 70) {
+internal class Gas {
+    val wide = 112
+    val high = 70
     private val cell = 1280f / wide
     private val count = wide * high
 
@@ -151,12 +153,12 @@ internal class Gas(val wide: Int = 112, val high: Int = 70) {
         }
         for (iy in 1 until high - 1) for (ix in 1 until wide - 1) {
             val c = iy * wide + ix
-            divergence[c] = .5f * (s[(c + 1) * HELD] - s[(c - 1) * HELD] + s[(c + wide) * HELD + 1] - s[(c - wide) * HELD + 1])
+            divergence[c] = spread(s, c)
         }
-        // The edges stay at no pressure, so what blows outward leaves.
         val solid = solid
         val divergence = divergence
         val wide = wide
+        // The edges stay at no pressure, so what blows outward leaves.
         repeat(ROUNDS) {
             for (iy in 1 until high - 1) {
                 val row = iy * wide
@@ -188,6 +190,11 @@ internal class Gas(val wide: Int = 112, val high: Int = 70) {
             s[c * HELD + 1] -= .5f * ((if (solid[c + wide]) at else p[c + wide]) - (if (solid[c - wide]) at else p[c - wide]))
         }
     }
+
+    /** How much more flows out of cell [c] of [s] than into it. */
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun spread(s: FloatArray, c: Int): Float =
+        .5f * (s[(c + 1) * HELD] - s[(c - 1) * HELD] + s[(c + wide) * HELD + 1] - s[(c - wide) * HELD + 1])
 
     /** Carries everything along the flow, and lets it fade. */
     private fun carry(dt: Float) {
@@ -249,8 +256,7 @@ internal class Gas(val wide: Int = 112, val high: Int = 70) {
     fun leak(): Float {
         var sum = 0f
         for (iy in 2 until high - 2) for (ix in 2 until wide - 2) {
-            val c = iy * wide + ix
-            sum += abs(.5f * (state[(c + 1) * HELD] - state[(c - 1) * HELD] + state[(c + wide) * HELD + 1] - state[(c - wide) * HELD + 1]))
+            sum += abs(spread(state, iy * wide + ix))
         }
         return sum / count
     }
@@ -272,6 +278,8 @@ internal class Gas(val wide: Int = 112, val high: Int = 70) {
         private const val SPEED_LASTS = 3.2f
         private const val DRIFT_LASTS = 6f
         private const val INK_LASTS = 3.4f
+
+        /** The most light a cell holds in each colour. */
         const val MOST_INK = 1.5f
     }
 }

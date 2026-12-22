@@ -2,6 +2,7 @@ package dev.cptdawn.cockpit
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.junit4.createComposeRule
 import dev.cptdawn.cockpit.panel.FullView
 import dev.cptdawn.cockpit.panel.Grid
@@ -47,6 +48,9 @@ class PlaybackBarTest {
 
     private fun bars() = stage.nodes().filter { it.node is Progress }
 
+    /** The figures on the row of the bar at [bar]. */
+    private fun figuresBeside(bar: Rect) = stage.nodes().filter { it.node is Figure && it.at.center.y in bar.top..bar.bottom }
+
     private fun start() = compose.setContent { CompositionLocalProvider(LocalStage provides stage) { FullView(shown.value, telemetry, zone = ZoneOffset.UTC) } }
 
     private val song = Track("Song A", listOf("Artist One"), "Album A", playing = true, positionMs = 61_250, lengthMs = 215_000)
@@ -78,7 +82,7 @@ class PlaybackBarTest {
         show(song.copy(playing = false, positionMs = 180_000, lengthMs = 180_000))
         show(Track("Song B", listOf("Artist Two"), "Album B", playing = false, positionMs = 0, lengthMs = 240_000))
         val at = bars().single().at
-        val left = stage.nodes().filter { it.node is Figure && it.at.center.y in at.top..at.bottom && it.at.left > at.right }.map { it.node as Figure }.first()
+        val left = figuresBeside(at).first { it.at.left > at.right }.node as Figure
         assertEquals("\u22124:00", left.text().toString())
     }
 
@@ -87,7 +91,7 @@ class PlaybackBarTest {
         start()
         show(song)
         val at = bars().single().at
-        fun times() = stage.nodes().filter { it.node is Figure && it.at.center.y in at.top..at.bottom && it.at.left < Grid.deck.x + 500 }.map { it.node as Figure }
+        fun times() = figuresBeside(at).filter { it.at.left < Grid.deck.x + 500 }.map { it.node as Figure }
         assertEquals(2, times().size)
         assertTrue("playing, they run", times().all { it.moving() })
         show(song.copy(playing = false))

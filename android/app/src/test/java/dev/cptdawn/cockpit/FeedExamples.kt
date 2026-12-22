@@ -8,7 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
 /** The contract's folder, where the examples live. */
-private val contract = File(System.getProperty("cockpit.contract") ?: "../../contract")
+internal val contract = File(System.getProperty("cockpit.contract") ?: "../../contract")
 
 /** The full Snapshot example with its feed changed by [change], as the app reads it. */
 private fun withFeedChanged(change: (JsonObject) -> JsonObject): Screen.Readings {

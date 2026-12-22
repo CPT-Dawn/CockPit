@@ -96,8 +96,10 @@ private fun layered(seed: Long, cells: Int, ridged: Boolean): FloatArray {
 internal class Glass(val texture: Int, val shade: Int) {
     private var panes: List<Rect>? = null
     private var words: List<Rect>? = null
-    private var bare = ByteArray(0)
-    private val told = FloatArray(SHADE_WIDTH * SHADE_HEIGHT)
+
+    /** The glass's own dimming, before the words' shade is laid over it. */
+    private var glassAlone = ByteArray(0)
+    private val passes = FloatArray(SHADE_WIDTH * SHADE_HEIGHT)
 
     /** Forgets what the textures hold: they are new, or the screen is. */
     fun forget() {
@@ -106,14 +108,14 @@ internal class Glass(val texture: Int, val shade: Int) {
 
     /** Brings the textures up to [panes] and [words] on a screen of [width] by [height]. */
     fun keep(width: Int, height: Int, panes: List<Rect>, words: List<Rect>) {
-        val same = panes == this.panes
-        if (same && words == this.words) return
-        if (!same) bare = fillGlass(texture, width, height, panes)
+        val samePanes = panes == this.panes
+        if (samePanes && words == this.words) return
+        if (!samePanes) glassAlone = fillGlass(texture, width, height, panes)
         this.panes = panes
         this.words = words
-        shadeWords(told, words)
-        val dimmed = bare.copyOf()
-        for (i in told.indices) if (told[i] < 1f) dimmed[i * 4] = ((bare[i * 4].toInt() and 0xFF) * told[i]).toInt().toByte()
+        shadeWords(passes, words)
+        val dimmed = glassAlone.copyOf()
+        for (i in passes.indices) if (passes[i] < 1f) dimmed[i * 4] = ((glassAlone[i * 4].toInt() and 0xFF) * passes[i]).toInt().toByte()
         pour(shade, SHADE_WIDTH, SHADE_HEIGHT, dimmed)
     }
 }
@@ -121,25 +123,13 @@ internal class Glass(val texture: Int, val shade: Int) {
 /** How far from a word its shade reaches, in design pixels. */
 private const val SHADE_REACH = 30f
 
-/** Fills [told] with how much of the sky passes beside [words]: they stand in a soft shade of their own, so no gas ever drowns them. */
-internal fun shadeWords(told: FloatArray, words: List<Rect>) {
-    told.fill(1f)
-    val cellX = 1280f / SHADE_WIDTH
-    val cellY = 800f / SHADE_HEIGHT
-    for (r in words) {
-        val top = ((r.top - SHADE_REACH) / cellY).toInt().coerceIn(0, SHADE_HEIGHT)
-        val bottom = ((r.bottom + SHADE_REACH) / cellY).toInt().coerceIn(-1, SHADE_HEIGHT - 1)
-        val left = ((r.left - SHADE_REACH) / cellX).toInt().coerceIn(0, SHADE_WIDTH)
-        val right = ((r.right + SHADE_REACH) / cellX).toInt().coerceIn(-1, SHADE_WIDTH - 1)
-        for (y in top..bottom) for (x in left..right) {
-            val px = (x + .5f) * cellX
-            val py = (y + .5f) * cellY
-            val away = maxOf(maxOf(r.left - px, px - r.right), maxOf(r.top - py, py - r.bottom), 0f)
-            val near = (1f - away / SHADE_REACH).coerceIn(0f, 1f)
-            val passes = 1f - .42f * near * near * (3 - 2 * near)
-            val i = y * SHADE_WIDTH + x
-            if (passes < told[i]) told[i] = passes
-        }
+/** Fills [passes] with how much of the sky passes beside [words]: they stand in a soft shade of their own, so no gas ever drowns them. */
+private fun shadeWords(passes: FloatArray, words: List<Rect>) {
+    passes.fill(1f)
+    for (word in words) nearWord(word, SHADE_REACH, WIDE / SHADE_WIDTH, SHADE_WIDTH, SHADE_HEIGHT) { i, away ->
+        val near = (1f - away / SHADE_REACH).coerceIn(0f, 1f)
+        val share = 1f - .42f * near * near * (3 - 2 * near)
+        if (share < passes[i]) passes[i] = share
     }
 }
 
@@ -212,10 +202,9 @@ private fun fillGlass(texture: Int, width: Int, height: Int, panes: List<Rect>):
         var bendX = 0f
         var bendY = 0f
         panes.firstOrNull { px >= it.left && px <= it.right && py >= it.top && py <= it.bottom }?.let { r ->
-            val near = floatArrayOf(px - r.left, r.right - px, py - r.top, r.bottom - py)
             fun bend(d: Float) = (1f - d / GLASS_EDGE).coerceIn(0f, 1f).let { it * it }
-            bendX = bend(near[1]) - bend(near[0])
-            bendY = bend(near[3]) - bend(near[2])
+            bendX = bend(r.right - px) - bend(px - r.left)
+            bendY = bend(r.bottom - py) - bend(py - r.top)
         }
         small[i + 2] = level(.5f + .5f * bendX)
         small[i + 3] = level(.5f + .5f * bendY)

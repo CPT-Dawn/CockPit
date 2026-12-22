@@ -46,12 +46,20 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
     var coreCount = 1f
         private set
 
-    class Spun(var angle: Float = 0f, var speed: Float = 0f, var max: Float = 0f)
+    /** A fan's rotor: how far round it is and how fast it turns, in turns and in degrees a second, and how far it has gone over to Max. */
+    class Spun(var speed: Float) {
+        var angle = 0f
+        var max = 0f
+    }
 
     private val rotors = HashMap<String, Spun>()
 
-    /** The song's world: whose it is, how grown, how far turned, how lit. */
-    class Song(var seed: Float = 0f, var grow: Float = 0f, var spin: Float = 0f, var lit: Float = 0f) {
+    /** The song's world: whose it is, how grown, how far turned, how lit, and its three colours. */
+    class Song {
+        var seed = 0f
+        var grow = 0f
+        var spin = 0f
+        var lit = 0f
         val a = FloatArray(3) { .3f }
         val b = FloatArray(3) { .4f }
         val c = FloatArray(3) { .5f }
@@ -120,7 +128,7 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
         val half = min(1.7f, .15f * TAU * near / n)
         for (i in 0 until n) {
             val load = cores[i] * power
-            val angle = (i + .5f) / n * TAU - TAU / 4
+            val angle = angleAt((i + .5f) / n)
             val length = (far - near) * max(load, .02f)
             val middle = near + length / 2
             val color = loadColor(load)
@@ -134,7 +142,7 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
         }
         val load = node.load.value.coerceIn(0f, 1f) * power
         strip.arc(x, y, ring, 0f, load, 3.2f, loadColor(load), .50f, 1f)
-        val head = load * TAU - TAU / 4
+        val head = angleAt(load)
         val hx = x + cos(head) * ring
         val hy = y + sin(head) * ring
         val color = loadColor(load)
@@ -154,12 +162,12 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
         val share = glide.value.coerceIn(0f, 1f) * power
         strip.arc(x, y, r, .625f, .75f * power, 4f, SLATE, .13f, .13f)
         for (i in 0..10) {
-            val angle = (.625f + .075f * i) * TAU - TAU / 4
+            val angle = angleAt(.625f + .075f * i)
             if (i > 10 * power) break
             front.box(x + cos(angle) * (r + 7.5f), y + sin(angle) * (r + 7.5f), 2f, .5f, 0f, SLATE, if (i <= share * 10) .75f else .32f, angle = angle)
         }
         strip.arc(x, y, r, .625f, .75f * share, 4f, tint, .45f, 1f)
-        val angle = (.625f + .75f * share) * TAU - TAU / 4
+        val angle = angleAt(.625f + .75f * share)
         val bx = x + cos(angle) * r
         val by = y + sin(angle) * r
         front.spark(bx, by, 13f, tint, .7f * power, glow = 1f)
@@ -168,7 +176,7 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
 
     fun turn(node: Rotor) {
         val seconds = frame.seconds
-        val spun = rotors.getOrPut(node.fan) { Spun(speed = node.degreesPerSecond) }
+        val spun = rotors.getOrPut(node.fan) { Spun(node.degreesPerSecond) }
         // A real fan needs a second or two to spin up or down.
         spun.speed += (node.degreesPerSecond - spun.speed) * (1f - exp(-seconds * 3.3f))
         spun.angle = (spun.angle + spun.speed / 360f * seconds) % 1f
@@ -209,6 +217,8 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
         val r = min(at.width, at.height) / 2 + 1f
         val each = 5
         val rays = bands.size * each
+        val low = Color(song.a[0], song.a[1], song.a[2])
+        val high = Color(song.c[0], song.c[1], song.c[2])
         for (i in 0 until rays) {
             val along = (i + .5f) / each - .5f
             val k = floor(along).toInt()
@@ -216,7 +226,7 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
             val loud = bands[k.coerceIn(0, bands.size - 1)] * (1 - f) + bands[(k + 1).coerceIn(0, bands.size - 1)] * f
             // Each ray flickers a little on its own, so neighbours never move as one block.
             val long = (.4f + 9f * loud * (.72f + .28f * sin(frame.clock * 9 + i * 2.4).toFloat())) / 2
-            val color = Color(song.a[0], song.a[1], song.a[2]).let { a -> mix(a, Color(song.c[0], song.c[1], song.c[2]), i / (rays - 1f)) }
+            val color = mix(low, high, i / (rays - 1f))
             for (side in intArrayOf(-1, 1)) {
                 val angle = TAU / 4 + side * (i + .5f) / rays * TAU / 2
                 front.box(at.center.x + cos(angle) * (r + long), at.center.y + sin(angle) * (r + long), long + .8f, .9f, .9f, color, .5f * song.lit, mix(color, INK, .5f), (.35f + .65f * loud) * song.lit, angle = angle, glow = .5f)

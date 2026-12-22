@@ -159,15 +159,29 @@ impl Rig {
         }
     }
 
-    /// Changes the default output as a change made on the PC does: PipeWire tells its subscribers.
-    pub fn change_output(&self, name: &str, volume: &str, muted: bool) {
-        self.write_output(name, volume, muted);
+    /// Has PipeWire tell its subscribers of `event`.
+    fn tell_subscribers(&self, event: &str) {
         let mut events = fs::OpenOptions::new()
             .append(true)
             .create(true)
             .open(self.sound_dir().join("events"))
             .unwrap();
-        writeln!(events, "Event 'change' on sink #59").unwrap();
+        writeln!(events, "{event}").unwrap();
+    }
+
+    /// The lines the fakes have written to their log `name`; none before the first.
+    fn sound_log(&self, name: &str) -> Vec<String> {
+        fs::read_to_string(self.sound_dir().join(name))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// Changes the default output as a change made on the PC does: PipeWire tells its subscribers.
+    pub fn change_output(&self, name: &str, volume: &str, muted: bool) {
+        self.write_output(name, volume, muted);
+        self.tell_subscribers("Event 'change' on sink #59");
     }
 
     /// Turns one of the fake `wpctl`'s flag files on or off: "fail" fails every set, "unreadable"
@@ -193,11 +207,7 @@ impl Rig {
 
     /// Every `wpctl` call so far, as its arguments.
     pub fn wpctl_calls(&self) -> Vec<String> {
-        fs::read_to_string(self.sound_dir().join("calls"))
-            .unwrap_or_default()
-            .lines()
-            .map(String::from)
-            .collect()
+        self.sound_log("calls")
     }
 
     /// Gives the PC these sources, each its index, its name and whether it is muted, without telling
@@ -221,17 +231,10 @@ impl Rig {
     /// Changes the PC's sources as a change made on the PC does: PipeWire tells its subscribers.
     pub fn change_sources(&self, sources: &[(u32, &str, bool)]) {
         self.write_sources(sources);
-        let mut events = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(self.sound_dir().join("events"))
-            .unwrap();
-        writeln!(
-            events,
+        self.tell_subscribers(&format!(
             "Event 'change' on source #{}",
             sources.first().map_or(0, |s| s.0)
-        )
-        .unwrap();
+        ));
     }
 
     /// Whether the source `name` is muted now.
@@ -250,28 +253,16 @@ impl Rig {
             .map(|(index, source)| format!("{index} {source}\n"))
             .collect();
         fs::write(dir.join("source-outputs"), list).unwrap();
-        let mut events = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(dir.join("events"))
-            .unwrap();
-        writeln!(
-            events,
+        self.tell_subscribers(&format!(
             "Event 'new' on source-output #{}",
             streams.first().map_or(0, |s| s.0)
-        )
-        .unwrap();
+        ));
     }
 
     /// Makes the node `name` the default output, as choosing another output on the PC does.
     pub fn choose_output(&self, name: &str) {
         fs::write(self.sound_dir().join("node"), name).unwrap();
-        let mut events = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(self.sound_dir().join("events"))
-            .unwrap();
-        writeln!(events, "Event 'change' on server").unwrap();
+        self.tell_subscribers("Event 'change' on server");
     }
 
     /// Sets the tenth of a second of sound (s16le, mono, 48 kHz) every output's monitor repeats.
@@ -281,18 +272,13 @@ impl Rig {
 
     /// Every `parec` start so far, as its arguments.
     pub fn parec_calls(&self) -> Vec<String> {
-        fs::read_to_string(self.sound_dir().join("parec-calls"))
-            .unwrap_or_default()
-            .lines()
-            .map(String::from)
-            .collect()
+        self.sound_log("parec-calls")
     }
 
     /// The `parec` processes that are there now, a killed one nobody has reaped included.
     pub fn parecs(&self) -> Vec<u32> {
-        fs::read_to_string(self.sound_dir().join("parec-pids"))
-            .unwrap_or_default()
-            .lines()
+        self.sound_log("parec-pids")
+            .iter()
             .map(|pid| pid.parse().unwrap())
             .filter(|pid| Path::new(&format!("/proc/{pid}")).exists())
             .collect()
@@ -300,11 +286,7 @@ impl Rig {
 
     /// Every `pactl` call so far but its probes and subscribers, as its arguments.
     pub fn pactl_calls(&self) -> Vec<String> {
-        fs::read_to_string(self.sound_dir().join("pactl-calls"))
-            .unwrap_or_default()
-            .lines()
-            .map(String::from)
-            .collect()
+        self.sound_log("pactl-calls")
     }
 
     /// How many times the Host has run `pactl info`, asking whether its subscriber hears yet.
@@ -1258,6 +1240,12 @@ pub fn schema() -> jsonschema::Validator {
         .should_validate_formats(true)
         .build(&schema)
         .unwrap()
+}
+
+pub fn pulse_schema() -> jsonschema::Validator {
+    let text = fs::read_to_string(contract_dir().join("pulse.v1.schema.json")).unwrap();
+    let schema: Value = serde_json::from_str(&text).unwrap();
+    jsonschema::options().build(&schema).unwrap()
 }
 
 pub fn assert_valid(doc: &Value) {

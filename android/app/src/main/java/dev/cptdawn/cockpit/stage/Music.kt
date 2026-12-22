@@ -39,15 +39,14 @@ internal class Music(private val frame: Frame, private val stage: Stage, private
         val kick = stage.kicked()
         if (pulse == null || kick <= 0f) return
         if (kick > beat) beat += (kick - beat) * .6f
-        if (kick > .25f && frame.full) {
-            // Under three rings a second, so a roll of drums never makes the star strobe.
-            if (ringAt > RING_APART) {
-                ring = kick
-                ringAt = 0f
-            }
-            val y = frame.starY
-            gas.tell { burst(STAR_X, y, 150f * kick, 190f) }
+        if (kick <= .25f || !frame.full) return
+        // Under three rings a second, so a roll of drums never makes the star strobe.
+        if (ringAt > RING_APART) {
+            ring = kick
+            ringAt = 0f
         }
+        val y = frame.starY
+        gas.tell { burst(STAR_X, y, 150f * kick, 190f) }
     }
 
     private companion object {

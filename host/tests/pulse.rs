@@ -99,11 +99,7 @@ fn next_pulse(app: &mut App, within: Duration) -> Option<String> {
 /// Checks a Pulse's line against its schema and its exact form.
 fn check_pulse(line: &str) -> Value {
     let doc: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));
-    let schema: Value = serde_json::from_str(
-        &std::fs::read_to_string(contract_dir().join("pulse.v1.schema.json")).unwrap(),
-    )
-    .unwrap();
-    assert!(jsonschema::is_valid(&schema, &doc), "{line}");
+    assert!(pulse_schema().is_valid(&doc), "{line}");
     let bands: Vec<String> = doc["pulse"]["bands"]
         .as_array()
         .unwrap()

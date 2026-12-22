@@ -82,7 +82,7 @@ internal class Night(private val frame: Frame, private val figures: Figures, pri
         if (shown == null || frame.clock - figureAt > FIGURE_SECONDS + FIGURE_REST) {
             // Any that stands whole over the horizon and mostly clear of the clock, never the same twice running.
             val up = firmament.figures.filter { it !== shown && standing(it) }
-            shown = up.getOrNull(if (up.isEmpty()) 0 else frame.random.nextInt(up.size))
+            shown = if (up.isEmpty()) null else up[frame.random.nextInt(up.size)]
             figure = shown
             figureAt = frame.clock
         }

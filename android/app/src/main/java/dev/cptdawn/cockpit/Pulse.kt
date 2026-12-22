@@ -2,6 +2,7 @@ package dev.cptdawn.cockpit
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.floatOrNull
@@ -19,9 +20,9 @@ class Pulse(val bands: FloatArray, val kick: Float) {
         /** The Pulse on [line], or null for any other line of the Link, or a Pulse this app cannot read. */
         fun of(line: String): Pulse? {
             // Thirty come a second, so a Snapshot is told apart without reading it.
-            if (!line.startsWith(HEAD)) return null
+            if (!marks(line)) return null
             val pulse = runCatching { Json.parseToJsonElement(line) }.getOrNull().let { (it as? JsonObject)?.get("pulse") as? JsonObject } ?: return null
-            fun share(value: Any?): Float? = (value as? JsonPrimitive)?.takeUnless { it.isString }?.floatOrNull?.let { (it / 255f).coerceIn(0f, 1f) }
+            fun share(value: JsonElement?): Float? = (value as? JsonPrimitive)?.takeUnless { it.isString }?.floatOrNull?.let { (it / 255f).coerceIn(0f, 1f) }
             val bands = (pulse["bands"] as? JsonArray)?.map { share(it) ?: return null } ?: return null
             if (bands.size != BANDS) return null
             return Pulse(bands.toFloatArray(), share(pulse["kick"]) ?: return null)

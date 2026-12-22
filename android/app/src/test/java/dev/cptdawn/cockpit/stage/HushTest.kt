@@ -8,10 +8,11 @@ import org.junit.Test
 /** The sky keeps its light off words, and only there. */
 class HushTest {
     private val hush = Hush()
+    private val word = Rect(100f, 100f, 200f, 120f)
 
     @Test
     fun noLightShowsOnAWordAndAllOfItALittleWayOff() {
-        hush.keep(listOf(Rect(100f, 100f, 200f, 120f)))
+        hush.keep(listOf(word))
         assertEquals("on the word", 0f, hush.at(150f, 110f), 0f)
         assertTrue("beside it", hush.at(212f, 110f) in .2f..(.8f))
         assertEquals("away from it", 1f, hush.at(240f, 110f), 0f)
@@ -19,13 +20,13 @@ class HushTest {
 
     @Test
     fun theNearestOfTwoWordsDecides() {
-        hush.keep(listOf(Rect(100f, 100f, 200f, 120f), Rect(210f, 100f, 300f, 120f)))
+        hush.keep(listOf(word, Rect(210f, 100f, 300f, 120f)))
         assertEquals(0f, hush.at(205f, 110f), 0f)
     }
 
     @Test
     fun aWordThatLeavesGivesItsLightBack() {
-        hush.keep(listOf(Rect(100f, 100f, 200f, 120f)))
+        hush.keep(listOf(word))
         hush.keep(emptyList())
         assertEquals(1f, hush.at(150f, 110f), 0f)
     }

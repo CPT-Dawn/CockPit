@@ -11,7 +11,7 @@ internal val CYAN = Color(0xFF5AD7FF)
 internal val VIOLET = Color(0xFFA78BFA)
 internal val EMBER = Color(0xFFFFC9A0)
 
-/** The colour [t] of the way from [a] to [b], channel by channel: hundreds are mixed each frame, and Compose's own goes the long way round through Oklab. */
+/** The colour [t] of the way from [a] to [b], channel by channel. Hundreds are mixed each frame, and Compose's own lerp costs more, as it goes through Oklab. */
 internal fun mix(a: Color, b: Color, t: Float): Color = Color(a.red + (b.red - a.red) * t, a.green + (b.green - a.green) * t, a.blue + (b.blue - a.blue) * t)
 
 /** Adds a box to this batch, centred on ([cx], [cy]), [hx] by [hy] from there to its edges. [add] makes it light alone, which darkens nothing under it. */

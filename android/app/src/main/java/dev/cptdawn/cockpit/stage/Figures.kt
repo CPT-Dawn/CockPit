@@ -7,7 +7,14 @@ import androidx.compose.ui.text.style.TextAlign
 /** Writes the figures: every text that changes on its own, letter by letter from the atlas. */
 internal class Figures(private val frame: Frame) {
     /** What a figure shows, what it showed before it changed and when that was. */
-    private class Written(var text: CharSequence = "", var before: CharSequence = "", var at: Double = -10.0, var read: Boolean = false)
+    private class Written {
+        var text: CharSequence = ""
+        var before: CharSequence = ""
+        var at = -10.0
+
+        /** Whether it has been read since it came to rest. */
+        var settled = false
+    }
 
     private val written = HashMap<Placed, Written>()
     private val clocks = HashMap<Face, Written>()
@@ -26,8 +33,9 @@ internal class Figures(private val frame: Frame) {
         val shown = if (node.roll) clocks.getOrPut(node.face) { Written() } else written.getOrPut(placed) { Written() }
         // Twenty times a second is as fast as anyone reads a counting number, and writing one is not free here.
         val moving = node.moving()
-        if (moving) shown.read = false
-        if (if (moving) node.roll || frame.count % 3 == 0 || shown.text.isEmpty() else !shown.read) {
+        if (moving) shown.settled = false
+        val due = if (moving) node.roll || frame.count % 3 == 0 || shown.text.isEmpty() else !shown.settled
+        if (due) {
             val text = node.text()
             if (text.toString() != shown.text.toString()) {
                 shown.before = if (shown.text.isEmpty()) text else shown.text
@@ -35,7 +43,7 @@ internal class Figures(private val frame: Frame) {
                 shown.at = frame.clock
             }
             // Once it comes to rest it is read once more, so it always ends on the reading itself.
-            if (!moving) shown.read = true
+            if (!moving) shown.settled = true
         }
         val text = shown.text
         val split = if (node.unit == null) -1 else text.lastIndexOf(' ')

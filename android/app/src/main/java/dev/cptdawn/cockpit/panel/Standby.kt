@@ -76,7 +76,8 @@ private val glanceGlyph = Type.feedValue.copy(fontSize = 20.sp)
 
 /**
  * Standby, while the PC is idle or locked: the night side of a world, its horizon lit by a sun that
- * stands where the hour puts it (see [dev.cptdawn.cockpit.stage.sun]). Over it the clock, large, the
+ * stands where the hour puts it (see [dev.cptdawn.cockpit.stage.sun]), under the stars and the moon as
+ * they stand over the PC (see [dev.cptdawn.cockpit.stage.Firmament]). Over it all the clock, large, the
  * factory's glances on glass tiles, and the alerts. It moves at the pace of a sky, at most 30 times
  * a second, and the window's brightness drops with it (see View).
  */

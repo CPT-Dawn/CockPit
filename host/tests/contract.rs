@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use serde_json::Value;
-use support::{assert_valid, check_snapshot, contract_dir, schema};
+use support::{assert_valid, check_snapshot, contract_dir, pulse_schema, schema};
 
 fn examples(kind: &str) -> Vec<(PathBuf, Value)> {
     let dir = contract_dir().join("examples").join(kind);
@@ -1369,13 +1369,6 @@ fn the_command_schema_takes_each_value_only_in_its_range() {
 }
 
 // The Pulse, version 1: what the Host sends beside the Snapshots while music plays (ADR 0005).
-
-fn pulse_schema() -> jsonschema::Validator {
-    let path = contract_dir().join("pulse.v1.schema.json");
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let schema: Value = serde_json::from_str(&text).unwrap();
-    jsonschema::options().build(&schema).unwrap()
-}
 
 #[test]
 fn every_pulse_v1_example_is_a_valid_pulse_and_no_snapshot() {

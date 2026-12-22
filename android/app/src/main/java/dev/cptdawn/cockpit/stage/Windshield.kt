@@ -12,13 +12,25 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** Which side of the star a stream lies on: -1 for the left, 1 for the right. */
+internal val Stream.side: Float get() = if (fromLeft) -1f else 1f
+
+/** How far under the star's heart a stream runs: in above, out below, both behind the worlds and clear of the panels' words. */
+internal val Stream.lane: Float get() = if (inward) -38f else 30f
+
 /**
  * The full view's open sky: the flight through the stars, what a finger, a core or the hour sends
  * across it, and the bytes on their way. The shooting stars and a touch's ripples cross Standby's
  * sky too.
  */
 internal class Windshield(private val frame: Frame, private val stage: Stage, private val gas: GasEngine, private val music: Music, private val worlds: Worlds) {
-    class Meteor(val color: Color, val x: Float, val y: Float, val dx: Float, val dy: Float, val born: Double, val strength: Float)
+    class Meteor(val color: Color, val x: Float, val y: Float, val dx: Float, val dy: Float, val born: Double, val strength: Float) {
+        /** How far through its flight it is at [clock], 0 to 1. */
+        fun age(clock: Double): Float = ((clock - born) / METEOR_SECONDS).toFloat()
+
+        /** The share of its way it has flown at that [age]. */
+        fun gone(age: Float): Float = age * age * (3 - 2 * age) * .35f + age * .65f
+    }
 
     private class Ripple(val x: Float, val y: Float, val born: Double)
 
@@ -74,8 +86,8 @@ internal class Windshield(private val frame: Frame, private val stage: Stage, pr
         }
         meteors.removeAll { frame.clock - it.born > METEOR_SECONDS }
         for (m in meteors) {
-            val t = ((frame.clock - m.born) / METEOR_SECONDS).toFloat()
-            val gone = t * t * (3 - 2 * t) * .35f + t * .65f
+            val t = m.age(frame.clock)
+            val gone = m.gone(t)
             val x = m.x + m.dx * gone
             val y = m.y + m.dy * gone
             val length = sqrt(m.dx * m.dx + m.dy * m.dy)
@@ -155,25 +167,12 @@ internal class Windshield(private val frame: Frame, private val stage: Stage, pr
         val finger = stage.finger
         if (finger != null && finger.y < foot) {
             val moved = heldFor > 0f && abs(finger.x - holdX) + abs(finger.y - holdY) > 46f
-            holdX += (finger.x - holdX) * if (heldFor == 0f) 1f else min(1f, seconds * 12f)
-            holdY += (finger.y - holdY) * if (heldFor == 0f) 1f else min(1f, seconds * 12f)
+            val follows = if (heldFor == 0f) 1f else min(1f, seconds * 12f)
+            holdX += (finger.x - holdX) * follows
+            holdY += (finger.y - holdY) * follows
             heldFor = if (moved) .001f else heldFor + seconds
         } else if (heldFor > 0f) {
-            val wound = wound()
-            if (wound > 0f) {
-                val x = holdX
-                val y = holdY
-                gas.tell {
-                    burst(x, y, 700f + 2_300f * wound, 90f + 190f * wound)
-                    push(x, y, 0f, 0f, 40f + 50f * wound, .45f * wound, .40f * wound, .80f * wound)
-                }
-                ripples += Ripple(x, y, frame.clock)
-                novaAt = frame.clock
-                novaX = x
-                novaY = y
-                nova = wound
-            }
-            heldFor = 0f
+            burstWell()
         }
         val wound = wound()
         if (wound > 0f) {
@@ -182,7 +181,7 @@ internal class Windshield(private val frame: Frame, private val stage: Stage, pr
             gas.tell { well(x, y, seconds * (500f + 900f * wound), seconds * (700f + 1_500f * wound), 80f + 110f * wound) }
             front.spark(x, y, 26f + 40f * wound, mix(CYAN, VIOLET, wound), .35f + .4f * wound, glow = 1.6f)
             front.dot(x, y, 7f + 9f * wound, Color(0xFF02040A), wound)
-            front.box(x, y, 8f + 10f * wound, 8f + 10f * wound, 40f, mix(INK, ICE, .5f), .9f * wound, stroke = 1.4f, soft = 0f, glow = 1.6f)
+            front.box(x, y, 8f + 10f * wound, 8f + 10f * wound, 40f, mix(INK, ICE, .5f), .9f * wound, stroke = 1.4f, glow = 1.6f)
             for (i in 0 until 42) {
                 // Sparks fall in, faster the nearer they come.
                 val t = ((frame.clock * (.45 + .35 * wound) + i * .618034) % 1.0).toFloat()
@@ -199,6 +198,24 @@ internal class Windshield(private val frame: Frame, private val stage: Stage, pr
         }
     }
 
+    /** Lets go of all the well drew in, and forgets the finger. */
+    private fun burstWell() {
+        val wound = wound()
+        heldFor = 0f
+        if (wound <= 0f) return
+        val x = holdX
+        val y = holdY
+        gas.tell {
+            burst(x, y, 700f + 2_300f * wound, 90f + 190f * wound)
+            push(x, y, 0f, 0f, 40f + 50f * wound, .45f * wound, .40f * wound, .80f * wound)
+        }
+        ripples += Ripple(x, y, frame.clock)
+        novaAt = frame.clock
+        novaX = x
+        novaY = y
+        nova = wound
+    }
+
     /** Forgets the finger: its view has gone. */
     fun letGo() {
         heldFor = 0f
@@ -207,6 +224,7 @@ internal class Windshield(private val frame: Frame, private val stage: Stage, pr
     /** How far the well has wound up: a tap opens none. */
     private fun wound(): Float = ((heldFor - .3f) / 2.2f).coerceIn(0f, 1f).let { if (it <= 0f) 0f else .15f + .85f * eased(it) }
 
+    /** The flash the last well left as it burst: how strong it was, when and where. */
     private var nova = 0f
     private var novaAt = -10.0
     private var novaX = 0f
@@ -249,33 +267,32 @@ internal class Windshield(private val frame: Frame, private val stage: Stage, pr
         for (i in 0 until n) {
             val leap = cores[i] - settled[i]
             settled[i] += leap * min(1f, seconds * if (leap > 0f) .5f else 4f)
-            if (leap > LEAP && flares.size < MOST_FLARES && frame.clock - frame.shownAt > IGNITION) {
-                flares += Flare((i + .5f) / n * TAU - TAU / 4, loadColor(cores[i]), min(1f, leap * 1.3f), frame.random.nextFloat() * 2 - 1, frame.clock)
-                settled[i] = cores[i]
-                // The loop throws its plasma out into the sky.
-                val flare = flares.last()
-                val dx = cos(flare.angle)
-                val dy = sin(flare.angle)
-                val x = at.center.x + dx * 112f
-                val y = at.center.y + dy * 112f
-                gas.tell { push(x, y, dx * 520f * flare.strength, dy * 520f * flare.strength, 30f, flare.color.red * .8f, flare.color.green * .8f, flare.color.blue * .8f) }
-            }
+            if (leap <= LEAP || flares.size >= MOST_FLARES || frame.clock - frame.shownAt <= IGNITION) continue
+            val flare = Flare(angleAt((i + .5f) / n), loadColor(cores[i]), min(1f, leap * 1.3f), frame.random.nextFloat() * 2 - 1, frame.clock)
+            flares += flare
+            settled[i] = cores[i]
+            // The loop throws its plasma out into the sky.
+            val dx = cos(flare.angle)
+            val dy = sin(flare.angle)
+            val x = at.center.x + dx * 112f
+            val y = at.center.y + dy * 112f
+            gas.tell { push(x, y, dx * 520f * flare.strength, dy * 520f * flare.strength, 30f, flare.color.red * .8f, flare.color.green * .8f, flare.color.blue * .8f) }
         }
         flares.removeAll { frame.clock - it.born > FLARE_SECONDS }
         for (flare in flares) {
             if (frame.clock < flare.born) continue
             val t = ((frame.clock - flare.born) / FLARE_SECONDS).toFloat()
             val height = (34f + 44f * flare.strength) * eased(t * 1.6f)
-            val foot = .10f + .13f * flare.strength
+            val halfAngle = .10f + .13f * flare.strength
             val light = .7f * flare.strength * min(1f, t * 9f) * (1f - t) * (1f - t)
             // The loop rises, then breaks at its top and rains back down both its sides.
             for (k in 0 until FLARE_BEADS) {
                 val along = (k + .5f) / FLARE_BEADS
                 val rise = sin(along * PI).toFloat()
                 if (rise > 1.35f - .75f * t) continue
-                val angle = flare.angle + (along - .5f) * 2 * foot + flare.lean * .10f * rise
+                val angle = flare.angle + (along - .5f) * 2 * halfAngle + flare.lean * .10f * rise
                 val r = node.disc + height * rise
-                val slope = angle + TAU / 4 - (cos(along * PI) * height / (node.disc * foot * 2) * 1.2f).toFloat().coerceIn(-1.45f, 1.45f)
+                val slope = angle + TAU / 4 - (cos(along * PI) * height / (node.disc * halfAngle * 2) * 1.2f).toFloat().coerceIn(-1.45f, 1.45f)
                 front.box(
                     at.center.x + cos(angle) * r, at.center.y + sin(angle) * r, 3.6f, .9f, .9f,
                     flare.color, light, mix(flare.color, INK, .55f), light, soft = 3f, angle = slope, add = 1f, glow = .4f,
@@ -306,9 +323,8 @@ internal class Windshield(private val frame: Frame, private val stage: Stage, pr
         val slot = (if (node.fromLeft) 0 else 2) + if (node.inward) 0 else 1
         travelled[slot] = (travelled[slot] + seconds * (.07f + .26f * full)) % 1f
         if (full <= 0f) return
-        val side = if (node.fromLeft) -1f else 1f
-        // In above, out below, both behind the worlds and clear of the panels' words.
-        val lane = if (node.inward) -38f else 30f
+        val side = node.side
+        val lane = node.lane
         val x0 = STAR_X + side * 460f
         val x3 = STAR_X + side * 84f
         val count = (9 + 38 * full).toInt()
@@ -333,15 +349,15 @@ internal class Windshield(private val frame: Frame, private val stage: Stage, pr
         }
     }
 
-    companion object {
+    private companion object {
         /** How long a shooting star and a touch's ripple last. */
         const val METEOR_SECONDS = 1.35
-        private const val RIPPLE_SECONDS = 1.1
+        const val RIPPLE_SECONDS = 1.1
 
         /** How far a core's load must leap to throw a flare, how long one lasts, how many fly at once and of how many beads each is. */
-        private const val LEAP = .45f
-        private const val FLARE_SECONDS = 2.4
-        private const val MOST_FLARES = 3
-        private const val FLARE_BEADS = 26
+        const val LEAP = .45f
+        const val FLARE_SECONDS = 2.4
+        const val MOST_FLARES = 3
+        const val FLARE_BEADS = 26
     }
 }

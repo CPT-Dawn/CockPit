@@ -12,7 +12,21 @@ import kotlin.math.sqrt
 /** Draws the charts: the last minutes of some readings as ribbons of light. */
 internal class Charts(private val frame: Frame, private val strip: Strip) {
     /** A chart's points, rebuilt once a Snapshot. */
-    private class Drawn(val traces: List<Trace>, val least: Trace?, val most: Trace?, var built: Int = -1)
+    private class Drawn(val traces: List<Trace>, val haze: Haze?) {
+        /** The Telemetry's generation the points were built from. */
+        var built = -1
+    }
+
+    /** The least and the most of a chart's band at each sample, thinned to a few pixels apart. */
+    private class Haze(width: Float, seconds: Float) {
+        val least = Trace(width, seconds, pitch = 4f)
+        val most = Trace(width, seconds, pitch = 4f)
+
+        fun update(histories: List<History>) {
+            most.envelope(histories, largest = true)
+            least.envelope(histories, largest = false)
+        }
+    }
 
     private val charts = HashMap<Placed, Drawn>()
 
@@ -32,21 +46,21 @@ internal class Charts(private val frame: Frame, private val strip: Strip) {
             for (m in 1..4) front.box(at.left + at.width * m / 5, at.center.y, .5f, at.height / 2, 0f, SLATE, .045f)
         }
         val drawn = charts.getOrPut(placed) {
-            Drawn(node.series.map { Trace(at.width, seconds) }, if (node.band != null) Trace(at.width, seconds, pitch = 4f) else null, if (node.band != null) Trace(at.width, seconds, pitch = 4f) else null)
+            Drawn(node.series.map { Trace(at.width, seconds) }, node.band?.let { Haze(at.width, seconds) })
         }
         val millis = frame.hostMillis() ?: return
         if (drawn.built != telemetry.generation) {
             drawn.built = telemetry.generation
             for ((i, series) in node.series.withIndex()) drawn.traces[i].update(series.history)
-            node.band?.invoke()?.let { spread(it, drawn.least!!, drawn.most!!) }
+            node.band?.let { drawn.haze?.update(it()) }
         }
         val floor = node.floor()
         val span = max(node.top() - floor, 1e-6f)
         fun y(value: Float) = at.bottom - at.height * ((value - floor) / span * power).coerceIn(0f, 1.03f)
-        val most = drawn.most
-        if (most != null && most.drawn) {
-            val x0 = at.right - ((millis - most.anchor) * most.pxPerMs).toFloat()
-            hazeOver(most, drawn.least!!, x0, at, node.bandColor, ::y)
+        val haze = drawn.haze
+        if (haze != null && haze.most.drawn) {
+            val x0 = at.right - ((millis - haze.most.anchor) * haze.most.pxPerMs).toFloat()
+            hazeOver(haze.most, haze.least, x0, at, node.bandColor, ::y)
         }
         for ((i, series) in node.series.withIndex()) {
             val trace = drawn.traces[i]
@@ -67,12 +81,6 @@ internal class Charts(private val frame: Frame, private val strip: Strip) {
                 front.dot(headX, headY, 2.2f, INK, .95f, glow = 1f)
             }
         }
-    }
-
-    /** The least and the most of [histories] at each sample, thinned to a few pixels apart. */
-    private fun spread(histories: List<History>, least: Trace, most: Trace) {
-        most.envelope(histories, largest = true)
-        least.envelope(histories, largest = false)
     }
 
     /** How much of a chart's light shows at [x]: it fades in from the left, so nothing pops as it scrolls off. */

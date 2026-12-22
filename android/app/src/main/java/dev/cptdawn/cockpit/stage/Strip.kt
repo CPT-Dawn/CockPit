@@ -42,7 +42,7 @@ internal class Strip(private val frame: Frame) {
         val half = width / 2 + .7f
         lift()
         for (i in 0..steps) {
-            val angle = (start + share * i / steps) * TAU - TAU / 4
+            val angle = angleAt(start + share * i / steps)
             val dx = cos(angle)
             val dy = sin(angle)
             val alpha = from + (to - from) * i / steps

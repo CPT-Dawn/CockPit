@@ -69,12 +69,11 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private var width = 1280
     private var height = 800
 
-    /** How far the alarm has risen, and how warm the hour makes the sky. */
+    /** How far the alarm has risen, when nothing was last wrong, and how warm the hour makes the sky. */
     private var alarm = 0f
     private var alarmAt = 0.0
     private var warm = 0f
 
-    /** The gas the sky is made of. */
     private val gas = GasEngine()
 
     /** What the parts share, then the parts themselves: each knows only the ones above it. */
@@ -171,7 +170,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     /** Sits out every other frame: past the first refresh since [start], and the swap waits for the second. */
     private fun rest(start: Long) {
         GLES30.glFlush()
-        val left = STANDBY_MILLIS - (System.nanoTime() - start) / 1_000_000
+        val left = REST_MILLIS - (System.nanoTime() - start) / 1_000_000
         if (left > 0) Thread.sleep(left)
     }
 
@@ -198,7 +197,8 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         worlds.follow()
         if (!frame.set.alarm) alarmAt = frame.clock
         // It rises at once, and after a while sinks to a reminder: what is wrong stays lit on its own pane.
-        alarm += ((if (!frame.set.alarm || !full) 0f else if (frame.clock - alarmAt < ALARM_SECONDS) 1f else .32f) - alarm) * min(1f, frame.seconds * if (frame.clock - alarmAt < ALARM_SECONDS) 2f else .4f)
+        val fresh = frame.clock - alarmAt < ALARM_SECONDS
+        alarm += ((if (!frame.set.alarm || !full) 0f else if (fresh) 1f else .32f) - alarm) * min(1f, frame.seconds * if (fresh) 2f else .4f)
         warm = if (full) warmth(frame.set.hour) else 0f
         music.listen()
         weather.feel()
@@ -230,8 +230,12 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 is Ocean -> worlds.ocean(node, at)
             }
         }
-        if (full) windshield.shield()
-        if (full) windshield.hold() else night.comet(sun(frame.set.hour), windshield.struckAt)
+        if (full) {
+            windshield.shield()
+            windshield.hold()
+        } else {
+            night.comet(sun(frame.set.hour), windshield.struckAt)
+        }
         weather.stir()
         frame.behind.upload()
         frame.front.upload()
@@ -323,7 +327,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         if (frame.set.view == View.STANDBY) {
             nebula.set("u_pole", night.firmament.pole[0], night.firmament.pole[1], night.firmament.pole[2])
             nebula.set("u_heart", night.firmament.heart[0], night.firmament.heart[1], night.firmament.heart[2])
-            nebula.set("u_looks", Firmament.LOOKS_AT_X, Firmament.LOOKS_AT_Y, Firmament.SPREADS)
+            nebula.set("u_looks", Firmament.MIDDLE_X, Firmament.MIDDLE_Y, Firmament.SPREAD)
         }
         square.draw()
     }
@@ -504,6 +508,6 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         const val ALARM_SECONDS = 20.0
 
         /** One and a half refreshes: the middle of the second. */
-        const val STANDBY_MILLIS = 25L
+        const val REST_MILLIS = 25L
     }
 }
