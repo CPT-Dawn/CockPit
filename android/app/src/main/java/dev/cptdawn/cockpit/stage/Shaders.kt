@@ -309,7 +309,7 @@ void main() {
   // The rings, behind the world and faint before it.
   vec2 e = vec2(q.x * ca - q.y * sa, (q.x * sa + q.y * ca) / .24);
   float er = length(e);
-  float dust = texture(u_noise, vec2(er * .9, .13)).r * texture(u_noise, vec2(er * 3.1, atan(e.y, e.x) / TAU + u_spin * .6)).g;
+  float dust = texture(u_noise, vec2(er * .9, .13)).r * texture(u_noise, vec2(er * 3.1, atan(e.y, e.x) / TAU + u_spin)).g;
   float ring = smoothstep(1.24, 1.30, er) * (1. - smoothstep(1.66, 1.74, er)) * (1. - .85 * exp(-pow((er - 1.50) * 34., 2.)));
   float before = step(0., e.y);
   vec3 rings = mix(vec3(.42, .34, .86), vec3(.62, .84, 1.), smoothstep(1.3, 1.7, er)) * ring * (.10 + 2.1 * dust) * (.42 + .22 * u_star + .25 * u_load);

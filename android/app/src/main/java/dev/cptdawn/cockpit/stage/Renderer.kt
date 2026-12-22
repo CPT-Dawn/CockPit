@@ -7,7 +7,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.style.TextAlign
-import dev.cptdawn.cockpit.AlbumGlow
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.HISTORY_WINDOW
 import dev.cptdawn.cockpit.Telemetry
@@ -176,7 +175,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private var quiet = emptyList<Rect>()
 
     /** How far the stars have drifted, and how hard the ship's engines (the fans at Max) push, 0 to 1. */
-    private var drift = 0f
+    private var drift = 0.0
     private var thrust = 0f
 
     /** How far down the sky reaches in [view]. */
@@ -370,10 +369,10 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val since = (clock - shownAt).toFloat()
         val foot = foot(set.view)
         thrust += ((if (set.nodes.any { (it.node as? Rotor)?.max == true }) 1f else 0f) - thrust) * min(1f, seconds * .9f)
-        drift = (drift + seconds * (1.1f + 46f * thrust)) % (WIDE * 100)
+        drift += seconds * (1.1 + 46 * thrust)
         for ((x0, y, size, phase, rate) in stars) {
             // The near ones, the larger, drift faster.
-            val x = ((x0 - drift * size) % WIDE + WIDE) % WIDE
+            val x = (((x0 - drift * size) % WIDE + WIDE) % WIDE).toFloat()
             val sy = y * foot / HIGH
             // At Max they stretch into streaks, longest where they are nearest.
             val streak = 13f * thrust * size
@@ -992,7 +991,8 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val since = (clock - shownAt).toFloat()
         val full = set.view == View.FULL
         val sun = sun(set.hour)
-        val t = (clock % 3_600.0).toFloat()
+        // Counted from when the view came up, so a float keeps it fine; it starts over, with a jump, only after eight hours in one view.
+        val t = ((clock - shownAt) % 28_800.0).toFloat()
         if (set.panes != mapped) {
             fillMap(map, shade, width, height, set.panes)
             mapped = set.panes
@@ -1000,31 +1000,8 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val light = loadColor(energy)
         val shine = if (full) (.40f + .75f * energy) * power else .12f
 
-        // The nebula, small.
         GLES30.glDisable(GLES30.GL_BLEND)
-        run {
-            sky.resume()
-            if (!wholeSky) {
-                GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
-                GLES30.glScissor(0, if (frame % 2 == 0) 0 else sky.height / 2, sky.width, sky.height / 2)
-            }
-            nebula.use()
-            nebula.texture("u_noise", 0, noise)
-            nebula.set("u_t", t)
-            nebula.set("u_energy", energy)
-            nebula.set("u_gpu", gpu)
-            nebula.set("u_warm", warm)
-            nebula.set("u_alert", if (alarm < .01f) 0f else alarm * edgeGlow(clock) * 1.5f)
-            nebula.set("u_standby", if (full) 0f else 1f)
-            nebula.set("u_power", power)
-            nebula.set("u_star", STAR_X, starY)
-            nebula.set("u_sun", sun.x, horizon(sun.x) - sun.height, sun.height)
-            nebula.set("u_core", cores)
-            nebula.set("u_n", coreCount)
-            square.draw()
-            GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
-            wholeSky = false
-        }
+        nebula(power, t, sun)
         for (placed in set.nodes) if (placed.node is Eclipse) corona(placed.node, placed.at, power, t)
 
         // Everything that glows, small, then blurred down and back up its ladder.
@@ -1069,6 +1046,31 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         square.draw()
         GLES30.glEnable(GLES30.GL_BLEND)
         scene(pass = 0f, power, since, t, sun)
+    }
+
+    /** Draws the nebula small: all of it as a view comes up, then one half of it a frame. */
+    private fun nebula(power: Float, t: Float, sun: Sun) {
+        sky.resume()
+        if (!wholeSky) {
+            GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+            GLES30.glScissor(0, if (frame % 2 == 0) 0 else sky.height / 2, sky.width, sky.height / 2)
+        }
+        nebula.use()
+        nebula.texture("u_noise", 0, noise)
+        nebula.set("u_t", t)
+        nebula.set("u_energy", energy)
+        nebula.set("u_gpu", gpu)
+        nebula.set("u_warm", warm)
+        nebula.set("u_alert", if (alarm < .01f) 0f else alarm * edgeGlow(clock) * 1.5f)
+        nebula.set("u_standby", if (set.view == View.FULL) 0f else 1f)
+        nebula.set("u_power", power)
+        nebula.set("u_star", STAR_X, starY)
+        nebula.set("u_sun", sun.x, horizon(sun.x) - sun.height, sun.height)
+        nebula.set("u_core", cores)
+        nebula.set("u_n", coreCount)
+        square.draw()
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        wholeSky = false
     }
 
     /** Draws the corona at half size, and the dial once for each size it has. */
