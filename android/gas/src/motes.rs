@@ -93,7 +93,7 @@ impl Motes {
         }
     }
 
-    pub fn dust(&mut self, count: usize) {
+    pub fn wander(&mut self, count: usize) {
         let count = count.min(MOST_MOTES);
         self.residents.truncate(count);
         while self.residents.len() < count {

@@ -200,7 +200,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             val full = next.view == View.FULL
             gas.tell {
                 shade(light, Hush.HUSH_WIDE, Hush.HUSH_HIGH, Hush.HUSH_CELL, MOTES_FLOOR)
-                dust(if (full) DUST else 0)
+                wander(if (full) WANDERING else 0)
             }
         }
     }
@@ -529,7 +529,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
 
     private companion object {
         /** How many motes wander the open sky whatever plays, and how far down they are seen, in design pixels: to the console's glass. */
-        const val DUST = 1_100
+        const val WANDERING = 1_100
         const val MOTES_FLOOR = 346f
 
         /** How long an alarm burns before it sinks to a reminder, in seconds. */

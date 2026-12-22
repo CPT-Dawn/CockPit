@@ -188,8 +188,8 @@ impl Gas {
 
     /// Keeps `count` motes wandering the whole sky, each reborn elsewhere when it ages or leaves. They are
     /// dim until lit gas or fast gas is round them.
-    pub fn dust(&mut self, count: usize) {
-        self.motes.dust(count);
+    pub fn wander(&mut self, count: usize) {
+        self.motes.wander(count);
     }
 
     /// Learns how much of a mote's light shows, in percent, in each of `wide` by `high` squares `cell` pixels
