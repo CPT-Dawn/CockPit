@@ -21,7 +21,7 @@ One message from the Host: the state the CockPit shows, complete in itself, so a
 _Avoid_: update, event, payload, frame
 
 **Pulse**:
-One line of nine numbers from the Host, about 30 a second while music plays: how loud the PC's own output is in eight bands, and how hard a drum hits. The tablet's picture moves with it. It holds nothing else of the sound, and a missed one costs nothing.
+One line of seventeen numbers from the Host, about 30 a second while music plays: how loud the PC's own output is in eight bands, how hard a drum hits, and where each band lies between left and right. The tablet's picture moves with it. It holds nothing else of the sound, and a missed one costs nothing.
 _Avoid_: beat (the Host's cadence), spectrum, audio stream, visualiser data
 
 **Link**:
@@ -43,6 +43,14 @@ _Avoid_: canvas, renderer (one class in it), background
 **Gas**:
 What the full view's sky is made of: a flow solved on the tablet, which the star's wind, the bytes in flight, a finger, the music and a knock on the desk push, and which carries their light along.
 _Avoid_: fluid, smoke, particles
+
+**Mote**:
+A speck that rides the gas a little late. Some always wander the full view's sky, and the music throws more.
+_Avoid_: particle, spark, dust
+
+**Tsunami**:
+The great wave a drop in the music sends through the gas: a wall from each side of the screen, which clash over the star on a beat. A **roller** is one lower wall that a hard drum sends across.
+_Avoid_: wave (Memory's ocean has those), flood
 
 **Firmament**:
 The real sky over the PC that Standby shows: the stars, the constellations and the moon where they stand at the hour.

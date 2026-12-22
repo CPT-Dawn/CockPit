@@ -23,11 +23,19 @@ class StageView(context: Context, private val stage: Stage, telemetry: Telemetry
         requestRender()
     }
 
+    private val renderer = Renderer(stage, telemetry, resources)
+
     init {
         setEGLContextClientVersion(3)
         setEGLConfigChooser(8, 8, 8, 0, 0, 0)
         preserveEGLContextOnPause = true
-        setRenderer(Renderer(stage, telemetry, resources))
+        setRenderer(renderer)
         renderMode = RENDERMODE_WHEN_DIRTY
+    }
+
+    /** The window is gone for good, and the drawing thread with it: what the stage runs beside it ends too. */
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        renderer.close()
     }
 }

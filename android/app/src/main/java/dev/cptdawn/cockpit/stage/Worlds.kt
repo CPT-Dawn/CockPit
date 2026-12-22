@@ -4,12 +4,14 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.panel.loadColor
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** The radius of a world's gauge, and of the world inside it. */
 private fun gaugeOf(at: Rect): Float = min(at.width, at.height) / 2 - 11f
@@ -91,9 +93,28 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
         gauge(at, node.load, node.tint)
     }
 
-    fun ocean(node: Ocean, at: Rect) {
+    fun ocean(node: Ocean, at: Rect, sea: Sea) {
         ramLevel = node.level.value.coerceIn(0f, 1f)
         gauge(at, node.level, node.tint)
+        spray(at, sea, node.tint)
+    }
+
+    /** The droplets over the [sea], each a bead drawn out along its way, and only those inside the glass. */
+    private fun spray(at: Rect, sea: Sea, tint: Color) {
+        if (sea.drops.isEmpty()) return
+        val r = worldOf(at)
+        val rest = 1f - 2f * ramLevel * frame.power
+        val light = mix(tint, INK, .55f)
+        for (drop in sea.drops) {
+            val y = rest - drop.y
+            val out = sqrt(drop.x * drop.x + y * y)
+            // They fade before the limb, and dim behind the words in the middle as the sea does.
+            val shown = min(1f, (GLASS - out) / .10f) * min(1f, .3f + out)
+            if (shown <= 0f) continue
+            val fast = sqrt(drop.across * drop.across + drop.up * drop.up)
+            val half = max(drop.size * r, .7f)
+            frame.front.box(at.center.x + drop.x * r, at.center.y + y * r, half * (1f + .5f * fast), half, half, light, .9f * shown * frame.power, angle = atan2(-drop.up, drop.across), glow = .5f)
+        }
     }
 
     fun world(node: World, at: Rect) {
@@ -232,5 +253,10 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
                 front.box(at.center.x + cos(angle) * (r + long), at.center.y + sin(angle) * (r + long), long + .8f, .9f, .9f, color, .5f * song.lit, mix(color, INK, .5f), (.35f + .65f * loud) * song.lit, angle = angle, glow = .5f)
             }
         }
+    }
+
+    private companion object {
+        /** How far from a world's middle its droplets still show, in its radii: just inside the glass. */
+        const val GLASS = .97f
     }
 }

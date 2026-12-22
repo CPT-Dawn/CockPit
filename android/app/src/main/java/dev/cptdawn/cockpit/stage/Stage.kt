@@ -155,16 +155,8 @@ class Stage {
     private val lights = ArrayDeque<Light>()
     private val strokes = ArrayDeque<Stroke>()
 
-    /** The music as it was last heard; null before any. The drawing thread reads it each frame. */
-    @Volatile
-    internal var pulse: Pulse? = null
-        private set
-    private var kick = 0f
-
-    /** Which way is down, as the tablet feels it: how far its picture is turned, in radians. */
-    @Volatile
-    internal var tilt = 0f
-        private set
+    /** The Pulses the drawing thread has yet to hear, oldest first: none is lost between two frames. */
+    private val pulses = ArrayDeque<Pulse>()
 
     /** Whether the tablet's battery is low enough that the stage draws less, so its cable can fill it. */
     @Volatile
@@ -229,19 +221,17 @@ class Stage {
 
     internal fun stroke(): Stroke? = synchronized(this) { strokes.removeFirstOrNull() }
 
-    /** The music sounds like [pulse] now. */
+    /** The music sounds like [pulse] now. A stage that does not draw keeps only the newest few. */
     fun hear(pulse: Pulse) = synchronized(this) {
-        this.pulse = pulse
-        // Two may come between two frames, so the harder kick waits for the next.
-        kick = maxOf(kick, pulse.kick)
+        if (pulses.size == MOST_PULSES) pulses.removeFirst()
+        pulses += pulse
     }
 
-    /** The hardest kick since the last look, 0 for none. */
-    internal fun kicked(): Float = synchronized(this) { kick.also { kick = 0f } }
+    /** The next Pulse to hear, or null for none. */
+    internal fun pulse(): Pulse? = synchronized(this) { pulses.removeFirstOrNull() }
 
-    /** The tablet feels that down is [tilt] radians off its picture's own, and a knock of [knock], 0 for none. */
-    fun feel(tilt: Float, knock: Float) = synchronized(this) {
-        this.tilt = tilt
+    /** The tablet feels a knock on its desk of [knock], 0 for none and 1 for a hard one. */
+    fun feel(knock: Float) = synchronized(this) {
         this.knock = maxOf(this.knock, knock)
     }
 
@@ -266,6 +256,9 @@ class Stage {
     private companion object {
         const val MOST_LIGHTS = 8
         const val MOST_STROKES = 40
+
+        /** A fifth of a second of music. */
+        const val MOST_PULSES = 6
     }
 }
 

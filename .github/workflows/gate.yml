@@ -35,13 +35,17 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: host
+          workspaces: |
+            host
+            android/gas
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       # The playing-track tests run a private session bus.
       - name: dbus-daemon
         run: command -v dbus-daemon || { sudo apt-get update -q && sudo apt-get install -yq dbus-daemon; }
       - run: bun run gate:host
       - run: bun run gate:contract
+      # The sky's gas is Rust too, so it is checked where the toolchain is.
+      - run: bun run gate:gas
 
   app:
     name: app JVM tests

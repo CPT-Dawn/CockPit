@@ -11,7 +11,6 @@ import dev.cptdawn.cockpit.panel.loadColor
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.floor
-import kotlin.math.max
 import kotlin.math.min
 
 /** The square the corona and its dial are drawn in. */
@@ -24,7 +23,7 @@ private const val ECLIPSE_WIDE = 320
  * glows small and blurs that into the bloom, then the ground (nebula, glass and bloom in one pass)
  * and over it the worlds, the charts, the bars and the figures.
  */
-internal class Renderer(private val stage: Stage, private val telemetry: Telemetry, private val resources: Resources) : GLSurfaceView.Renderer {
+internal class Renderer(private val stage: Stage, private val telemetry: Telemetry, private val resources: Resources) : GLSurfaceView.Renderer, AutoCloseable {
     private lateinit var square: Square
     private lateinit var nebula: Program
     private lateinit var blend: Program
@@ -69,20 +68,25 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private var width = 1280
     private var height = 800
 
+    /** The view the motes' shade was last made for. */
+    private var shaded: View? = null
+
     /** How far the alarm has risen, when nothing was last wrong, and how warm the hour makes the sky. */
     private var alarm = 0f
     private var alarmAt = 0.0
     private var warm = 0f
 
     private val gas = GasEngine()
+    private lateinit var motes: Motes
 
     /** What the parts share, then the parts themselves: each knows only the ones above it. */
     private val frame = Frame(telemetry)
     private val strip = Strip(frame)
-    private val music = Music(frame, stage, gas)
+    private val music = Music(frame, stage)
     private val worlds = Worlds(frame, music, strip)
     private val windshield = Windshield(frame, stage, gas, music, worlds)
     private val weather = Weather(frame, stage, gas, music, worlds, windshield)
+    private val dance = Dance(frame, music, worlds, weather.sea) { gas.tell(it) }
     private val figures = Figures(frame)
     private val night = Night(frame, figures, resources)
     private val charts = Charts(frame, strip)
@@ -113,7 +117,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         frame.front = Batch(intArrayOf(4, 4, 4, 4, 2, 4), instanced = true)
         frame.strips = Batch(intArrayOf(2, 4, 2), instanced = false)
         frame.letters = Batch(intArrayOf(4, 4, 4, 1), instanced = true)
-        sky = Target(256, 160)
+        sky = Target(224, 140)
         glow = Target(320, 200)
         glowHalf = Target(160, 100)
         glowQuarter = Target(80, 50)
@@ -125,6 +129,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         wholeSky = true
         noise = noiseTexture()
         gas.open()
+        motes = Motes(gas)
         glass = Glass(newTexture(GLES30.GL_NEAREST, GLES30.GL_CLAMP_TO_EDGE), newTexture(GLES30.GL_LINEAR, GLES30.GL_CLAMP_TO_EDGE))
         // The old context took its atlas with it.
         atlas = null
@@ -143,6 +148,9 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         figures.clear()
         glass.forget()
     }
+
+    /** Ends the gas's own thread. Nothing is drawn after this. */
+    override fun close() = gas.close()
 
     override fun onDrawFrame(unused: GL10?) {
         val now = System.nanoTime()
@@ -183,7 +191,18 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val here = next.nodes.toHashSet()
         figures.keep(here)
         charts.keep(here)
-        frame.hush.keep(next.nodes.filter { it.node is Quiet }.map { it.at })
+        val words = next.nodes.filter { it.node is Quiet }.map { it.at }
+        if (words != frame.hush.words || next.view != shaded) {
+            frame.hush.keep(words)
+            shaded = next.view
+            // The motes keep off the words too, and off the glass; Standby's real sky has none.
+            val light = frame.hush.lightPercent.copyOf()
+            val full = next.view == View.FULL
+            gas.tell {
+                shade(light, Hush.HUSH_WIDE, Hush.HUSH_HIGH, Hush.HUSH_CELL, MOTES_FLOOR)
+                dust(if (full) DUST else 0)
+            }
+        }
     }
 
     // Gathering a frame, under the Telemetry's lock.
@@ -227,7 +246,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 is Figure -> figures.figure(placed, node, at)
                 is Quiet -> Unit
                 is Giant -> worlds.giant(node, at)
-                is Ocean -> worlds.ocean(node, at)
+                is Ocean -> worlds.ocean(node, at, weather.sea)
             }
         }
         if (full) {
@@ -236,6 +255,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         } else {
             night.comet(sun(frame.set.hour), windshield.struckAt)
         }
+        dance.move()
         weather.stir()
         frame.behind.upload()
         frame.front.upload()
@@ -282,6 +302,9 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         blend.texture("u_glow", 1, glowBack.texture)
         blend.texture("u_shade", 2, glass.shade)
         blend.texture("u_near", 3, glow.texture)
+        gas.ink(blend, 4)
+        blend.set("u_front", music.fronts)
+        blend.set("u_thump", music.thump)
         blend.set("u_shift", frame.set.shiftX / WIDE, frame.set.shiftY / HIGH)
         blend.set("u_star", STAR_X, heart)
         blend.set("u_light", light.red * shine, light.green * shine, light.blue * shine)
@@ -312,7 +335,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         sky.begin()
         nebula.use()
         nebula.texture("u_noise", 0, noise)
-        gas.pour(nebula)
+        gas.drift(nebula, 1)
         nebula.set("u_t", t)
         nebula.set("u_energy", frame.energy)
         nebula.set("u_gpu", worlds.gpu)
@@ -399,6 +422,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             square.draw()
         }
         draw(boxes, frame.behind, pass)
+        motes.draw(pass, power)
         if (frame.set.view == View.STANDBY && night.moonY > -100f) {
             body(luna, night.moonX, night.moonY, Night.LUNA_RADIUS * 2 + 4f, Night.LUNA_RADIUS * 2 + 4f, pass)
             luna.set("u_R", Night.LUNA_RADIUS)
@@ -417,8 +441,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                     ocean.set("u_R", r)
                     ocean.set("u_t", t)
                     ocean.set("u_level", worlds.ramLevel * power)
-                    ocean.set("u_slop", max(weather.slop, 1f - power))
-                    ocean.set("u_lean", weather.lean)
+                    ocean.set("u_sea", weather.sea.heights)
                     ocean.set("u_star", frame.energy)
                     ocean.set("u_power", min(1f, since * 1.6f))
                     ocean.set("u_tint", node.tint.red, node.tint.green, node.tint.blue)
@@ -462,7 +485,8 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                     world.set("u_spin", worlds.song.spin)
                     world.set("u_seed", worlds.song.seed)
                     world.set("u_lit", worlds.song.lit * if (pass > 0f) .45f else 1f)
-                    world.set("u_grow", eased(worlds.song.grow))
+                    // The song's world swells with its own bass.
+                    world.set("u_grow", eased(worlds.song.grow) * (.965f + .07f * music.beat * music.playing))
                     world.set("u_moon", worlds.moonTurn)
                     world.set("u_a", worlds.song.a[0], worlds.song.a[1], worlds.song.a[2])
                     world.set("u_b", worlds.song.b[0], worlds.song.b[1], worlds.song.b[2])
@@ -504,6 +528,10 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     }
 
     private companion object {
+        /** How many motes wander the open sky whatever plays, and how far down they are seen, in design pixels: to the console's glass. */
+        const val DUST = 1_100
+        const val MOTES_FLOOR = 346f
+
         /** How long an alarm burns before it sinks to a reminder, in seconds. */
         const val ALARM_SECONDS = 20.0
 

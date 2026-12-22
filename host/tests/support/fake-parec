@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fake parec for the Host's tests. Each start is logged to FAKE_SOUND_DIR/parec-calls as its
 # arguments, and its pid to `parec-pids`. It prints the tenth of a second of sound in `music`
-# (s16le, mono, 48 kHz) again and again until it is killed. As with the real one, PipeWire then
+# (s16le, stereo, 48 kHz) again and again until it is killed. As with the real one, PipeWire then
 # lists a stream that records from its source, and tells the subscribers. With `parec-fail` there
 # it fails at once.
 set -u
