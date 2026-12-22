@@ -1,6 +1,6 @@
 //! The Pulse (ADR 0005): while music plays and the tablet can show it, the Host listens to the
-//! default output's monitor with `parec` and sends its nine numbers beside the Snapshots; at any
-//! other time no `parec` runs. A fake `parec` on PATH plays the music.
+//! default output's monitor with `parec` and sends its seventeen numbers beside the Snapshots; at
+//! any other time no `parec` runs. A fake `parec` on PATH plays the music.
 
 mod support;
 
@@ -16,7 +16,8 @@ use support::*;
 const PLAYER_PATH: &str = "/org/mpris/MediaPlayer2";
 const SOON: Duration = Duration::from_secs(5);
 const MONITOR: &str = "alsa_output.fake.HiFi__sink.monitor";
-const ZEROS: &str = "{\"pulse\":{\"bands\":[0,0,0,0,0,0,0,0],\"kick\":0}}\n";
+const ZEROS: &str =
+    "{\"pulse\":{\"bands\":[0,0,0,0,0,0,0,0],\"kick\":0,\"pan\":[0,0,0,0,0,0,0,0]}}\n";
 
 struct Player {
     status: &'static str,
@@ -60,7 +61,8 @@ fn set_status(connection: &Connection, status: &'static str) {
     });
 }
 
-/// A PC with an output, its monitor, a mic and music: a 440 Hz tone, whole waves in each piece.
+/// A PC with an output, its monitor, a mic and music: a 440 Hz tone in the left channel only, whole
+/// waves in each piece.
 fn rig_with_music() -> Rig {
     let rig = Rig::new();
     rig.write_output("Headphones", "0.40", false);
@@ -72,7 +74,8 @@ fn rig_with_music() -> Rig {
     let tone: Vec<u8> = (0..4800)
         .flat_map(|i| {
             let turn = std::f32::consts::TAU * 440.0 * i as f32 / 48000.0;
-            ((turn.sin() * 16000.0) as i16).to_le_bytes()
+            let [low, high] = ((turn.sin() * 16000.0) as i16).to_le_bytes();
+            [low, high, 0, 0]
         })
         .collect();
     rig.write_music(&tone);
@@ -100,16 +103,16 @@ fn next_pulse(app: &mut App, within: Duration) -> Option<String> {
 fn check_pulse(line: &str) -> Value {
     let doc: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));
     assert!(pulse_schema().is_valid(&doc), "{line}");
-    let bands: Vec<String> = doc["pulse"]["bands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(Value::to_string)
-        .collect();
-    let (bands, kick) = (bands.join(","), &doc["pulse"]["kick"]);
+    let eight = |member: &str| -> String {
+        let numbers = doc["pulse"][member].as_array();
+        let numbers = numbers.unwrap_or_else(|| panic!("no {member}: {line}"));
+        let texts: Vec<String> = numbers.iter().map(Value::to_string).collect();
+        texts.join(",")
+    };
+    let (bands, kick, pan) = (eight("bands"), &doc["pulse"]["kick"], eight("pan"));
     assert_eq!(
         line,
-        format!("{{\"pulse\":{{\"bands\":[{bands}],\"kick\":{kick}}}}}\n")
+        format!("{{\"pulse\":{{\"bands\":[{bands}],\"kick\":{kick},\"pan\":[{pan}]}}}}\n")
     );
     doc
 }
@@ -161,6 +164,7 @@ fn music_sends_about_thirty_pulses_a_second_beside_whole_snapshots_and_a_pause_e
     let last = pulses.last().unwrap();
     assert_eq!(last["pulse"]["bands"][3], 255, "{last}");
     assert_eq!(last["pulse"]["bands"][7], 0, "{last}");
+    assert_eq!(last["pulse"]["pan"][3], -100, "{last}");
 
     set_status(&music, "Paused");
     assert_rests(&rig, &mut app);
@@ -170,6 +174,7 @@ fn music_sends_about_thirty_pulses_a_second_beside_whole_snapshots_and_a_pause_e
     assert_eq!(rig.parecs().len(), 1);
     for call in rig.parec_calls() {
         assert!(call.starts_with(&format!("--device={MONITOR} ")), "{call}");
+        assert!(call.contains(" --channels=2 "), "{call}");
     }
 }
 

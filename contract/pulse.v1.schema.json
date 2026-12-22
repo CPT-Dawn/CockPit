@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/pulse.v1.schema.json",
   "title": "CockPit Pulse, version 1",
-  "description": "One line the Host sends down the Link beside the Snapshots while music plays (ADR 0005): UTF-8 JSON ended by \\n, about 30 a second, with its members in this order and no spaces. It carries how loud the PC's own output is and nothing else of the sound: the schema leaves no place for more. It has no version member: a line that has the member pulse is a Pulse, and a changed form takes another name.",
+  "description": "One line the Host sends down the Link beside the Snapshots while music plays (ADR 0005): UTF-8 JSON ended by \\n, about 30 a second, with its members in this order and no spaces. It carries how loud the PC's own output is, how hard a drum hits and where the sound lies between left and right, and nothing else of the sound: the schema leaves no place for more. It has no version member: a line that has the member pulse is a Pulse. A form that would mislead an app that knows this one takes another name; a member added to it that such an app may pass over, as pan was, does not.",
   "type": "object",
   "required": [
     "pulse"
@@ -27,10 +27,21 @@
           }
         },
         "kick": {
-          "description": "How hard a drum-like onset in the two lowest bands hits in this very line; 0 when none does.",
+          "description": "How hard a drum-like onset in the two lowest bands hits in this very line; 0 when none does. One hit shows in one line only.",
           "type": "integer",
           "minimum": 0,
           "maximum": 255
+        },
+        "pan": {
+          "description": "Where each of the eight bands lies between the two channels, lowest first: 100 times the right channel's power less the left's, over the two together. -100 is all left, 100 all right, and 0 the middle or silence. The Host always sends it; a Host from before it was added does not, and all is then in the middle.",
+          "type": "array",
+          "minItems": 8,
+          "maxItems": 8,
+          "items": {
+            "type": "integer",
+            "minimum": -100,
+            "maximum": 100
+          }
         }
       },
       "additionalProperties": false
