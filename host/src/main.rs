@@ -13,12 +13,14 @@ mod feed;
 mod gpu;
 mod measure;
 mod presence;
+mod pulse;
 mod sound;
 mod track;
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,6 +51,8 @@ const STANDBY_REST: Duration = Duration::from_secs(3600);
 /// How often the Host measures in Standby, so an alert that arises or clears reaches the app.
 const STANDBY_WATCH: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a link's writer waits before it looks again whether a busy link has room for a Pulse.
+const PULSE_PATIENCE: Duration = Duration::from_millis(20);
 /// The most Commands that wait for the Host to carry them out, one Snapshot each.
 const MAX_WAITING: usize = 64;
 
@@ -228,6 +232,10 @@ fn run() -> Result<(), String> {
     presence::watch_logind(move |news| login.send(Event::Login(news)).is_ok());
     let outputs = events.clone();
     sound::watch(move |output| outputs.send(Event::Sound(output)).is_ok());
+    let pulse_link = PulseLink::default();
+    let link = pulse_link.clone();
+    let pulse = pulse::Pulse::start(move |line| link.post(line))
+        .map_err(|e| format!("cannot start the pulse: {e}"))?;
     let camera = camera::Camera::start(config.root.clone());
     let mut host = Host {
         events,
@@ -259,6 +267,8 @@ fn run() -> Result<(), String> {
         fan_mode: None,
         output: sound::Reading::default(),
         carrying: false,
+        pulse,
+        pulse_link,
         camera,
         camera_in_use: false,
         camera_look: Instant::now(),
@@ -274,6 +284,7 @@ fn run() -> Result<(), String> {
             Err(RecvTimeoutError::Timeout) => host.tick(),
             Err(RecvTimeoutError::Disconnected) => return Err("the adb watcher stopped".into()),
         }
+        host.follow_music();
     }
 }
 
@@ -384,6 +395,10 @@ struct Host {
     output: sound::Reading,
     /// A Command runs on a thread of its own: the next waits for it to end.
     carrying: bool,
+    /// Listens to the default output's monitor while the app has a use for the Pulse.
+    pulse: pulse::Pulse,
+    /// Where its lines go.
+    pulse_link: PulseLink,
     /// The camera switch, which reapplies the owner's last choice at start and whenever the
     /// camera reappears, on a thread of its own.
     camera: Arc<camera::Camera>,
@@ -406,8 +421,25 @@ struct App {
     fresh: bool,
 }
 
-/// The lines an app's writer is to write next: at most one Snapshot that answers a Command and
-/// one other, so a link however slow holds the Host to two Snapshots. Of the Snapshots that
+/// The link that takes the Pulse now, if any: shared with the Pulse's thread, whose lines go
+/// straight to the link's outbox, so a slow measurement holds none up.
+#[derive(Clone, Default)]
+struct PulseLink(Arc<Mutex<Option<Arc<Outbox>>>>);
+
+impl PulseLink {
+    fn set(&self, link: Option<Arc<Outbox>>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = link;
+    }
+
+    fn post(&self, line: Arc<str>) {
+        if let Some(link) = &*self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            link.post_pulse(line);
+        }
+    }
+}
+
+/// The lines an app's writer is to write next: at most one Snapshot that answers a Command, one
+/// other and one Pulse, so a link however slow holds the Host to two Snapshots. Of the Snapshots that
 /// answer no Command only the latest counts: one that arrives before the last was written
 /// replaces it, so a slow app catches up on the news at once. A Snapshot that carries a
 /// Command's answer is never replaced: the Host carries out the next Command only once the writer
@@ -424,6 +456,9 @@ struct Slot {
     answer: Option<Arc<str>>,
     /// The latest Snapshot that answers no Command, newer than the answer, written after it.
     latest: Option<Arc<str>>,
+    /// The latest Pulse, written once no Snapshot waits and the link has room; a newer one takes
+    /// its place.
+    pulse: Option<Arc<str>>,
     /// The writer has stopped, or is to stop: the link is gone.
     closed: bool,
 }
@@ -452,6 +487,15 @@ impl Outbox {
         true
     }
 
+    /// Queues a Pulse's line in place of one still waiting; nothing once the writer has stopped.
+    fn post_pulse(&self, line: Arc<str>) {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if !slot.closed {
+            slot.pulse = Some(line);
+            self.posted.notify_one();
+        }
+    }
+
     /// True while a Snapshot that answers a Command waits for the writer to take it.
     fn holds_answer(&self) -> bool {
         self.slot
@@ -462,8 +506,9 @@ impl Outbox {
     }
 
     /// The next line to write, with whether it answers a Command, once there is one; None once
-    /// the link is closed.
-    fn next(&self) -> Option<(Arc<str>, bool)> {
+    /// the link is closed. A Pulse waits, and gives way to newer ones, until `has_room` says the
+    /// link took all that was written before.
+    fn next(&self, has_room: impl Fn() -> bool) -> Option<(Arc<str>, bool)> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if slot.closed {
@@ -474,6 +519,16 @@ impl Outbox {
             }
             if let Some(line) = slot.latest.take() {
                 return Some((line, false));
+            }
+            if slot.pulse.is_some() {
+                if has_room() {
+                    return slot.pulse.take().map(|line| (line, false));
+                }
+                (slot, _) = self
+                    .posted
+                    .wait_timeout(slot, PULSE_PATIENCE)
+                    .unwrap_or_else(|e| e.into_inner());
+                continue;
             }
             slot = self.posted.wait(slot).unwrap_or_else(|e| e.into_inner());
         }
@@ -637,7 +692,8 @@ fn skip_line(reader: &mut BufReader<TcpStream>) -> bool {
 /// Host closes the link. It tells the Host each time it takes an answer, so the next Command may
 /// go ahead.
 fn write_lines(mut stream: TcpStream, outbox: &Outbox, events: &Sender<Event>) {
-    while let Some((line, answers)) = outbox.next() {
+    let socket = stream.as_raw_fd();
+    while let Some((line, answers)) = outbox.next(|| all_sent(socket)) {
         if answers && events.send(Event::AnswerTaken).is_err() {
             break;
         }
@@ -649,7 +705,32 @@ fn write_lines(mut stream: TcpStream, outbox: &Outbox, events: &Sender<Event>) {
     let _ = stream.shutdown(Shutdown::Both);
 }
 
+/// Whether the kernel holds nothing written to `socket` that its peer has yet to make room for: a
+/// Pulse written then would only grow old behind it. True when the kernel cannot say.
+fn all_sent(socket: RawFd) -> bool {
+    let mut unsent: libc::c_int = 0;
+    // SAFETY: SIOCOUTQNSD writes one int, which `unsent` holds.
+    let told = unsafe { libc::ioctl(socket, SIOCOUTQNSD, &mut unsent) };
+    told == -1 || unsent == 0
+}
+
 impl Host {
+    /// Has the Pulse listen while a track plays, the app's link is up and has had a Snapshot, and
+    /// someone is at the PC. Otherwise no capture runs, so the PC's audio device can sleep.
+    fn follow_music(&mut self) {
+        let link = self
+            .app
+            .as_ref()
+            .filter(|app| !app.fresh && !app.closed())
+            .map(|app| app.outbox.clone());
+        let wanted = link.is_some()
+            && self.presence() == Presence::Active
+            && self.track.as_ref().is_some_and(|track| track.playing);
+        self.pulse_link.set(link);
+        self.pulse
+            .listen(self.output.monitor.as_deref().filter(|_| wanted));
+    }
+
     /// Takes in one event. Nothing here blocks, so presence is always current.
     fn handle(&mut self, event: Event) {
         match event {
@@ -1288,6 +1369,9 @@ fn config_path() -> Result<PathBuf, String> {
     }
 }
 
+/// Linux's request for the bytes of a socket not yet sent (linux/sockios.h).
+const SIOCOUTQNSD: libc::Ioctl = 0x894B;
+
 unsafe extern "C" {
     /// POSIX; the libc crate leaves it out. Rereads TZ, so a change of zone shows.
     fn tzset();
@@ -1344,15 +1428,58 @@ mod tests {
             assert!(outbox.post(&Arc::from(line), answers));
         }
         assert!(outbox.holds_answer());
-        assert_eq!(outbox.next(), Some((Arc::from("b"), true)));
+        assert_eq!(outbox.next(|| true), Some((Arc::from("b"), true)));
         assert!(!outbox.holds_answer());
-        assert_eq!(outbox.next(), Some((Arc::from("d"), false)));
+        assert_eq!(outbox.next(|| true), Some((Arc::from("d"), false)));
         // Room for the next answer, which the line still waiting cannot replace.
         assert!(outbox.post(&Arc::from("e"), false));
         assert!(outbox.post(&Arc::from("f"), true));
         assert!(outbox.post(&Arc::from("g"), false));
-        assert_eq!(outbox.next(), Some((Arc::from("f"), true)));
-        assert_eq!(outbox.next(), Some((Arc::from("g"), false)));
+        assert_eq!(outbox.next(|| true), Some((Arc::from("f"), true)));
+        assert_eq!(outbox.next(|| true), Some((Arc::from("g"), false)));
+    }
+
+    #[test]
+    fn a_pulse_goes_out_after_the_snapshots_and_only_the_latest_does() {
+        let outbox = Outbox::default();
+        outbox.post_pulse(Arc::from("p"));
+        outbox.post(&Arc::from("a"), false);
+        outbox.post(&Arc::from("b"), true);
+        outbox.post_pulse(Arc::from("q"));
+        outbox.post(&Arc::from("c"), false);
+        assert_eq!(outbox.next(|| true), Some((Arc::from("b"), true)));
+        assert_eq!(outbox.next(|| true), Some((Arc::from("c"), false)));
+        assert_eq!(outbox.next(|| true), Some((Arc::from("q"), false)));
+        assert!(outbox.slot.lock().unwrap().pulse.is_none());
+    }
+
+    #[test]
+    fn a_link_that_takes_nothing_drops_old_pulses_and_gets_the_last_once_it_reads() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut ours = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut theirs, _) = listener.accept().unwrap();
+        // Fill the link until the kernel takes no more.
+        ours.set_nonblocking(true).unwrap();
+        let mut filled = 0;
+        while let Ok(n) = ours.write(&[b'.'; 65536]) {
+            filled += n;
+        }
+        ours.set_nonblocking(false).unwrap();
+        let (events, _inbox) = mpsc::channel();
+        let app = App::start(ours, events, Arc::default()).unwrap();
+        for i in 0..100 {
+            app.outbox.post_pulse(Arc::from(format!("pulse {i}\n")));
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!app.closed());
+
+        theirs.read_exact(&mut vec![0; filled]).unwrap();
+        let mut line = String::new();
+        theirs
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        BufReader::new(theirs).read_line(&mut line).unwrap();
+        assert_eq!(line, "pulse 99\n");
     }
 
     #[test]

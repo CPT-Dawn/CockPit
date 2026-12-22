@@ -8,7 +8,7 @@
 
 A desk display for one Linux PC. A small Rust Host measures the machine and the [Factory](https://github.com/CPT-Dawn/Factory),<br>
 and an old Android tablet draws all of it on its own GPU.<br>
-The PC sends one line of JSON every two seconds, and the tablet does all the drawing.
+The PC sends one line of JSON every two seconds and a short one 30 times a second while music plays, and the tablet does all the drawing.
 
 [![Gate](https://img.shields.io/github/actions/workflow/status/CPT-Dawn/CockPit/gate.yml?branch=main&style=flat-square&label=gate)](https://github.com/CPT-Dawn/CockPit/actions/workflows/gate.yml)
 [![Host](https://img.shields.io/badge/host-rust-orange?style=flat-square&logo=rust)](host)
@@ -37,8 +37,9 @@ The PC sends one line of JSON every two seconds, and the tablet does all the dra
 
 ## Why it's built this way
 
-- **The PC barely notices it.** The tablet renders every gauge and animation itself. The Host only measures and sends Snapshots, and when the tablet is unplugged it sends nothing. Streaming the screen would have made the PC pay for every frame. ([ADR 0001](docs/adr/0001-tablet-renders-pc-sends-snapshots.md))
+- **The PC barely notices it.** The tablet renders every gauge and animation itself. The Host only measures and sends Snapshots, plus nine numbers 30 times a second while music plays, and when the tablet is unplugged it sends nothing. Streaming the screen would have made the PC pay for every frame. ([ADR 0001](docs/adr/0001-tablet-renders-pc-sends-snapshots.md))
 - **No open ports.** The app listens on the tablet's loopback, and the Host dials in through adb, so nothing on the PC or the network has a port to knock on. Commands from the touchscreen ride back up the same Link. ([ADR 0002](docs/adr/0002-commands-ride-the-link-back-up.md))
+- **It hears the music, never the room.** The Host listens to what the PC plays, never to a microphone, and only eight loudness figures and a drum hit leave it. ([ADR 0005](docs/adr/0005-the-music-rides-the-link-as-a-pulse.md))
 - **Missing a Snapshot costs nothing.** Each Snapshot is complete in itself. If one is lost, the next one is just as good.
 - **It's a kiosk.** The app is the tablet's device owner. It pins itself in lock-task mode, serves as the home screen, boots into itself and keeps the screen awake while plugged in.
 - **The contract comes first.** Both sides test against the same JSON Schemas in [`contract/`](contract/README.md), so the Host and the app can't drift apart unnoticed.
@@ -54,7 +55,7 @@ flowchart LR
     subgraph tablet [Tablet]
         app["CockPit app<br/><sub>Kotlin · Compose · OpenGL ES</sub>"]
     end
-    host -- "Snapshots, one JSON line each<br/>dialled through adb" --> app
+    host -- "Snapshots and Pulses, one JSON line each<br/>dialled through adb" --> app
     app -. "Commands<br/>(fans, volume, mic, camera, playback)" .-> host
 ```
 

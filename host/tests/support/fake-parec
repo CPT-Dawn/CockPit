@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Fake parec for the Host's tests. Each start is logged to FAKE_SOUND_DIR/parec-calls as its
+# arguments, and its pid to `parec-pids`. It prints the tenth of a second of sound in `music`
+# (s16le, mono, 48 kHz) again and again until it is killed. As with the real one, PipeWire then
+# lists a stream that records from its source, and tells the subscribers. With `parec-fail` there
+# it fails at once.
+set -u
+dir="${FAKE_SOUND_DIR:?FAKE_SOUND_DIR is not set}"
+echo "$*" >> "$dir/parec-calls"
+[ -f "$dir/parec-fail" ] && { echo "fake parec: told to fail" >&2; exit 1; }
+device=''
+for arg in "$@"; do
+  case "$arg" in --device=*) device="${arg#--device=}" ;; esac
+done
+source="$(awk -v n="$device" '$2 == n { print $1 }' "$dir/sources" 2>/dev/null)"
+[ -n "$source" ] || { echo "Stream error: No such entity" >&2; exit 1; }
+echo "$$" >> "$dir/parec-pids"
+echo "$$ $source" >> "$dir/source-outputs"
+printf "Event 'new' on source-output #%s\nEvent 'change' on sink #59\nEvent 'change' on source #%s\n" "$$" "$source" >> "$dir/events"
+while cat "$dir/music"; do sleep 0.1; done
