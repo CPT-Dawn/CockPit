@@ -9,6 +9,7 @@ import dev.cptdawn.cockpit.panel.LocalAudit
 import dev.cptdawn.cockpit.panel.PAGE_SECONDS
 import dev.cptdawn.cockpit.panel.Area
 import dev.cptdawn.cockpit.panel.Palette
+import dev.cptdawn.cockpit.panel.color
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
@@ -590,6 +591,14 @@ class FullViewTest {
         val (up, down) = each(systems(), systems("daemon down")) { it.texts() }
         assertEquals("one all up line: $up", 1, up.count { it == "all up" })
         assertTrue("a section with an error says no such thing: $down", "all up" !in down)
+    }
+
+    @Test
+    fun ciShowsWhateverWordTheFactorySendsInItsTone() {
+        val shown = ciTexts(laidOut(withFeed("ci-every-word.json")))
+        val words = listOf("red" to Tone.CRITICAL, "audit" to Tone.WARN, "running 2h 5m, was green" to Tone.BUSY, "running" to Tone.BUSY)
+        assertEquals(words.map { (word, tone) -> word to tone.color() }, words.map { (word, _) -> word to shown.first { it.text == word }.color })
+        assertTrue("then the green ones: $shown", shown.any { it.text == "27 others green" })
     }
 
     @Test

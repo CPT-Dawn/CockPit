@@ -372,6 +372,7 @@ fn every_feed_example_is_a_valid_feed() {
         "docket-stale.json",
         "daemon-down.json",
         "ci-all-green.json",
+        "ci-every-word.json",
     ] {
         assert!(names.contains(&name.to_string()), "no {name} in {names:?}");
     }
@@ -721,6 +722,8 @@ fn each_chip_text_has_its_sections_own_form() {
         ("lab", "2/4"),
         ("ci", "all green"),
         ("ci", "1 red"),
+        ("ci", "2 audit"),
+        ("ci", "1 running"),
         ("ci", "unknown"),
     ] {
         assert_feed(&chip(id, text), &format!("{id} {text:?}"));
@@ -731,13 +734,15 @@ fn each_chip_text_has_its_sections_own_form() {
         ("harnesses", "codex 81%"),
         ("lab", "2/4 active"),
         ("ci", "red"),
+        ("ci", "audit"),
+        ("ci", "running 12m"),
     ] {
         assert_no_feed(&chip(id, text), &format!("{text:?} on the {id} chip"));
     }
 }
 
 #[test]
-fn a_ci_section_has_rows_only_for_red_and_unknown_repos_and_counts_the_green_ones() {
+fn a_ci_section_has_rows_only_for_repos_that_are_not_green_and_counts_the_green_ones() {
     let ci = section(&full_feed_with(|_| {}), "ci");
     let with_row = |text: &str, tone: &str| {
         full_feed_with(|doc| {
@@ -747,6 +752,12 @@ fn a_ci_section_has_rows_only_for_red_and_unknown_repos_and_counts_the_green_one
     for (text, tone) in [
         ("red", "critical"),
         ("red", "warn"),
+        ("audit", "warn"),
+        ("running", "busy"),
+        ("running 12m", "busy"),
+        ("running 2h 5m, was green", "busy"),
+        ("running 1d, was red", "busy"),
+        ("running, was audit", "busy"),
         ("unknown", "muted"),
         ("unknown", "warn"),
     ] {
@@ -756,6 +767,14 @@ fn a_ci_section_has_rows_only_for_red_and_unknown_repos_and_counts_the_green_one
         ("green", "ok"),
         ("green", "muted"),
         ("red", "ok"),
+        ("audit", "critical"),
+        ("audit", "muted"),
+        ("audit bun", "warn"),
+        ("running", "warn"),
+        ("running", "ok"),
+        ("running lint", "busy"),
+        ("running 0m", "busy"),
+        ("running 12m, was unknown", "busy"),
         ("passing", "ok"),
         ("1 red", "critical"),
     ] {

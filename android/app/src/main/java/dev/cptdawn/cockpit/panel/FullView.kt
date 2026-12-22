@@ -887,7 +887,7 @@ private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<I
 
 /**
  * [section] with its count of green repos (CI's) as a quiet line under its rows: "31
- * others green" ("none green") under the red and unknown ones, "all 31 green" ("no repos watched")
+ * others green" ("none green") under the ones that are not, "all 31 green" ("no repos watched")
  * alone. Added after the feed's own rows, so their places (which Alerts light) stay as they are.
  */
 private fun withGreenCount(section: Section): Section {
