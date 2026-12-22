@@ -6,14 +6,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import dev.cptdawn.cockpit.stage.PageBar
+import dev.cptdawn.cockpit.stage.staged
 
 /**
  * Paging: a panel with more than its room holds shows it a page at a time, each page in turn for
@@ -46,20 +46,9 @@ fun <T> pagesOf(items: List<T>, perPage: Int): List<List<T>> {
  */
 @Composable
 fun PageMarker(page: Int, count: Int, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
-    val motion = LocalMotion.current
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Txt("${page + 1}/$count", style.copy(color = color))
-        Spacer(
-            Modifier.padding(start = 6.dp).width(PAGE_BAR.dp).height(2.dp).live {
-                val radius = CornerRadius(size.height / 2, size.height / 2)
-                onDrawBehind {
-                    drawRoundRect(color.copy(alpha = 0.18f), cornerRadius = radius)
-                    val millis = motion.hostMillis() ?: return@onDrawBehind
-                    val through = ((millis / 1000.0) % PAGE_SECONDS / PAGE_SECONDS).toFloat()
-                    drawRoundRect(color.copy(alpha = 0.7f), Offset.Zero, Size(size.width * through, size.height), radius)
-                }
-            },
-        )
+        Spacer(Modifier.padding(start = 6.dp).width(PAGE_BAR.dp).height(2.dp).staged(remember(color) { PageBar(PAGE_SECONDS, color) }))
     }
 }
 

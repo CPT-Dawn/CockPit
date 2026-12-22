@@ -58,6 +58,9 @@ pub struct Mic {
 pub struct Reading {
     pub output: Option<Output>,
     pub mic: Option<Mic>,
+    /// The source that carries what the default output plays, for the Pulse: its monitor, never a
+    /// mic. None without an output.
+    pub monitor: Option<String>,
     number: u64,
 }
 
@@ -215,12 +218,13 @@ fn about_sound(line: &str) -> bool {
 /// Reads the default output and the mic now, after any read under way on another thread.
 pub fn read() -> Reading {
     let mut reads = READS.lock().unwrap_or_else(|e| e.into_inner());
-    let output = output();
+    let (output, monitor) = output().unzip();
     let mic = mic();
     *reads += 1;
     Reading {
         output,
         mic,
+        monitor: monitor.flatten(),
         number: *reads,
     }
 }
@@ -296,19 +300,22 @@ pub fn set_mic_muted(muted: bool) -> Result<(), String> {
     result
 }
 
-/// The default output now; None without one, or when `wpctl` cannot say.
+/// The default output now, and its monitor's name; None without one, or when `wpctl` cannot say.
 /// Its name, volume and mute all come from one node: the default as `inspect` found it, by its id,
 /// even when the default changes between the two calls (which itself brings another read).
-fn output() -> Option<Output> {
+fn output() -> Option<(Output, Option<String>)> {
     let details = wpctl(&["inspect", DEFAULT_OUTPUT]).ok()?;
     let id = id_of(&details)?;
     let level = wpctl(&["get-volume", &id.to_string()]).ok()?;
     let (volume, muted) = level_of(&level)?;
-    Some(Output {
+    let output = Output {
         name: name_of(&details)?,
         volume,
         muted,
-    })
+    };
+    // PipeWire's Pulse server names an output's monitor after its node.
+    let monitor = property(&details, "node.name").map(|node| format!("{node}.monitor"));
+    Some((output, monitor))
 }
 
 /// What a sound Command sets, which the reading after it must show.
@@ -389,21 +396,23 @@ fn level_of(answer: &str) -> Option<(f64, bool)> {
 /// The output's name from `wpctl inspect`: its short name (`node.nick`, such as "Headphones"),
 /// else its description, else its node name.
 fn name_of(details: &str) -> Option<String> {
-    let property = |key: &str| {
-        details.lines().find_map(|line| {
-            let line = line.trim_start().trim_start_matches('*').trim_start();
-            let value = line
-                .strip_prefix(key)?
-                .trim_start()
-                .strip_prefix('=')?
-                .trim();
-            let value = value.strip_prefix('"')?.strip_suffix('"')?;
-            (!value.trim().is_empty()).then(|| value.trim().to_string())
-        })
-    };
     ["node.nick", "node.description", "node.name"]
         .into_iter()
-        .find_map(property)
+        .find_map(|key| property(details, key))
+}
+
+/// The property `key` in `wpctl inspect`'s answer; None when it is missing or blank.
+fn property(details: &str, key: &str) -> Option<String> {
+    details.lines().find_map(|line| {
+        let line = line.trim_start().trim_start_matches('*').trim_start();
+        let value = line
+            .strip_prefix(key)?
+            .trim_start()
+            .strip_prefix('=')?
+            .trim();
+        let value = value.strip_prefix('"')?.strip_suffix('"')?;
+        (!value.trim().is_empty()).then(|| value.trim().to_string())
+    })
 }
 
 /// Runs `wpctl` with `args` and returns what it printed; Err when it fails, or has not ended

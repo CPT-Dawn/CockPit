@@ -1,6 +1,5 @@
 package dev.cptdawn.cockpit.panel
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -8,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,6 +16,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -39,11 +38,13 @@ import dev.cptdawn.cockpit.Tone
 import dev.cptdawn.cockpit.clockText
 import dev.cptdawn.cockpit.criticalFirst
 import dev.cptdawn.cockpit.dateText
+import dev.cptdawn.cockpit.stage.Beacon
+import dev.cptdawn.cockpit.stage.PANE_RADIUS
+import dev.cptdawn.cockpit.stage.Pane
+import dev.cptdawn.cockpit.stage.Quiet
+import dev.cptdawn.cockpit.stage.staged
 import java.time.ZoneId
 import java.util.Locale
-
-/** Standby's frame rate cap: half the full view's, for a dim screen that mostly sits still. */
-const val STANDBY_FPS = 30
 
 /** Where Standby's blocks sit in the 1280x800 design space. */
 private object StandbyGrid {
@@ -74,19 +75,20 @@ private val glanceText = Type.title.copy(fontSize = 24.sp, fontFeatureSettings =
 private val glanceGlyph = Type.feedValue.copy(fontSize = 20.sp)
 
 /**
- * Standby, while the PC is idle or locked: the clock large, the factory's glances on glass tiles,
- * and the alerts; nothing else moves but the minutes and the alerts' breath, at most 30 times a
- * second. The window's brightness drops with it (see View).
+ * Standby, while the PC is idle or locked: the night side of a world, its horizon lit by a sun that
+ * stands where the hour puts it (see [dev.cptdawn.cockpit.stage.sun]), under the stars and the moon as
+ * they stand over the PC (see [dev.cptdawn.cockpit.stage.Firmament]). Over it all the clock, large, the
+ * factory's glances on glass tiles, and the alerts. It moves at the pace of a sky, at most 30 times
+ * a second, and the window's brightness drops with it (see View).
  */
 @Composable
 fun StandbyView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = ZoneId.systemDefault()) {
-    val motion = rememberMotion(telemetry, maxFps = STANDBY_FPS)
     val chips = readings.feed?.chips.orEmpty()
     val shown = if (chips.size > StandbyGrid.MAX_TILES) chips.take(StandbyGrid.MAX_TILES - 1) else chips
     val more = chips.size - shown.size
     val areas = remember(shown.size + more.coerceAtMost(1)) { tiles(shown.size + more.coerceAtMost(1)) }
-    CompositionLocalProvider(LocalMotion provides motion) {
-        DesignFrame(areas, accented = emptyList(), hostSeconds = readings.time.epochSecond, ambient = false) {
+    CompositionLocalProvider(LocalTelemetry provides telemetry) {
+        DesignFrame(emptyList(), hostSeconds = readings.time.epochSecond, time = localTime(readings, zone)) {
             Status(readings.presence, fansMax = readings.fans?.mode == FanMode.MAX, micLive = readings.sound?.mic?.recording == true, camera = readings.sound?.camera)
             StandbyClock(clockText(readings, zone), dateText(readings, zone))
             if (areas.isNotEmpty()) GlancesHeader(stale = readings.feed?.stale == true)
@@ -110,18 +112,9 @@ private fun Block(area: Area, alignment: Alignment = Alignment.TopStart, content
 /** Why the CockPit stands by, with a slow beacon so a dim screen still reads as alive. */
 @Composable
 private fun Status(presence: Presence, fansMax: Boolean, micLive: Boolean, camera: Camera?) {
-    val motion = LocalMotion.current
     Block(StandbyGrid.status) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Spacer(
-                Modifier.size(8.dp).live {
-                    onDrawBehind {
-                        val c = Offset(size.width / 2, size.height / 2)
-                        drawCircle(Palette.mint.copy(alpha = 0.18f + 0.22f * motion.breathe(4.8)), size.minDimension / 2, c)
-                        drawCircle(Palette.mint.copy(alpha = 0.85f), size.minDimension / 4, c)
-                    }
-                },
-            )
+        Row(Modifier.staged(Quiet), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.size(8.dp).staged(remember { Pane(radius = 4f, edge = Palette.mint, stroke = 8f, breath = 4.8f, halo = 10f) }))
             Spacer(Modifier.width(10.dp))
             Txt("STANDBY", Type.label.copy(color = Palette.mint.copy(alpha = 0.9f)))
             Txt("  ·  ", Type.label.copy(color = Palette.faint))
@@ -153,11 +146,11 @@ private fun StandbyClock(time: String, date: String) {
                 time,
                 standbyClock,
                 with(density) { Modifier.size(big.width("00:00").toDp(), big.inkHeight.toDp()) }.then(auditedText(time)),
-                color = Palette.text.copy(alpha = 0.92f),
-                alpha = { i -> if (i == 2) 0.6f else 1f },
+                color = Palette.text.copy(alpha = 0.94f),
+                glow = 0.3f,
             )
             Spacer(Modifier.height(30.dp))
-            Txt(date, Type.title.copy(color = Palette.dim, fontWeight = FontWeight.Light, letterSpacing = 0.04.em))
+            Txt(date, Type.title.copy(color = Palette.dim, fontWeight = FontWeight.Light, letterSpacing = 0.04.em), Modifier.staged(Quiet))
         }
     }
 }
@@ -181,7 +174,7 @@ private fun GlancesHeader(stale: Boolean) {
 @Composable
 private fun Hairline(modifier: Modifier, fadesTo: Alignment.Horizontal) {
     Spacer(
-        modifier.fillMaxHeight().still {
+        modifier.fillMaxHeight().drawWithCache {
             val lit = Palette.outline.copy(alpha = 0.2f)
             val line = Brush.horizontalGradient(if (fadesTo == Alignment.Start) listOf(Color.Transparent, lit) else listOf(lit, Color.Transparent))
             onDrawBehind { drawLine(line, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 1.dp.toPx()) }
@@ -194,16 +187,10 @@ private fun Hairline(modifier: Modifier, fadesTo: Alignment.Horizontal) {
 private fun GlanceTile(chip: Chip, area: Area) {
     val tone = chip.tone.color()
     Block(area) {
+        Spacer(Modifier.fillMaxSize().staged(TILE))
         Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Spacer(
-                    Modifier.size(7.dp).still {
-                        onDrawBehind {
-                            drawCircle(tone.copy(alpha = 0.25f), size.minDimension / 2 + 2.dp.toPx())
-                            drawCircle(tone)
-                        }
-                    },
-                )
+                Spacer(Modifier.size(7.dp).staged(remember(tone) { Pane(radius = 3.5f, edge = tone, stroke = 7f, halo = 7f) }))
                 Spacer(Modifier.width(8.dp))
                 Txt(chip.id.uppercase(Locale.ROOT), Type.label.copy(color = Palette.dim), shrink = true)
             }
@@ -219,8 +206,14 @@ private fun GlanceTile(chip: Chip, area: Area) {
 
 @Composable
 private fun MoreTile(count: Int, area: Area) {
-    Block(area, Alignment.Center) { Txt("+$count more", Type.body.copy(color = Palette.muted)) }
+    Block(area, Alignment.Center) {
+        Spacer(Modifier.fillMaxSize().staged(TILE))
+        Txt("+$count more", Type.body.copy(color = Palette.muted))
+    }
 }
+
+/** A tile's glass, over the world as well as the sky. */
+private val TILE = Pane(radius = PANE_RADIUS, fill = Color(0xFF16232F).copy(alpha = 0.62f), edge = Palette.outline.copy(alpha = 0.26f), glow = 0f)
 
 /** The alerts as pills, centred, as many lines as fit; all clear when there are none. */
 @Composable
@@ -229,7 +222,7 @@ private fun StandbyAlerts(alerts: List<Alert>, top: Float, turn: Long) {
     Block(area, Alignment.Center) {
         if (alerts.isEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AllClear(Modifier.size(34.dp))
+                Spacer(Modifier.size(34.dp).staged(remember { Beacon(Palette.mint) }))
                 Spacer(Modifier.width(12.dp))
                 Txt("ALL CLEAR", Type.reading.copy(color = Palette.mint.copy(alpha = 0.85f), letterSpacing = Type.label.letterSpacing))
             }

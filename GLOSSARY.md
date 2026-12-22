@@ -20,16 +20,36 @@ _Avoid_: server, agent, daemon, backend
 One message from the Host: the state the CockPit shows, complete in itself, so a missed one costs nothing.
 _Avoid_: update, event, payload, frame
 
+**Pulse**:
+One line of nine numbers from the Host, about 30 a second while music plays: how loud the PC's own output is in eight bands, and how hard a drum hits. The tablet's picture moves with it. It holds nothing else of the sound, and a missed one costs nothing.
+_Avoid_: beat (the Host's cadence), spectrum, audio stream, visualiser data
+
 **Link**:
-The one connection between the Host and the app, which carries Snapshots down and Commands up. The Host dials it through adb to the app, which listens on the tablet's loopback; the PC listens on no port for it.
+The one connection between the Host and the app, which carries Snapshots and Pulses down and Commands up. The Host dials it through adb to the app, which listens on the tablet's loopback; the PC listens on no port for it.
 _Avoid_: tunnel, socket
 
 **Alert**:
-A reading the CockPit calls out in its tone colour: on the full view as a glow on the thing it is about, on Standby in words. It is a critical bar-feed item, a Host threshold crossed, or the tablet's own battery running hot or unhealthy.
+A reading the CockPit calls out in its tone colour: on the full view as a glow on the thing it is about, on Standby in words. It is a critical bar-feed item, a Host threshold crossed, or the tablet's own battery running low, hot or unhealthy.
 _Avoid_: warning, notification, alarm
 
+**Windshield**:
+The top band of the full view, open sky with no glass over it: the eclipse (the CPU) in the middle, Memory's ocean and the GPU's giant beside it, and the network's and disks' streams at the edges. The glass panels under it are the **console**.
+_Avoid_: header, top bar, hero section
+
+**Stage**:
+What draws the light, the motion and every figure that counts, with OpenGL ES on a thread of its own, under the window that holds the words and takes the touch.
+_Avoid_: canvas, renderer (one class in it), background
+
+**Gas**:
+What the full view's sky is made of: a flow solved on the tablet, which the star's wind, the bytes in flight, a finger, the music and a knock on the desk push, and which carries their light along.
+_Avoid_: fluid, smoke, particles
+
+**Firmament**:
+The real sky over the PC that Standby shows: the stars, the constellations and the moon where they stand at the hour.
+_Avoid_: starfield (the full view's stars, which the ship flies past), background
+
 **Standby**:
-The dim view the CockPit shows while the PC is idle or locked: clock, glances and alerts only. It takes no touch.
+The dim view the CockPit shows while the PC is idle or locked: clock, glances and alerts only, over a planet's edge and the firmament. It takes no touch.
 _Avoid_: screensaver, sleep mode, idle screen
 
 **Command**:

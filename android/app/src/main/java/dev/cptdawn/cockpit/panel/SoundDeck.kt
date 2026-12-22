@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,17 +25,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -44,12 +40,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import dev.cptdawn.cockpit.AlbumGlow
 import dev.cptdawn.cockpit.CAMERA_CONTROL
 import dev.cptdawn.cockpit.Camera
-import dev.cptdawn.cockpit.AlbumGlow
 import dev.cptdawn.cockpit.Command
 import dev.cptdawn.cockpit.ControlState
-import dev.cptdawn.cockpit.described
 import dev.cptdawn.cockpit.LocalControls
 import dev.cptdawn.cockpit.Mic
 import dev.cptdawn.cockpit.OUTPUT_MUTE_CONTROL
@@ -59,11 +54,22 @@ import dev.cptdawn.cockpit.Screen
 import dev.cptdawn.cockpit.Telemetry
 import dev.cptdawn.cockpit.Track
 import dev.cptdawn.cockpit.VOLUME_CONTROL
+import dev.cptdawn.cockpit.described
+import dev.cptdawn.cockpit.stage.Aurora
+import dev.cptdawn.cockpit.stage.Bar
+import dev.cptdawn.cockpit.stage.Thumb
+import dev.cptdawn.cockpit.stage.World
+import dev.cptdawn.cockpit.stage.seedOf
+import dev.cptdawn.cockpit.stage.staged
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** The track's share of the deck, as layout E gives it: about 380 of its 942. */
-private val TRACK_ROOM = 366.dp
+/** The track's share of the deck, its world included. */
+private val TRACK_ROOM = 436.dp
+
+/** The square the song's world turns in, its moon's orbit included: as tall as the deck. */
+private val WORLD = 108.dp
 
 /** A fingertip: the speaker icon's touch target, and the slider's height. */
 private val TOUCH = 40.dp
@@ -93,11 +99,10 @@ fun SoundDeck(track: Track?, output: Output?, mic: Mic?, camera: Camera?, teleme
         else -> "Paused"
     }
     TrackGlow(telemetry.glow, lit = track?.colours?.isNotEmpty() == true)
-    Panel(Grid.deck, title = title, accent = if (track?.playing == true) Palette.mint else Palette.muted) {
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth().weight(1f)) {
-            TrackArea(track, telemetry, Modifier.width(TRACK_ROOM).fillMaxHeight())
-            Box(Modifier.padding(horizontal = 18.dp).width(1.dp).fillMaxHeight().still { onDrawBehind { drawRect(Palette.faint) } })
+    Panel(Grid.deck, title = null) {
+        Row(Modifier.fillMaxSize()) {
+            TrackArea(title, track, telemetry, Modifier.width(TRACK_ROOM).fillMaxHeight())
+            Box(Modifier.padding(horizontal = 18.dp, vertical = 6.dp).width(1.dp).fillMaxHeight().drawBehind { drawRect(Palette.faint) })
             OutputArea(output, Modifier.weight(1f).fillMaxHeight())
             if (mic != null) {
                 Spacer(Modifier.width(18.dp))
@@ -111,85 +116,28 @@ fun SoundDeck(track: Track?, output: Output?, mic: Mic?, camera: Camera?, teleme
     }
 }
 
-/** How finely [AlbumGlow.reach] is drawn across the deck. */
-private const val REACH_STOPS = 12
-
-/** The glow is drawn at this fraction of the deck's size and stretched: it is soft enough that nobody can tell. */
-private const val GLOW_SCALE = 0.25f
-
 /**
- * The glow behind the deck in the track's colours (see [AlbumGlow]): soft spots of each colour,
- * thinned over the Controls, inside the panel's rounded glass. Always there, so it fades out rather
- * than vanishing; [lit] while the Snapshot's track has colours.
- *
- * Each frame paints it into a small bitmap, masks and rounds it there, and draws that bitmap
- * stretched over the deck: one image a frame for the tablet's renderer, where masking it on screen
- * took an offscreen layer and a clip path every frame.
+ * The glow behind the deck in the track's colours (see [AlbumGlow]). Always there, so it fades out
+ * rather than vanishing; [lit] while the Snapshot's track has colours.
  */
 @Composable
 private fun TrackGlow(glow: AlbumGlow, lit: Boolean) {
-    val motion = LocalMotion.current
-    Spacer(
-        Modifier.at(Grid.deck).testTag("albumglow").then(if (lit) auditedMark("albumglow") else Modifier).live {
-            val w = (size.width * GLOW_SCALE).toInt().coerceAtLeast(1)
-            val h = (size.height * GLOW_SCALE).toInt().coerceAtLeast(1)
-            val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-            val painter = android.graphics.Canvas(bitmap)
-            val spotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-            val stops = IntArray(REACH_STOPS + 1) { i -> android.graphics.Color.argb((AlbumGlow.reach(i.toFloat() / REACH_STOPS) * 255).toInt(), 255, 255, 255) }
-            val reach = android.graphics.Paint().apply {
-                shader = android.graphics.LinearGradient(0f, 0f, w.toFloat(), 0f, stops, null, android.graphics.Shader.TileMode.CLAMP)
-                xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
-            }
-            // Everything outside the glass's rounded corners, cleared.
-            val corners = android.graphics.Path().apply {
-                val r = 12.dp.toPx() * GLOW_SCALE
-                addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), r, r, android.graphics.Path.Direction.CW)
-                fillType = android.graphics.Path.FillType.INVERSE_WINDING
-            }
-            val clear = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR) }
-            val image = bitmap.asImageBitmap()
-            val stretched = IntSize(size.width.toInt(), size.height.toInt())
-            onDrawBehind {
-                motion.frame()
-                val spots = glow.spots()
-                if (spots.isEmpty()) return@onDrawBehind
-                bitmap.eraseColor(0)
-                for (spot in spots) {
-                    val cx = spot.x * w
-                    val cy = spot.y * h
-                    val radius = (spot.radius * w).coerceAtLeast(0.5f)
-                    val color = Color(spot.color)
-                    spotPaint.shader = android.graphics.RadialGradient(
-                        cx, cy, radius,
-                        intArrayOf(color.copy(alpha = spot.alpha).toArgb(), color.copy(alpha = spot.alpha * 0.4f).toArgb(), 0),
-                        null, android.graphics.Shader.TileMode.CLAMP,
-                    )
-                    painter.drawCircle(cx, cy, radius, spotPaint)
-                }
-                painter.drawRect(0f, 0f, w.toFloat(), h.toFloat(), reach)
-                painter.drawPath(corners, clear)
-                // A bitmap changed since its last upload is uploaded again: a few kilobytes a frame.
-                bitmap.prepareToDraw()
-                drawImage(image, srcSize = IntSize(w, h), dstSize = stretched, filterQuality = FilterQuality.Low)
-            }
-        },
-    )
+    Spacer(Modifier.at(Grid.deck).testTag("albumglow").then(if (lit) auditedMark("albumglow") else Modifier).staged(remember(glow) { Aurora(glow) }))
 }
 
 /**
- * The track, its artists and album, and its playback bar; a dash with nothing playing. With a
+ * The track: its own world (see [World]), its title, artists and album, and its playback bar; a dash with nothing playing. With a
  * track it is a Control: a tap plays or pauses, a swipe left skips to the next track and a swipe
  * right goes back. With nothing playing a touch sends nothing. Pending, the title dims; a failed or
  * unanswered Command flashes it red.
  */
 @Composable
-private fun TrackArea(track: Track?, telemetry: Telemetry, modifier: Modifier) {
+private fun TrackArea(heading: String, track: Track?, telemetry: Telemetry, modifier: Modifier) {
     val controls = LocalControls.current
     val state = controls?.state(PLAYBACK_CONTROL) ?: ControlState.Idle
     // Read when the finger lifts, so a Snapshot that comes during a gesture does not end it.
     val current by rememberUpdatedState(track)
-    val touch = if (controls != null && LocalPass.current != Pass.STILL) {
+    val touch = if (controls != null) {
         Modifier.pointerInput(controls) {
             awaitEachGesture {
                 val down = awaitFirstDown()
@@ -221,21 +169,25 @@ private fun TrackArea(track: Track?, telemetry: Telemetry, modifier: Modifier) {
         }
     }
     val titleColor = if (track == null) Palette.muted else state.tint(Palette.dim) { Palette.text }
-    Column(modifier.testTag("track").semantics { stateDescription = described }.then(touch)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Equaliser(track?.playing == true, Modifier.size(20.dp, 18.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                NameTxt(track?.title ?: "—", Type.title.copy(color = titleColor))
-                Spacer(Modifier.height(4.dp))
-                val by = listOfNotNull(track?.artists?.joinToString(", ")?.ifEmpty { null }, track?.album).joinToString("  ·  ")
-                NameTxt(by.ifEmpty { if (track == null) "The PC's players are quiet" else "Unknown artist" }, Type.body)
-            }
+    Row(modifier.testTag("track").semantics { stateDescription = described }.then(touch), verticalAlignment = Alignment.CenterVertically) {
+        val seed = track?.let { seedOf(it.title, it.artists) } ?: QUIET_SEED
+        Spacer(Modifier.size(WORLD).staged(remember(telemetry, seed) { World(telemetry.glow, telemetry.playback, seed) }))
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Txt(heading.uppercase(Locale.ROOT), Type.label.copy(color = if (track?.playing == true) Palette.mint.copy(alpha = 0.9f) else Palette.muted))
+            Spacer(Modifier.weight(1f))
+            NameTxt(track?.title ?: "—", Type.title.copy(color = titleColor))
+            Spacer(Modifier.height(3.dp))
+            val by = listOfNotNull(track?.artists?.joinToString(", ")?.ifEmpty { null }, track?.album).joinToString("  ·  ")
+            NameTxt(by.ifEmpty { if (track == null) "The PC's players are quiet" else "Unknown artist" }, Type.body)
+            Spacer(Modifier.weight(1f))
+            PlaybackBar(telemetry.playback, track, Modifier.fillMaxWidth().height(14.dp))
         }
-        Spacer(Modifier.weight(1f))
-        PlaybackBar(telemetry.playback, Modifier.fillMaxWidth().height(14.dp))
     }
 }
+
+/** The world that hangs in the deck while nothing plays. */
+private const val QUIET_SEED = 0.42f
 
 /**
  * Whether [readings] show [command], sent while [touched] played, done. Any of them is done once
@@ -275,7 +227,7 @@ private fun OutputArea(output: Output?, modifier: Modifier) {
             Spacer(Modifier.width(10.dp))
             LiveText("$shown%", Type.value.copy(color = if (output.muted) Palette.muted else Palette.text), template = "100%", end = true)
         }
-        val touch = if (controls != null && LocalPass.current != Pass.STILL) {
+        val touch = if (controls != null) {
             Modifier.pointerInput(controls) {
                 fun percentAt(x: Float) = (x / size.width * 100).roundToInt().coerceIn(0, 100)
                 awaitEachGesture {
@@ -326,28 +278,12 @@ private fun OutputArea(output: Output?, modifier: Modifier) {
  */
 @Composable
 private fun Slider(level: Float, muted: Boolean, state: ControlState, modifier: Modifier) {
-    val motion = LocalMotion.current
     val color = state.tint(Palette.dim) { if (muted) Palette.muted else Palette.mint }
     val pending = state is ControlState.Pending
-    Box(
-        modifier
-            .still {
-                onDrawBehind {
-                    val y = size.height / 2
-                    drawLine(Palette.faint, Offset(0f, y), Offset(size.width, y), 4.dp.toPx(), StrokeCap.Round)
-                }
-            }
-            .live {
-                onDrawBehind {
-                    val y = size.height / 2
-                    val x = size.width * level.coerceIn(0f, 1f)
-                    drawLine(color.copy(alpha = 0.85f), Offset(0f, y), Offset(x, y), 4.dp.toPx(), StrokeCap.Round)
-                    val glow = if (pending) 0.35f + 0.5f * motion.breathe(1.2) else 1f
-                    drawCircle(Palette.deep, 8.dp.toPx(), Offset(x, y))
-                    drawCircle(color.copy(alpha = glow), 8.dp.toPx(), Offset(x, y), style = Stroke(2.dp.toPx()))
-                }
-            },
-    )
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Spacer(Modifier.fillMaxWidth().height(5.dp).staged(remember(level, color) { Bar(level = level, color = color, alpha = 0.9f, head = false) }))
+        Spacer(Modifier.fillMaxSize().staged(remember(level, color, pending) { Thumb(level, color, breath = if (pending) 1.2f else 0f) }))
+    }
 }
 
 /**
@@ -359,7 +295,7 @@ private fun Speaker(muted: Boolean) {
     val controls = LocalControls.current
     val state = controls?.state(OUTPUT_MUTE_CONTROL) ?: ControlState.Idle
     val described = state.described { if (muted) "muted" else "on" }
-    val touch = if (controls != null && LocalPass.current != Pass.STILL) {
+    val touch = if (controls != null) {
         Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
             controls.touch(OUTPUT_MUTE_CONTROL, Command.outputMute(!muted)) { it.sound?.output?.muted == !muted }
         }
@@ -374,7 +310,7 @@ private fun Speaker(muted: Boolean) {
             .semantics { stateDescription = described }
             .then(auditedMark(if (muted) "speaker:muted" else "speaker:on"))
             .then(touch)
-            .still {
+            .drawWithCache {
                 val body = Path()
                 onDrawBehind {
                     val u = size.minDimension / 24f
@@ -407,16 +343,15 @@ private fun Speaker(muted: Boolean) {
 /**
  * The camera switch: a tap turns the camera off for real, or on. It glows red and reads LIVE while
  * some app holds a video device open; off, its camera is crossed out. Pending, it dims and its
- * glyph breathes; a failed or unanswered Command flashes it red.
+ * edge breathes; a failed or unanswered Command flashes it red.
  */
 @Composable
 private fun CameraSwitch(camera: Camera, modifier: Modifier) {
     val controls = LocalControls.current
-    val motion = LocalMotion.current
     val state = controls?.state(CAMERA_CONTROL) ?: ControlState.Idle
     val live = camera.on && camera.inUse
     val described = state.described { if (live) "live" else if (camera.on) "on" else "off" }
-    val touch = if (controls != null && LocalPass.current != Pass.STILL) {
+    val touch = if (controls != null) {
         Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
             controls.touch(CAMERA_CONTROL, Command.camera(!camera.on)) { it.sound?.camera?.on == !camera.on }
         }
@@ -424,31 +359,17 @@ private fun CameraSwitch(camera: Camera, modifier: Modifier) {
         Modifier
     }
     val color = state.tint(Palette.muted) { if (live) Palette.crit else if (camera.on) Palette.dim else Palette.muted }
-    val pending = state is ControlState.Pending
     Column(
         modifier
             .testTag("camera")
             .semantics { stateDescription = described }
             .then(auditedMark(if (live) "camera:live" else if (camera.on) "camera:on" else "camera:off"))
             .then(touch)
-            .still {
-                onDrawBehind {
-                    // Red and steady while watched: a glow, never a strobe.
-                    if (live) drawRoundRect(Palette.crit.copy(alpha = 0.16f), cornerRadius = CornerRadius(12.dp.toPx()))
-                    drawRoundRect(if (live) Palette.crit.copy(alpha = 0.7f) else Palette.faint, cornerRadius = CornerRadius(12.dp.toPx()), style = Stroke(1.dp.toPx()))
-                }
-            },
+            .staged(switchPane(color, live = live, pending = state is ControlState.Pending, off = !camera.on)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            Modifier.size(TOUCH).live {
-                onDrawBehind {
-                    val glow = if (pending) 0.35f + 0.5f * motion.breathe(1.2) else 1f
-                    drawCamera(color.copy(alpha = glow), crossed = !camera.on)
-                }
-            },
-        )
+        Box(Modifier.size(TOUCH).drawBehind { drawCamera(color, crossed = !camera.on) })
         Txt(if (live) "LIVE" else if (camera.on) "ON" else "OFF", Type.label.copy(color = color))
     }
 }
@@ -456,7 +377,7 @@ private fun CameraSwitch(camera: Camera, modifier: Modifier) {
 /** Standby's small camera icon, shown while the camera is on: red while some app holds it. */
 @Composable
 fun CameraIcon(inUse: Boolean, modifier: Modifier = Modifier) {
-    Box(modifier.still { onDrawBehind { drawCamera(if (inUse) Palette.crit else Palette.amber, crossed = false) } })
+    Box(modifier.drawBehind { drawCamera(if (inUse) Palette.crit else Palette.amber, crossed = false) })
 }
 
 /** A camera glyph filling the square it is drawn in: a body with its lens, and a slash when [crossed] out. */

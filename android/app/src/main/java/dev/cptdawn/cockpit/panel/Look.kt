@@ -24,8 +24,6 @@ import dev.cptdawn.cockpit.pick
 object Palette {
     val void = Color(0xFF03060B)
     val deep = Color(0xFF0A1220)
-    val glassTop = Color(0xFF111C2B)
-    val glassBottom = Color(0xFF0A121D)
     val outline = Color(0xFF9AA9BC)
     val text = Color(0xFFE6EEF7)
     val dim = Color(0xFFA7B1C6)

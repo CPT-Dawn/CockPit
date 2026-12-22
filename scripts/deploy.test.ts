@@ -88,6 +88,7 @@ test("builds the release APK and installs it on the tablet named in the Host's c
   expect(lines("gradle")).toContain("args=:app:assembleRelease");
   expect(lines("adb")).toEqual([
     `-s ${SERIAL} install -r ${apk}`,
+    `-s ${SERIAL} shell cmd package compile -m speed -f dev.cptdawn.cockpit`,
     `-s ${SERIAL} shell am start -n dev.cptdawn.cockpit/.MainActivity`,
   ]);
 });

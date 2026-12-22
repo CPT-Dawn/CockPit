@@ -13,56 +13,56 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.State
+import dev.cptdawn.cockpit.BarFeed
 import dev.cptdawn.cockpit.Disk
+import dev.cptdawn.cockpit.Docket
 import dev.cptdawn.cockpit.Fans
+import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.Gpu
 import dev.cptdawn.cockpit.Network
 import dev.cptdawn.cockpit.Ram
-import dev.cptdawn.cockpit.BarFeed
-import dev.cptdawn.cockpit.Docket
-import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.Readout
-import dev.cptdawn.cockpit.Runners
 import dev.cptdawn.cockpit.Row as FeedRow
+import dev.cptdawn.cockpit.Runners
 import dev.cptdawn.cockpit.Screen
-import dev.cptdawn.cockpit.TabletBattery
 import dev.cptdawn.cockpit.Section
+import dev.cptdawn.cockpit.TabletBattery
 import dev.cptdawn.cockpit.Telemetry
 import dev.cptdawn.cockpit.Thresholds
 import dev.cptdawn.cockpit.Tone
@@ -74,9 +74,23 @@ import dev.cptdawn.cockpit.dateText
 import dev.cptdawn.cockpit.diskTotals
 import dev.cptdawn.cockpit.gib
 import dev.cptdawn.cockpit.rate
+import dev.cptdawn.cockpit.stage.Bar
+import dev.cptdawn.cockpit.stage.Chart
+import dev.cptdawn.cockpit.stage.Closings
+import dev.cptdawn.cockpit.stage.Figure
+import dev.cptdawn.cockpit.stage.Giant
+import dev.cptdawn.cockpit.stage.LocalStage
+import dev.cptdawn.cockpit.stage.Ocean
+import dev.cptdawn.cockpit.stage.PANE_RADIUS
+import dev.cptdawn.cockpit.stage.Pane
+import dev.cptdawn.cockpit.stage.Quiet
+import dev.cptdawn.cockpit.stage.Series
+import dev.cptdawn.cockpit.stage.Stream
+import dev.cptdawn.cockpit.stage.staged
 import dev.cptdawn.cockpit.uptime
 import dev.cptdawn.cockpit.waited
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -84,23 +98,25 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/** Where each panel sits in the 1280x800 design space: layout E's three rows (spec #52). */
+/**
+ * Where each panel sits in the 1280x800 design space: the windshield, open sky with the eclipse in
+ * its middle and a world and a stream on either side, over the console's two rows of glass.
+ */
 object Grid {
-    val cpu = Area(14f, 14f, 336f, 340f)
-    val gpu = Area(360f, 14f, 270f, 340f)
-    val memory = Area(640f, 14f, 260f, 340f)
-    val network = Area(910f, 14f, 356f, 165f)
-    val disks = Area(910f, 189f, 356f, 165f)
+    val network = Area(14f, 14f, 206f, 340f)
+    val memory = Area(230f, 14f, 232f, 340f)
+    val cpu = Area(472f, 14f, 336f, 340f)
+    val gpu = Area(818f, 14f, 232f, 340f)
+    val disks = Area(1060f, 14f, 206f, 340f)
     val docket = Area(14f, 364f, 470f, 284f)
     val harnesses = Area(494f, 364f, 250f, 284f)
     val factory = Area(754f, 364f, 250f, 284f)
     val ci = Area(1014f, 364f, 252f, 284f)
     val clock = Area(14f, 658f, 300f, 128f)
     val deck = Area(324f, 658f, 942f, 128f)
-    val all = listOf(cpu, gpu, memory, network, disks, docket, harnesses, factory, ci, clock, deck)
 
-    /** The hero panels, which wear corner brackets. */
-    val hero = listOf(cpu, gpu)
+    /** The panels under glass; the windshield's have none. */
+    val console = listOf(docket, harnesses, factory, ci, clock, deck)
 
     /** Where [spot] sits. */
     fun of(spot: Spot): Area =
@@ -119,30 +135,33 @@ object Grid {
 private const val GIB = 1_073_741_824.0
 
 /**
- * The full view, layout E: the PC's stats along the top (the reactor, the GPU and memory as twin
- * gauges, network over disks); the Docket, the harnesses, the factory and CI across the middle; the
- * clock and the sound deck at the foot, nearest the hand.
+ * The full view: a windshield over a console. Through the windshield, the CPU stands as a total
+ * eclipse, its corona made of the cores' loads; Memory's ocean and the GPU's ringed giant stand in
+ * its light, and the network's and the disks' bytes stream into it and out. On the console, the
+ * Docket, the harnesses, the factory and CI; at its foot, nearest the hand, the clock and the sound deck.
  *
  * No Alerts panel: an Alert lights what it is about (see [lights]), amber for a warning, red with a
  * halo when critical, and while anything is critical a faint red breathes along the screen's edge.
  * Standby still lists them in words. No glance chips here, by the owner's decision on #1 (made on
  * #6): the glances show on Standby only, and their critical ones reach this view as Alerts. Its
  * rich motion (data-driven plus calm ambient) is the owner's decision on #1 too (made on #7), in
- * place of "no distracting loops"; it stays burn-in safe and never strobes.
+ * place of "no distracting loops"; it stays burn-in safe and never strobes. An issue or pull request
+ * that closes sends a shooting star across the windshield.
  */
 @Composable
 fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = ZoneId.systemDefault()) {
-    val motion = rememberMotion(telemetry)
-    CompositionLocalProvider(LocalMotion provides motion) {
-        DesignFrame(Grid.all, accented = Grid.hero, hostSeconds = readings.time.epochSecond) {
-            // Each panel takes only its slice, so a Snapshot recomposes only what changed; the feed's
-            // clock is read only by its countdowns, so the feed itself recomposes only when it changes.
-            val now = rememberUpdatedState(readings.time)
-            val feed = remember(readings.feed) { readings.feed }
-            val called = readings.called
-            val lights = remember(called, feed) { lights(called, feed) }
+    // Each panel takes only its slice, so a Snapshot recomposes only what changed; the feed's
+    // clock is read only by its countdowns, so the feed itself recomposes only when it changes.
+    val now = rememberUpdatedState(readings.time)
+    val feed = remember(readings.feed) { readings.feed }
+    val called = readings.called
+    val lights = remember(called, feed) { lights(called, feed) }
+    CompositionLocalProvider(LocalTelemetry provides telemetry) {
+        DesignFrame(Grid.console, hostSeconds = readings.time.epochSecond, time = localTime(readings, zone), alarm = lights.edge) {
             // Panels with more than their room hold show it a page at a time, on the Host's clock.
             val turn = pageTurn(readings.time.epochSecond)
+            if (lights.edge) Spacer(Modifier.fillMaxSize().then(auditedMark("edge", contained = false)))
+            Streams(telemetry)
             PanelGlows(lights.panels)
             val limits = readings.thresholds
             CpuPanel(readings.cpuLoadPercent, readings.coreLoadPercent?.size ?: 0, readings.cpuTemperatureCelsius, limits, telemetry, readings.fans)
@@ -154,22 +173,49 @@ fun FullView(readings: Screen.Readings, telemetry: Telemetry, zone: ZoneId = Zon
             FeedPanels(feed, lights, now, readings.utcOffset ?: zone, telemetry, turn)
             ClockPanel(clockText(readings, zone), dateText(readings, zone), readings.uptimeSeconds, readings.tabletBattery)
             SoundDeck(readings.track, readings.sound?.output, readings.sound?.mic, readings.sound?.camera, telemetry)
-            if (lights.edge) EdgeLight()
+            ShootingStars(feed?.docket?.counts)
         }
     }
 }
 
-/** A smoked-glass panel's content box (the glass itself is baked), with its caption row. */
+/** The time of day where the PC is, which the sky follows. */
+internal fun localTime(readings: Screen.Readings, zone: ZoneId): LocalTime = readings.time.atZone(readings.utcOffset ?: zone).toLocalTime()
+
+/** The bytes in flight: the network's from the left, the disks' from the right, in their rates' own colours. */
+@Composable
+private fun Streams(telemetry: Telemetry) {
+    val streams = remember(telemetry) {
+        listOf(
+            Stream(telemetry.receive.glide, Palette.cyan, fromLeft = true, inward = true),
+            Stream(telemetry.transmit.glide, Palette.violet, fromLeft = true, inward = false),
+            Stream(telemetry.read.glide, Palette.cyan, fromLeft = false, inward = true),
+            Stream(telemetry.write.glide, Palette.violet, fromLeft = false, inward = false),
+        )
+    }
+    for (stream in streams) Spacer(Modifier.fillMaxSize().staged(stream))
+}
+
+/** Sends a shooting star for each issue or pull request that closes: mint for the owner's, cyan for the agents'. */
+@Composable
+private fun ShootingStars(counts: Docket.Counts?) {
+    val stage = LocalStage.current ?: return
+    val closings = remember { Closings() }
+    LaunchedEffect(counts) {
+        val closed = closings.heard(counts)
+        stage.meteors(closed.yours, Palette.mint)
+        stage.meteors(closed.agents, Palette.cyan)
+    }
+}
+
+/** A panel's content box, with its caption row; the stage draws the glass under it, where it has any. */
 @Composable
 fun Panel(area: Area, title: String?, accent: Color = Palette.mint, trailing: String? = null, marker: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val (audit, audited) = auditArea()
-    // In the still pass each panel records into a layer of its own, so a Snapshot that changes a
-    // reading re-records that panel and redraws its patch of the still layer, not the whole screen.
-    val own = if (LocalPass.current == Pass.STILL) Modifier.graphicsLayer() else Modifier
-    Column(Modifier.at(area).then(own).then(audited).padding(horizontal = 14.dp, vertical = 10.dp)) {
+    // Each panel records into a layer of its own, so a Snapshot that changes a reading re-records that panel alone.
+    Column(Modifier.at(area).graphicsLayer().then(audited).padding(horizontal = 14.dp, vertical = 10.dp)) {
         CompositionLocalProvider(LocalArea provides audit) {
             if (title != null) {
-                Row(Modifier.fillMaxWidth().height(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().height(14.dp).staged(Quiet), verticalAlignment = Alignment.CenterVertically) {
                     Txt(title.uppercase(Locale.ROOT), Type.label.copy(color = accent.copy(alpha = 0.9f)))
                     Spacer(Modifier.weight(1f))
                     if (trailing != null) Txt(trailing.uppercase(Locale.ROOT), Type.label.copy(color = Palette.muted))
@@ -187,7 +233,7 @@ fun Panel(area: Area, title: String?, accent: Color = Palette.mint, trailing: St
 @Composable
 private fun Caption(text: String, color: Color = Palette.dim, modifier: Modifier = Modifier) = Txt(text.uppercase(Locale.ROOT), Type.label.copy(color = color), modifier)
 
-// The top band.
+// The clock.
 
 @Composable
 private fun ClockPanel(time: String, date: String, uptimeSeconds: Long?, battery: TabletBattery?) {
@@ -199,7 +245,6 @@ private fun ClockPanel(time: String, date: String, uptimeSeconds: Long?, battery
                 time,
                 Type.clock,
                 with(density) { Modifier.padding(top = 6.dp).size(glyphs.width("00:00").toDp(), glyphs.inkHeight.toDp()) }.then(auditedText(time)),
-                alpha = { i -> if (i == 2) 0.7f else 1f },
             )
             // The tablet's battery beside the clock, level with its foot.
             if (battery != null) Box(Modifier.padding(start = 10.dp, bottom = 6.dp)) { BatteryIcon(battery) }
@@ -215,15 +260,16 @@ private fun ClockPanel(time: String, date: String, uptimeSeconds: Long?, battery
 }
 
 /**
- * The tablet's battery as an icon, no percentage: mint while it is fine, amber when warm, red when
- * hot or unhealthy (the tablet's own battery Alerts), with a bolt only while it charges.
+ * The tablet's battery as an icon, no percentage: filled to its level, mint while it is fine, amber
+ * when low or warm, red when nearly empty or unhealthy (the tablet's own battery Alerts), with a
+ * bolt only while it charges. With no level known it is only an outline.
  */
 @Composable
 private fun BatteryIcon(battery: TabletBattery) {
     val color = if (battery.tone == Tone.OK) Palette.mint else battery.tone.color()
-    val mark = "battery:" + battery.tone.name.lowercase(Locale.ROOT) + if (battery.charging) ":charging" else ""
+    val mark = "battery:" + battery.tone.name.lowercase(Locale.ROOT) + (battery.level?.let { ":$it" } ?: "") + if (battery.charging) ":charging" else ""
     Spacer(
-        Modifier.size(26.dp, 13.dp).then(auditedMark(mark)).still {
+        Modifier.size(26.dp, 13.dp).then(auditedMark(mark)).drawWithCache {
             val hair = 1.2.dp.toPx()
             val nub = 2.5.dp.toPx()
             val body = Size(size.width - nub - hair, size.height - hair)
@@ -242,9 +288,10 @@ private fun BatteryIcon(battery: TabletBattery) {
             }
             onDrawBehind {
                 drawRoundRect(color.copy(alpha = 0.9f), topLeft = Offset(hair / 2, hair / 2), size = body, cornerRadius = corner, style = Stroke(hair))
-                drawRoundRect(color.copy(alpha = 0.85f), topLeft = Offset(inset, inset), size = Size(body.width + hair - 2 * inset, body.height + hair - 2 * inset), cornerRadius = CornerRadius(1.dp.toPx()))
+                drawRoundRect(color.copy(alpha = 0.85f), topLeft = Offset(inset, inset), size = Size((body.width + hair - 2 * inset) * (battery.level ?: 0) / 100f, body.height + hair - 2 * inset), cornerRadius = CornerRadius(1.dp.toPx()))
                 drawRoundRect(color.copy(alpha = 0.9f), topLeft = Offset(size.width - nub, size.height * 0.3f), size = Size(nub, size.height * 0.4f), cornerRadius = CornerRadius(1.dp.toPx()))
-                if (battery.charging) drawPath(bolt, Palette.void)
+                // Dark on the fill; on an emptier battery, where it lies over the glass, light.
+                if (battery.charging) drawPath(bolt, if ((battery.level ?: 0) >= 60) Palette.void else Palette.text)
             }
         },
     )
@@ -367,26 +414,14 @@ private fun DocketGroup(caption: String, total: Int, parts: List<String>, accent
  */
 @Composable
 private fun SplitBar(yours: List<Int>, agents: Int, fade: Float) {
-    val parts = yours.mapIndexed { i, n -> n to Palette.mint.copy(alpha = SHADES[i]) } + (agents to Palette.cyan.copy(alpha = SHADES[1]))
+    val parts = (yours.mapIndexed { i, n -> Triple(n, Palette.mint, SHADES[i]) } + Triple(agents, Palette.cyan, SHADES[1])).filter { it.first > 0 }
     val name = "docket:bar:" + yours.joinToString(",") + ":" + agents
-    Spacer(
-        Modifier.fillMaxWidth().height(6.dp).then(auditedMark(name)).still {
-            val gap = 2.dp.toPx()
-            val corner = CornerRadius(3.dp.toPx())
-            val shown = parts.filter { it.first > 0 }
-            val total = shown.sumOf { it.first }.toFloat()
-            onDrawBehind {
-                drawRoundRect(Palette.faint, cornerRadius = corner)
-                val room = size.width - gap * (shown.size - 1).coerceAtLeast(0)
-                var x = 0f
-                for ((n, color) in shown) {
-                    val w = room * n / total
-                    drawRoundRect(color.copy(alpha = color.alpha * fade), topLeft = Offset(x, 0f), size = Size(w, size.height), cornerRadius = corner)
-                    x += w + gap
-                }
-            }
-        },
-    )
+    Row(Modifier.fillMaxWidth().height(6.dp).then(auditedMark(name)), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (parts.isEmpty()) Spacer(Modifier.fillMaxSize().staged(remember { Bar(color = Palette.mint) }))
+        for ((n, color, shade) in parts) {
+            Spacer(Modifier.weight(n.toFloat()).fillMaxHeight().staged(remember(color, shade, fade) { Bar(level = 1f, color = color, alpha = shade * fade, groove = false, head = false) }))
+        }
+    }
 }
 
 /** Each part's shade, strongest first: Yours' triage, build and review. Agents' one part takes the middle one. */
@@ -404,125 +439,68 @@ private fun chipLabels(repos: List<String>): List<String> {
 
 /**
  * One of the busiest repos, as wide as the panel: its [label] ([chipLabels]), then its Yours and
- * Agents' counts, each [countWidth] wide. The tile fills from its start like a bar, Yours' share in
- * mint then Agents' in cyan, as far as its counts are of [most], the busiest repo's; the fill takes
- * no room of its own, so a long label still wraps rather than being cut.
+ * Agents' counts, each [countWidth] wide. A bar runs along its foot, Yours' share in mint
+ * then Agents' in cyan, as far as its counts are of [most], the busiest repo's; it takes no room
+ * of its own, so a long label still wraps rather than being cut.
  */
 @Composable
 private fun RepoTile(repo: Docket.Repo, label: String, most: Int, countWidth: Dp, fade: Float, modifier: Modifier) {
-    Row(
-        modifier.fillMaxWidth().then(auditedMark("docket:repo:" + repo.repo + ":" + repo.yours + ":" + repo.agents)).still {
-            val corner = CornerRadius(4.dp.toPx())
-            val edge = 2.dp.toPx()
-            val shape = Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, size.height, corner)) }
-            onDrawBehind {
-                drawRoundRect(Palette.faint.copy(alpha = 0.6f), cornerRadius = corner)
-                if (most <= 0) return@onDrawBehind
-                val yours = size.width * repo.yours / most
-                val agents = size.width * repo.agents / most
-                // Inside the tile's rounded corners: a faint wash under the words, and a bright line along its foot.
-                clipPath(shape) {
-                    for ((from, width, color) in listOf(Triple(0f, yours, Palette.mint), Triple(yours, agents, Palette.cyan))) {
-                        if (width <= 0f) continue
-                        drawRect(color.copy(alpha = 0.10f * fade), topLeft = Offset(from, 0f), size = Size(width, size.height))
-                        drawRect(color.copy(alpha = 0.75f * fade), topLeft = Offset(from, size.height - edge), size = Size(width, edge))
-                    }
-                }
-            }
-        }.padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Txt(label, Type.small.copy(color = Palette.dim.copy(alpha = fade)), Modifier.weight(1f), lines = 3)
-        Spacer(Modifier.width(10.dp))
-        Txt(repo.yours.toString(), Type.small.copy(color = Palette.mint.copy(alpha = fade), textAlign = TextAlign.End), Modifier.width(countWidth))
-        Spacer(Modifier.width(10.dp))
-        Txt(repo.agents.toString(), Type.small.copy(color = Palette.cyan.copy(alpha = fade), textAlign = TextAlign.End), Modifier.width(countWidth))
+    Box(modifier.fillMaxWidth().then(auditedMark("docket:repo:" + repo.repo + ":" + repo.yours + ":" + repo.agents))) {
+        Spacer(Modifier.matchParentSize().staged(remember { Pane(radius = 7f, fill = Palette.faint.copy(alpha = 0.34f), edge = Palette.outline.copy(alpha = 0.12f), glow = 0f) }))
+        if (most > 0) {
+            val yours = repo.yours.toFloat() / most
+            val all = (repo.yours + repo.agents).toFloat() / most
+            val foot = Modifier.align(Alignment.BottomStart).padding(horizontal = 6.dp).fillMaxWidth().height(2.5.dp)
+            if (repo.yours > 0) Spacer(foot.staged(remember(yours, fade) { Bar(level = yours, color = Palette.mint, alpha = fade, groove = false, head = false) }))
+            if (repo.agents > 0) Spacer(foot.staged(remember(yours, all, fade) { Bar(from = yours, level = all, color = Palette.cyan, alpha = fade, groove = false, head = false) }))
+        }
+        Row(Modifier.fillMaxWidth().align(Alignment.CenterStart).padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(label, Type.small.copy(color = Palette.text.copy(alpha = 0.86f * fade)), Modifier.weight(1f), lines = 3)
+            Spacer(Modifier.width(10.dp))
+            Txt(repo.yours.toString(), Type.small.copy(color = Palette.mint.copy(alpha = fade), textAlign = TextAlign.End), Modifier.width(countWidth))
+            Spacer(Modifier.width(10.dp))
+            Txt(repo.agents.toString(), Type.small.copy(color = Palette.cyan.copy(alpha = fade), textAlign = TextAlign.End), Modifier.width(countWidth))
+        }
     }
 }
 
 // The Alerts' glows.
 
-/** Each lit panel's edge in its tone: amber for a warning, red with a halo when critical. Still: it changes only with the Alerts. */
+/** Each lit panel's edge in its tone: amber for a warning, red in a wider light that breathes when critical. */
 @Composable
 private fun PanelGlows(panels: Map<Spot, Tone>) {
     for ((spot, tone) in panels) {
-        val color = tone.color()
         val critical = tone == Tone.CRITICAL
-        Spacer(
-            Modifier.at(Grid.of(spot)).then(auditedMark("glow:" + spot.name.lowercase(Locale.ROOT) + ":" + tone.name.lowercase(Locale.ROOT), contained = false)).still {
-                val radius = 12.dp.toPx()
-                val edge = 1.5.dp.toPx()
-                onDrawBehind {
-                    if (critical) {
-                        // Wider, fainter strokes outside the edge stand in for a halo, which 8.1 cannot blur cheaply.
-                        for ((grow, alpha) in HALO) {
-                            val g = grow.dp.toPx()
-                            drawRoundRect(color.copy(alpha = alpha), topLeft = Offset(-g / 2, -g / 2), size = Size(size.width + g, size.height + g), cornerRadius = CornerRadius(radius + g / 2), style = Stroke(g / 2))
-                        }
-                    }
-                    drawRoundRect(color.copy(alpha = if (critical) 0.85f else 0.7f), topLeft = Offset(edge / 2, edge / 2), size = Size(size.width - edge, size.height - edge), cornerRadius = CornerRadius(radius), style = Stroke(edge))
-                }
-            },
-        )
+        val pane = remember(tone) { Pane(radius = PANE_RADIUS, edge = tone.color().copy(alpha = if (critical) 0.9f else 0.6f), stroke = 1.5f, breath = if (critical) 5f else 0f, halo = if (critical) 26f else 14f) }
+        Spacer(Modifier.at(Grid.of(spot)).then(auditedMark("glow:" + spot.name.lowercase(Locale.ROOT) + ":" + tone.name.lowercase(Locale.ROOT), contained = false)).staged(pane))
     }
 }
 
-/** A critical panel's halo: how much wider than the panel each stroke stands, in dp, and how strong. */
-private val HALO = listOf(16f to 0.05f, 9f to 0.08f, 4f to 0.14f)
+// The windshield.
 
-/** How far in from the screen's edge its light fades out, in design dp. */
-private const val EDGE_BAND = 28f
-
-/** A faint red breathing along the screen's edge while anything is critical (see [edgeGlow]); only it moves, in the live pass. */
-@Composable
-private fun EdgeLight() {
-    val motion = LocalMotion.current
-    Spacer(
-        Modifier.fillMaxSize().then(auditedMark("edge", contained = false)).live {
-            val band = EDGE_BAND.dp.toPx()
-            val red = Palette.crit
-            val top = Brush.verticalGradient(listOf(red, Color.Transparent), startY = 0f, endY = band)
-            val bottom = Brush.verticalGradient(listOf(Color.Transparent, red), startY = size.height - band, endY = size.height)
-            val left = Brush.horizontalGradient(listOf(red, Color.Transparent), startX = 0f, endX = band)
-            val right = Brush.horizontalGradient(listOf(Color.Transparent, red), startX = size.width - band, endX = size.width)
-            onDrawBehind {
-                val alpha = edgeGlow(motion.seconds())
-                drawRect(top, size = Size(size.width, band), alpha = alpha)
-                drawRect(bottom, topLeft = Offset(0f, size.height - band), size = Size(size.width, band), alpha = alpha)
-                drawRect(left, size = Size(band, size.height), alpha = alpha)
-                drawRect(right, topLeft = Offset(size.width - band, 0f), size = Size(band, size.height), alpha = alpha)
-            }
-        },
-    )
-}
-
-// The instruments band.
-
-/** A hero number drawn from its glide, so the figure and the instrument can never disagree. */
+/** A hero number written from its glide, so the figure and the instrument can never disagree. */
 @Composable
 private fun HeroNumber(glide: Glide, scale: Float, shown: String, modifier: Modifier = Modifier) {
-    val motion = LocalMotion.current
     val digits = rememberGlyphs(Type.hero)
     val unit = rememberGlyphs(Type.heroUnit)
     val density = LocalDensity.current
-    val gap = with(density) { HERO_UNIT_GAP.toPx() }
-    val width = heroWidth(digits, unit, gap)
-    Box(
-        with(density) { modifier.size(width.toDp(), digits.inkHeight.toDp()) }
-            .then(auditedText(shown))
-            .live {
-                onDrawBehind {
-                    // The figure follows its glide frame by frame only while the glide moves.
-                    motion.beat()
-                    if (glide.moving) motion.frame()
-                    val n = if (shown.startsWith("--")) "--" else Math.round(glide.value * scale).coerceIn(0, 100).toString()
-                    val w = digits.width(n) + gap + unit.width("%")
-                    val x = (size.width - w) / 2
-                    digits.drawInk(this, n, x, 0f, Palette.text)
-                    unit.draw(this, "%", x + digits.width(n) + gap, digits.inkBaseline - unit.of('%').firstBaseline, Palette.dim)
-                }
-            },
-    )
+    val width = heroWidth(digits, unit, with(density) { HERO_UNIT_GAP.toPx() })
+    val known = !shown.startsWith("--")
+    val figure = remember(glide, scale, known, density) {
+        Figure(
+            text = { if (known) Math.round(glide.value * scale).coerceIn(0, 100).toString() + " %" else "-- %" },
+            face = Type.hero.face(),
+            baseline = digits.inkBaseline / density.density,
+            color = Palette.text,
+            align = TextAlign.Center,
+            unit = Type.heroUnit.face(),
+            unitColor = Palette.dim,
+            gap = HERO_UNIT_GAP.value,
+            glow = 0.45f,
+            moving = { known && glide.moving },
+        )
+    }
+    Spacer(with(density) { modifier.size(width.toDp(), digits.inkHeight.toDp()) }.then(auditedText(shown)).staged(figure))
 }
 
 /** Between a hero number and its "%". */
@@ -538,13 +516,13 @@ private fun CpuPanel(loadPercent: Double?, cores: Int, temperatureCelsius: Doubl
     // The Host's own alert thresholds, so the gauge turns as the CPU's alert does.
     val heat = remember(limits.cpuWarnCelsius, limits.cpuCriticalCelsius) { limits.cpuHeat() }
     val heatTone = heat.tone(temperatureCelsius)
-    val tone by rememberUpdatedState(heatTone)
     Panel(Grid.cpu, title = "CPU", trailing = if (cores > 0) "$cores cores" else "cores --") {
         val room = rememberReadoutRoom()
         val density = LocalDensity.current
         // A PC with fan control ends the panel in its CPU fan's bay.
         val dial = if (fans == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth().weight(1f)
-        Reactor({ telemetry.cores }, cores, telemetry.cpu.glide, telemetry.cpuTemperature.glide, { tone }, dial, room = with(density) { room.radius.toDp() }) { free ->
+        val loads = remember(telemetry) { { telemetry.cores } }
+        Reactor(loads, telemetry.cpu.glide, telemetry.cpuTemperature.glide, heatTone, dial, room = with(density) { room.radius.toDp() }) { free ->
             // The GPU's readout at the GPU's size, with its temperature trace, set where it sits widest in the free circle.
             val shift = remember(room, free, density) { with(density) { room.shift(free.toPx()).toDp() } }
             LoadReadout(telemetry.cpu, loadPercent, telemetry.cpuTemperature, temperatureCelsius, heatTone, "cpu-temperature", Modifier.offset(y = shift))
@@ -649,17 +627,19 @@ private fun Temperature(reading: dev.cptdawn.cockpit.Reading, celsiusNow: Double
 /** A temperature's last five minutes as a slim line under its readout, scaled to the range it moved in; [name] marks it for a test's audit. */
 @Composable
 private fun TemperatureTrace(reading: dev.cptdawn.cockpit.Reading, name: String) {
-    val series = remember(reading) { listOf(Series(reading.history, reading.glide, Palette.cyan.copy(alpha = 0.7f))) }
     val history = reading.history
-    Graph(
-        series,
-        scale = { max(history.max().orZero() + 2f, history.min().orZero() + 6f) },
-        modifier = Modifier.width(TRACE_WIDTH).height(TRACE_HEIGHT).then(auditedMark("trace:$name")),
-        floor = { history.min().orZero() - 2f },
-        fill = false,
-        grid = false,
-        dot = false,
-    )
+    val chart = remember(reading) {
+        Chart(
+            listOf(Series(history, reading.glide, Palette.cyan)),
+            top = { max(history.max().orZero() + 2f, history.min().orZero() + 6f) },
+            floor = { history.min().orZero() - 2f },
+            fill = false,
+            grid = false,
+            dot = false,
+            width = 1.4f,
+        )
+    }
+    Spacer(Modifier.width(TRACE_WIDTH).height(TRACE_HEIGHT).then(auditedMark("trace:$name")).staged(chart))
 }
 
 private fun Float.orZero() = if (isNaN()) 0f else this
@@ -670,10 +650,10 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry, fans: 
     val heatTone = heat.tone(gpu?.temperatureCelsius)
     Panel(Grid.gpu, title = "GPU", accent = Palette.violet, trailing = if (gpu == null) "none" else null) {
         Box(Modifier.fillMaxWidth().height(GAUGE), contentAlignment = Alignment.Center) {
-            ArcGauge(telemetry.gpu.glide, Palette.violet, Modifier.fillMaxSize())
+            Spacer(Modifier.requiredSize(Grid.gpu.width.dp, GAUGE).staged(remember(telemetry) { Giant(telemetry.gpu.glide, Palette.violet) }))
             LoadReadout(telemetry.gpu, gpu?.loadPercent, telemetry.gpuTemperature, gpu?.temperatureCelsius, heatTone, "gpu-temperature")
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+        Row(Modifier.fillMaxWidth().staged(Quiet), verticalAlignment = Alignment.Bottom) {
             Caption("VRAM", modifier = Modifier.padding(bottom = 2.dp))
             Spacer(Modifier.weight(1f))
             val total = gpu?.vramTotalBytes
@@ -688,27 +668,31 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry, fans: 
             )
         }
         Spacer(Modifier.height(6.dp))
-        MeterBar(telemetry.vram.glide, { Palette.cyan }, Modifier.fillMaxWidth().height(6.dp))
+        MeterBar(telemetry.vram.glide, Palette.cyan, Modifier.fillMaxWidth().height(5.dp))
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth()) {
-            Caption("CPU", Palette.mint, Modifier.padding(end = 6.dp))
-            Caption("cores", Palette.mint.copy(alpha = 0.5f), Modifier.padding(end = 6.dp))
-            Caption("GPU", Palette.violet, Modifier.padding(end = 6.dp))
+        Row(Modifier.fillMaxWidth().staged(Quiet)) {
+            Caption("CPU", Palette.mint, Modifier.padding(end = 8.dp))
+            Caption("GPU", Palette.violet, Modifier.padding(end = 8.dp))
             Caption("VRAM", Palette.cyan)
             Spacer(Modifier.weight(1f))
             Caption("5 min", Palette.muted)
         }
         Spacer(Modifier.height(6.dp))
-        val series = remember(telemetry) {
-            listOf(
-                Series(telemetry.vram.history, telemetry.vram.glide, Palette.cyan.copy(alpha = 0.8f)),
-                Series(telemetry.cpu.history, telemetry.cpu.glide, Palette.mint),
-                Series(telemetry.gpu.history, telemetry.gpu.glide, Palette.violet),
+        val chart = remember(telemetry) {
+            Chart(
+                listOf(
+                    Series(telemetry.vram.history, telemetry.vram.glide, Palette.cyan),
+                    Series(telemetry.cpu.history, telemetry.cpu.glide, Palette.mint),
+                    Series(telemetry.gpu.history, telemetry.gpu.glide, Palette.violet),
+                ),
+                top = { 1f },
+                // Behind the CPU's line, a haze as wide as the cores spread.
+                band = { telemetry.coreHistories },
+                bandColor = Palette.mint.copy(alpha = 0.16f),
+                fill = false,
             )
         }
-        // Behind the CPU's line, each core's own, faint: together a haze as wide as the cores spread.
-        val cores = remember(telemetry) { Haze({ telemetry.coreHistories }, Palette.mint.copy(alpha = 0.16f)) }
-        Graph(series, { 1f }, Modifier.fillMaxWidth().weight(1f), haze = cores, fill = false)
+        Spacer(Modifier.fillMaxWidth().weight(1f).staged(chart))
         if (fans != null) {
             Spacer(Modifier.height(4.dp))
             FanBay("gpu", fans.gpuRpm, fans, Palette.violet)
@@ -717,11 +701,11 @@ private fun GpuPanel(gpu: Gpu?, limits: Thresholds, telemetry: Telemetry, fans: 
 }
 
 /** The height of the GPU's and memory's gauges, so the twins line up. */
-private val GAUGE: Dp = 186.dp
+private val GAUGE: Dp = 170.dp
 
 /**
- * RAM as the GPU's twin: a gauge of the share in use with what that is in GiB, then what is still
- * available, and the last five minutes. It turns amber where the Host's RAM alert arises.
+ * RAM as the GPU's twin: an ocean as deep as the share in use, with what that is in GiB, then what
+ * is still available, and the last five minutes. It turns amber where the Host's RAM alert arises.
  */
 @Composable
 private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
@@ -730,7 +714,7 @@ private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
     val total = ram?.totalBytes
     Panel(Grid.memory, title = "Memory", trailing = total?.let { gib(it) + " GiB total" } ?: "total --") {
         Box(Modifier.fillMaxWidth().height(GAUGE), contentAlignment = Alignment.Center) {
-            ArcGauge(telemetry.ram.glide, ramColor, Modifier.fillMaxSize())
+            Spacer(Modifier.requiredSize(Grid.memory.width.dp, GAUGE).staged(remember(telemetry, ramColor) { Ocean(telemetry.ram.glide, ramColor) }))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 HeroNumber(telemetry.ram.glide, 100f, percentText(ram?.let { it.usedBytes * 100.0 / it.totalBytes.coerceAtLeast(1) }))
                 Caption("In use", Palette.muted)
@@ -741,12 +725,13 @@ private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
                     { Readout(gib(it.toLong()), "GiB") },
                     Readout("000.0", "GiB"),
                     Type.value,
-                    color = ramColor,
+                    color = Palette.text,
+                    unitColor = Palette.text.copy(alpha = 0.72f),
                     align = TextAlign.Center,
                 )
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+        Row(Modifier.fillMaxWidth().staged(Quiet), verticalAlignment = Alignment.Bottom) {
             Caption("Available", modifier = Modifier.padding(bottom = 2.dp))
             Spacer(Modifier.weight(1f))
             Counter(
@@ -760,24 +745,23 @@ private fun MemoryPanel(ram: Ram?, limits: Thresholds, telemetry: Telemetry) {
             )
         }
         Spacer(Modifier.height(6.dp))
-        MeterBar(telemetry.ram.glide, { ramColor }, Modifier.fillMaxWidth().height(6.dp), sheenPhase = -0.3f)
+        MeterBar(telemetry.ram.glide, ramColor, Modifier.fillMaxWidth().height(5.dp))
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().staged(Quiet)) {
             Caption("RAM in use", ramColor)
             Spacer(Modifier.weight(1f))
             Caption("5 min", Palette.muted)
         }
         Spacer(Modifier.height(6.dp))
-        val ramSeries = remember(telemetry, ramColor) { listOf(Series(telemetry.ram.history, telemetry.ram.glide, ramColor)) }
-        Graph(ramSeries, { 1f }, Modifier.fillMaxWidth().weight(1f))
+        Spacer(Modifier.fillMaxWidth().weight(1f).staged(remember(telemetry, ramColor) { Chart(listOf(Series(telemetry.ram.history, telemetry.ram.glide, ramColor)), top = { 1f }) }))
     }
 }
 
 /** The value at the top of a rate graph, counting as the graph's [scale] eases, so the label always tells the graph's own top. */
 @Composable
-private fun ScaleLabel(scale: Glide) {
+private fun ScaleLabel(scale: Glide, target: Float) {
     fun top(value: Float) = rate(value.toDouble()).let { Readout("max " + it.number, it.unit) }
-    Counter(scale, top(scale.target), ::top, Readout("max 00.0", "MB/s"), Type.small, Type.small, align = TextAlign.End)
+    Counter(scale, top(target), ::top, Readout("max 00.0", "MB/s"), Type.small, Type.small, align = TextAlign.End)
 }
 
 /** One of a pair of rates a [RatePanel] shows: its caption, its colour, and the Snapshot's own number. */
@@ -785,37 +769,36 @@ private class Flow(val caption: String, val color: Color, val reading: dev.cptda
 
 /**
  * Two rates and their last five minutes: network down and up, or disk read and write. The rates
- * stand on the left, counting as they glide; the graph takes the rest, scaled to [scale].
+ * stand one over the other, counting as they glide; the chart takes the rest, scaled to [scale].
  */
 @Composable
 private fun RatePanel(area: Area, title: String, scale: Glide, first: Flow, second: Flow) {
-    Panel(area, title = title, marker = { ScaleLabel(scale) }) {
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth().weight(1f)) {
-            Column(Modifier.width(RATE_COLUMN).fillMaxHeight(), verticalArrangement = Arrangement.SpaceEvenly) {
-                RateReading(first)
-                RateReading(second)
-            }
-            Spacer(Modifier.width(12.dp))
-            val io = remember(first.reading, second.reading) { listOf(Series(first.reading.history, first.reading.glide, first.color), Series(second.reading.history, second.reading.glide, second.color)) }
-            Graph(io, { scale.value }, Modifier.weight(1f).fillMaxHeight())
+    // Read here, which every Snapshot recomposes: the glide itself is no Compose state.
+    val target = scale.target
+    Panel(area, title = title, marker = { ScaleLabel(scale, target) }) {
+        Spacer(Modifier.height(16.dp))
+        RateReading(first)
+        Spacer(Modifier.height(16.dp))
+        RateReading(second)
+        Spacer(Modifier.height(18.dp))
+        val chart = remember(first.reading, second.reading, scale) {
+            Chart(listOf(Series(first.reading.history, first.reading.glide, first.color), Series(second.reading.history, second.reading.glide, second.color)), top = { scale.value })
         }
+        Spacer(Modifier.fillMaxWidth().weight(1f).staged(chart))
+        Spacer(Modifier.height(6.dp))
     }
 }
 
-/** How wide a [RatePanel]'s rates stand. */
-private val RATE_COLUMN: Dp = 104.dp
-
 @Composable
 private fun RateReading(flow: Flow) {
-    Column {
+    Column(Modifier.staged(Quiet)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.size(10.dp, 2.dp).drawBehind { drawRect(flow.color) })
+            Spacer(Modifier.size(10.dp, 2.dp).staged(remember(flow.color) { Bar(level = 1f, color = flow.color, groove = false, head = false) }))
             Spacer(Modifier.width(6.dp))
             Caption(flow.caption, flow.color)
         }
         Spacer(Modifier.height(3.dp))
-        Counter(flow.reading.glide, rate(flow.bytesPerSecond), { rate(it.toDouble()) }, Readout("00.0", "MB/s"), Type.reading)
+        Counter(flow.reading.glide, rate(flow.bytesPerSecond), { rate(it.toDouble().coerceAtLeast(0.0)) }, Readout("00.0", "MB/s"), Type.reading)
     }
 }
 
@@ -1182,43 +1165,19 @@ private const val SLOT_PIPS = 20
  */
 @Composable
 private fun Slots(runners: Runners, fade: Float) {
-    Spacer(
-        Modifier.fillMaxWidth().height(ROW).then(auditedMark("ci:slots:" + runners.busy + ":" + runners.idle + ":" + runners.away)).still {
-            val tall = 8.dp.toPx()
-            val gap = 3.dp.toPx()
-            val hair = 1.dp.toPx()
-            val corner = CornerRadius(2.dp.toPx())
-            val parts = listOf(runners.busy, runners.idle, runners.away)
-            onDrawBehind {
-                val top = (size.height - tall) / 2
-                fun slot(x: Float, width: Float, part: Int) {
-                    val at = Offset(x, top)
-                    val room = Size(width, tall)
-                    when (part) {
-                        0 -> drawRoundRect(Palette.cyan.copy(alpha = fade), topLeft = at, size = room, cornerRadius = corner)
-                        1 -> {
-                            drawRoundRect(Palette.mint.copy(alpha = 0.18f * fade), topLeft = at, size = room, cornerRadius = corner)
-                            drawRoundRect(Palette.mint.copy(alpha = 0.75f * fade), topLeft = at + Offset(hair / 2, hair / 2), size = Size(width - hair, tall - hair), cornerRadius = corner, style = Stroke(hair))
-                        }
-                        else -> drawRoundRect(Palette.faint.copy(alpha = fade), topLeft = at, size = room, cornerRadius = corner)
-                    }
-                }
-                if (runners.total <= SLOT_PIPS) {
-                    val width = (size.width - gap * (runners.total - 1)) / runners.total
-                    for (i in 0 until runners.total) slot(i * (width + gap), width, if (i < runners.busy) 0 else if (i < runners.busy + runners.idle) 1 else 2)
-                } else {
-                    val shown = parts.withIndex().filter { it.value > 0 }
-                    val room = size.width - gap * (shown.size - 1)
-                    var x = 0f
-                    for ((part, count) in shown) {
-                        val width = room * count / runners.total
-                        slot(x, width, part)
-                        x += width + gap
-                    }
-                }
+    val busy = remember(fade) { Pane(radius = 3f, fill = Palette.cyan.copy(alpha = fade), glow = 0.6f) }
+    val idle = remember(fade) { Pane(radius = 3f, fill = Palette.mint.copy(alpha = 0.16f * fade), edge = Palette.mint.copy(alpha = 0.75f * fade), glow = 0.25f) }
+    val away = remember(fade) { Pane(radius = 3f, fill = Palette.faint.copy(alpha = 0.8f * fade), glow = 0f) }
+    val mark = auditedMark("ci:slots:" + runners.busy + ":" + runners.idle + ":" + runners.away)
+    Row(Modifier.fillMaxWidth().height(ROW).then(mark), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (runners.total <= SLOT_PIPS) {
+            for (i in 0 until runners.total) Spacer(Modifier.weight(1f).height(8.dp).staged(if (i < runners.busy) busy else if (i < runners.busy + runners.idle) idle else away))
+        } else {
+            for ((count, pane) in listOf(runners.busy to busy, runners.idle to idle, runners.away to away)) {
+                if (count > 0) Spacer(Modifier.weight(count.toFloat()).height(8.dp).staged(pane))
             }
-        },
-    )
+        }
+    }
 }
 
 /** The width of [section]'s meter labels: its widest label's and a gap, or 52 dp when that is wider, so its bars start together. */
@@ -1241,14 +1200,8 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
         Modifier
     } else {
         val color = lit.color()
-        auditedMark("glow:row:" + sectionId + "/" + row.label + ":" + lit.name.lowercase(Locale.ROOT)).still {
-            val corner = CornerRadius(4.dp.toPx())
-            val hair = 1.dp.toPx()
-            onDrawBehind {
-                drawRoundRect(color.copy(alpha = 0.14f), topLeft = Offset(-4.dp.toPx(), 0f), size = Size(size.width + 8.dp.toPx(), size.height), cornerRadius = corner)
-                drawRoundRect(color.copy(alpha = 0.4f), topLeft = Offset(-4.dp.toPx() + hair / 2, hair / 2), size = Size(size.width + 8.dp.toPx() - hair, size.height - hair), cornerRadius = corner, style = Stroke(hair))
-            }
-        }
+        auditedMark("glow:row:" + sectionId + "/" + row.label + ":" + lit.name.lowercase(Locale.ROOT))
+            .staged(remember(lit) { Pane(radius = 5f, fill = color.copy(alpha = 0.14f), edge = color.copy(alpha = 0.45f), outset = 4f) })
     }
     if (row is FeedRow.Text && lines.value > 0) {
         // Too long for one line: the label, wrapped, over its value at the end.
@@ -1268,7 +1221,7 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
                 if (until != null) Countdown(until, now, resets) else if (resets != null) ResetRoom(resets)
             }
             val color = row.tone.color()
-            if (bar != null) MeterBar(bar, { color }, Modifier.fillMaxWidth().padding(top = 2.dp).height(6.dp), sheen = false)
+            if (bar != null) MeterBar(bar, color, Modifier.fillMaxWidth().padding(top = 2.dp).height(6.dp))
         }
         return
     }
@@ -1278,7 +1231,7 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
                 Txt(withGlyphs(row.label), Type.feed, Modifier.width(labelWidth))
                 val color = row.tone.color()
                 // Eases to each Snapshot's value; between them it costs no frame.
-                if (bar != null) MeterBar(bar, { color }, Modifier.weight(1f).height(4.dp), sheen = false) else Spacer(Modifier.weight(1f))
+                if (bar != null) MeterBar(bar, color, Modifier.weight(1f).height(4.dp)) else Spacer(Modifier.weight(1f))
                 Txt(withGlyphs(countingText(row.text)), Type.feedValue.copy(color = row.tone.color(), textAlign = TextAlign.End), Modifier.padding(start = 8.dp), shrink = true)
                 // Every meter of a section keeps the room of its widest reset time, so their values line up.
                 val until = row.until
@@ -1296,31 +1249,27 @@ private fun FeedLine(row: FeedRow, now: State<Instant>, bar: Glide?, labelWidth:
 
 /**
  * [text] counting from the last text it showed: a feed value or glance whose quantities change ("3%"
- * to "32%") counts over the gap between Snapshots, as its bar glides; any other change (an identifier
- * such as "#1198" to "#1200") shows at once, as [countText] says. It recomposes only while it counts,
- * and not at all in the live pass, which does not draw it.
+ * to "32%") counts up as its bar glides; any other change (an identifier such as "#1198" to
+ * "#1200") shows at once, as [countText] says. It recomposes only while it counts.
  */
 @Composable
 internal fun countingText(text: String): String {
-    if (LocalPass.current == Pass.LIVE) return text
-    val motion = LocalMotion.current
+    val telemetry = LocalTelemetry.current
     var shown by remember { mutableStateOf(text) }
     LaunchedEffect(text) {
         val from = shown
-        if (countText(from, text, 0f) == text) {
-            shown = text
-            return@LaunchedEffect
-        }
-        // The bar's own curve: eased over the gap, from rest to rest.
-        val ease = Glide()
-        ease.aim(1f, over = motion.telemetry.cadence)
-        var last = 0L
-        while (ease.moving) {
-            withFrameNanos { nanos ->
-                if (last != 0L) ease.step(((nanos - last) / 1e9f).coerceAtMost(0.1f))
-                last = nanos
+        if (countText(from, text, 0f) != text) {
+            // The bar's own curve: eased over the gap, from rest to rest.
+            val ease = Glide()
+            ease.aim(1f, over = telemetry.cadence)
+            var last = 0L
+            while (ease.moving) {
+                withFrameNanos { nanos ->
+                    if (last != 0L) ease.step(((nanos - last) / 1e9f).coerceAtMost(0.1f))
+                    last = nanos
+                }
+                shown = countText(from, text, ease.value)
             }
-            shown = countText(from, text, ease.value)
         }
         shown = text
     }

@@ -8,7 +8,7 @@
 
 A desk display for one Linux PC. A small Rust Host measures the machine and the [Factory](https://github.com/CPT-Dawn/Factory),<br>
 and an old Android tablet draws all of it on its own GPU.<br>
-The PC sends one line of JSON every two seconds, and the tablet does all the drawing.
+The PC sends one line of JSON every two seconds and a short one 30 times a second while music plays, and the tablet does all the drawing.
 
 [![Gate](https://img.shields.io/github/actions/workflow/status/CPT-Dawn/CockPit/gate.yml?branch=main&style=flat-square&label=gate)](https://github.com/CPT-Dawn/CockPit/actions/workflows/gate.yml)
 [![Host](https://img.shields.io/badge/host-rust-orange?style=flat-square&logo=rust)](host)
@@ -18,7 +18,7 @@ The PC sends one line of JSON every two seconds, and the tablet does all the dra
 
 [What's on it](#whats-on-the-glass) · [How it works](#how-it-works) · [Setup](docs/setup.md) · [Contract](contract/README.md) · [Glossary](GLOSSARY.md)
 
-<img src="assets/layout.svg" width="100%" alt="A sketch of the CockPit's full view: CPU, GPU and memory gauges along the top, network and disk graphs, then the Docket, harness quotas, factory and CI panels, and the clock and sound deck at the foot">
+<img src="assets/layout.svg" width="100%" alt="A sketch of the CockPit's full view: the CPU as an eclipse, with memory's ocean and the GPU's ringed planet beside it and network and disk streams at the edges, then the Docket, harness quotas, factory and CI panels, and the clock and sound deck at the foot">
 
 <sub>The full view's 1280×800 layout, drawn from the app's own grid. The numbers are made up, and so is the music.</sub>
 
@@ -29,16 +29,17 @@ The PC sends one line of JSON every two seconds, and the tablet does all the dra
 
 ## What's on the glass
 
-- **The PC.** CPU load per core and temperature, GPU, memory, network and disks, with graphs that glide between samples. When a reading crosses a threshold, the panel it belongs to glows in the warning colour.
-- **The factory.** The harnesses' quota windows, lab leases, any repo whose CI isn't green, and the Docket. The Docket counts every open issue and PR across my repos as mine to triage, build or review, as agents' work, or as parked.
-- **The desk.** A clock, Now Playing with a glow taken from the album art, and a sound deck.
+- **The PC.** The top of the screen is a windshield onto deep space. The CPU is a total eclipse whose corona grows with each core's load, memory is a planet filled with as much ocean as you have RAM in use, and the GPU is a ringed giant that storms when it works. Network and disk traffic streams into the star and out of it. The nebula behind them is a real flow, solved on the tablet: the star's wind blows it round the planets, and your finger stirs it. Rest a finger on the open sky and it opens a gravity well. When a reading crosses a threshold, the panel it belongs to glows in the warning colour.
+- **The factory.** The harnesses' quota windows, lab leases, any repo whose CI isn't green, and the Docket. The Docket counts every open issue and PR across my repos as mine to triage, build or review, as agents' work, or as parked. Closing one sends a shooting star across the windshield.
+- **The desk.** A clock, a sound deck, and Now Playing, where every song gets a planet of its own in its album's colours. The planet's moon goes round once per song, and the whole sky moves with the music.
 - **Controls.** Tap the fan rotors to switch between Auto and Max, drag the volume, flip the mic and camera, skip a track. A Control shows as pending until the PC reports back, so the tablet never shows a switch the PC didn't flip.
-- **Standby.** When the PC goes idle or locks, the CockPit dims to a clock, a few glances and any alerts. When the PC sleeps, the screen goes black.
+- **Standby.** When the PC goes idle or locks, the CockPit dims to a clock, a few glances and any alerts over a planet's edge, where the sun rises and sets with the time of day. The stars, the constellations and the moon's phase are the real ones for that hour. When the PC sleeps, the screen goes black.
 
 ## Why it's built this way
 
-- **The PC barely notices it.** The tablet renders every gauge and animation itself. The Host only measures and sends Snapshots, and when the tablet is unplugged it sends nothing. Streaming the screen would have made the PC pay for every frame. ([ADR 0001](docs/adr/0001-tablet-renders-pc-sends-snapshots.md))
+- **The PC barely notices it.** The tablet renders every gauge and animation itself. The Host only measures and sends Snapshots, plus nine numbers 30 times a second while music plays, and when the tablet is unplugged it sends nothing. Streaming the screen would have made the PC pay for every frame. ([ADR 0001](docs/adr/0001-tablet-renders-pc-sends-snapshots.md))
 - **No open ports.** The app listens on the tablet's loopback, and the Host dials in through adb, so nothing on the PC or the network has a port to knock on. Commands from the touchscreen ride back up the same Link. ([ADR 0002](docs/adr/0002-commands-ride-the-link-back-up.md))
+- **It hears the music, never the room.** The Host listens to what the PC plays, never to a microphone, and only eight loudness figures and a drum hit leave it. ([ADR 0005](docs/adr/0005-the-music-rides-the-link-as-a-pulse.md))
 - **Missing a Snapshot costs nothing.** Each Snapshot is complete in itself. If one is lost, the next one is just as good.
 - **It's a kiosk.** The app is the tablet's device owner. It pins itself in lock-task mode, serves as the home screen, boots into itself and keeps the screen awake while plugged in.
 - **The contract comes first.** Both sides test against the same JSON Schemas in [`contract/`](contract/README.md), so the Host and the app can't drift apart unnoticed.
@@ -52,16 +53,16 @@ flowchart LR
         factory["Factory daemon<br/><sub>cockpit feed</sub>"] --> host
     end
     subgraph tablet [Tablet]
-        app["CockPit app<br/><sub>Kotlin · Compose · Canvas</sub>"]
+        app["CockPit app<br/><sub>Kotlin · Compose · OpenGL ES</sub>"]
     end
-    host -- "Snapshots, one JSON line each<br/>dialled through adb" --> app
+    host -- "Snapshots and Pulses, one JSON line each<br/>dialled through adb" --> app
     app -. "Commands<br/>(fans, volume, mic, camera, playback)" .-> host
 ```
 
 | Part | Built with | Lives in |
 | --- | --- | --- |
 | Host | Rust, as a systemd user service | [`host/`](host) |
-| App | Kotlin and Jetpack Compose for Android 8.1 (API 27) | [`android/`](android) |
+| App | Kotlin, Jetpack Compose and OpenGL ES 3.0 for Android 8.1 (API 27) | [`android/`](android) |
 | Contract | JSON Schema 2020-12, with examples both sides check | [`contract/`](contract) |
 | Scripts | Bun: deploy, provision, install the Host | [`scripts/`](scripts) |
 
@@ -98,4 +99,4 @@ This runs what CI runs on every pull request: the Host's fmt, clippy and tests, 
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT licence](LICENSE-MIT), at your option.
 
-The fonts in [`android/fonts`](android/fonts) keep their own licences, which [its README](android/fonts/README.md) lists.
+The fonts in [`android/fonts`](android/fonts) keep their own licences, which [its README](android/fonts/README.md) lists. The star catalogue comes from d3-celestial under the BSD licence in [`android/sky`](android/sky/README.md).

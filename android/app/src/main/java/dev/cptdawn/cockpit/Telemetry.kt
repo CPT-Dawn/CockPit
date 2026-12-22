@@ -10,7 +10,7 @@ val HISTORY_WINDOW: Duration = Duration.ofMinutes(5)
 /**
  * The system readings as the panel draws them: each one's history over [window], and the glide
  * its instrument follows toward the latest Snapshot. Fed on the UI thread as Snapshots arrive and
- * stepped by the panel's frame clock; drawing reads it, so it holds no Compose state.
+ * stepped by the stage's drawing thread, which reads it under this object's lock; it holds no Compose state.
  */
 class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     /** CPU load, 0 to 1. */
@@ -98,6 +98,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
      * newest means the Host's clock stepped back: every instrument still heads for it, and each
      * history drops what now lies in its future.
      */
+    @Synchronized
     fun heard(readings: Screen.Readings, nanos: Long = System.nanoTime()) {
         val at = readings.generatedAt
         if (at == heardAt) return
@@ -139,6 +140,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     }
 
     /** Moves every glide on by [seconds] of frame time. */
+    @Synchronized
     fun step(seconds: Float) {
         for (reading in fixed) reading.glide.step(seconds)
         for (core in coreGlides) core.step(seconds)

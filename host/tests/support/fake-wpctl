@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Fake wpctl for the Host's tests: the default output lives in FAKE_SOUND_DIR as files: `volume`
 # (such as 0.40; without it the PC has no default output), `name` and `muted` (there while
-# muted); it is node 59, which `inspect` names. Each call is logged to `calls`. A set changes the
-# files and, as PipeWire would, tells the fake subscriber (fake-pactl) through `events`. With
+# muted); it is node 59, which `inspect` names, and `node` holds its node name if a test changed
+# it. Each call is logged to `calls`. A set changes the files and, as PipeWire would, tells the fake subscriber (fake-pactl) through `events`. With
 # `fail` there, every set fails; with `unreadable` there, every read fails; with `delay` there,
 # each set first sleeps that many seconds.
 set -u
@@ -34,7 +34,7 @@ inspect)
   echo "    device.profile.description = \"Profile of $name\""
   echo '  * media.class = "Audio/Sink"'
   echo "  * node.description = \"Fake Chipset $name\""
-  echo '  * node.name = "alsa_output.fake.HiFi__sink"'
+  echo "  * node.name = \"$(cat "$dir/node" 2>/dev/null || echo alsa_output.fake.HiFi__sink)\""
   [ -n "$name" ] && echo "  * node.nick = \"$name\""
   ;;
 set-volume)
