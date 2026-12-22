@@ -17,6 +17,8 @@ class KioskTest {
         val globals = mutableMapOf<String, String>()
         var barsShown = true
         var systemDialogOpen = false
+        var keptAwake = false
+        var wakes = 0
 
         override fun allowLockTask(packages: List<String>) { lockTaskPackages = packages }
         override fun makeHome(activity: String) { home = activity }
@@ -24,12 +26,14 @@ class KioskTest {
         override fun disableStatusBar() { statusBarDisabled = true }
         override fun putGlobal(name: String, value: String) { globals[name] = value }
         override fun pin() { isPinned = lockTaskPackages.contains("dev.cptdawn.cockpit") }
+        override fun keepAwake(awake: Boolean) { keptAwake = awake }
+        override fun wake() { wakes++ }
         override fun hideSystemBars() { barsShown = false }
         override fun closeSystemDialogs() { systemDialogOpen = false }
     }
 
     @Test
-    fun asDeviceOwnerTheCockPitPinsItselfAsHomeWithNoSystemUiAndStaysAwakeWhilePlugged() {
+    fun asDeviceOwnerTheCockPitPinsItselfAsHomeWithNoSystemUiAndNoCableKeepsItAwake() {
         val tablet = FakeTablet(isDeviceOwner = true)
 
         Kiosk(tablet).resumed()
@@ -40,8 +44,40 @@ class KioskTest {
         assertEquals("dev.cptdawn.cockpit.MainActivity", tablet.home)
         assertTrue(tablet.keyguardDisabled)
         assertTrue(tablet.statusBarDisabled)
-        // Settings.Global.STAY_ON_WHILE_PLUGGED_IN: 7 is AC | USB | wireless.
-        assertEquals(mapOf("stay_on_while_plugged_in" to "7"), tablet.globals)
+        assertEquals(mapOf("stay_on_while_plugged_in" to "0"), tablet.globals)
+    }
+
+    @Test
+    fun theScreenMayGoOffWithoutAPcAndItsFirstViewSwitchesItOn() {
+        val tablet = FakeTablet(isDeviceOwner = true)
+        val kiosk = Kiosk(tablet)
+
+        kiosk.shows(View.BLACK)
+        assertFalse(tablet.keptAwake)
+        assertEquals(0, tablet.wakes)
+
+        kiosk.shows(View.FULL)
+        assertTrue(tablet.keptAwake)
+        assertEquals(1, tablet.wakes)
+
+        kiosk.shows(View.BLACK)
+        assertFalse(tablet.keptAwake)
+        assertEquals("going black wakes nothing", 1, tablet.wakes)
+    }
+
+    @Test
+    fun aScreenSwitchedOffByHandStaysOffWhileThePcRuns() {
+        val tablet = FakeTablet(isDeviceOwner = true)
+        val kiosk = Kiosk(tablet)
+        kiosk.shows(View.BLACK)
+        kiosk.shows(View.FULL)
+
+        kiosk.shows(View.FULL)
+        kiosk.shows(View.STANDBY)
+        kiosk.shows(View.FULL)
+
+        assertEquals("only the first view after black wakes it", 1, tablet.wakes)
+        assertTrue(tablet.keptAwake)
     }
 
     @Test

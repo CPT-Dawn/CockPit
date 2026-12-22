@@ -31,4 +31,4 @@ Up to 1.0.0 Compose drew everything on its Canvas, in two stacked passes. On the
 - The gas's light is laid on in the pass that covers the full screen, sixty times a second. In the nebula, which is drawn at thirty, a drum could show a frame late.
 - Under 30 % of battery the stage draws thirty frames a second and the gas fifteen, until the battery is back at 45 %. The cable gives little more than the full picture takes.
 - Android runs a fresh install interpreted, which is too slow for this. `bun run deploy` compiles the app before it starts it.
-- When the view is black the stage draws once and rests, as the tablet may stand black for hours on its battery.
+- When the view is black the stage draws once and rests, until the screen goes off (ADR 0001) or the PC is back.

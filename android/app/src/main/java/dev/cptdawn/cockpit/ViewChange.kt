@@ -23,9 +23,6 @@ class ViewChange(
     /** The Screen waiting behind a falling veil. */
     private var waiting: Screen? = null
 
-    /** Counts the falls, so a fall that [cut] overtook does nothing once it lands. */
-    private var falls = 0
-
     /** Whether the veil is falling, the next view waiting behind it. */
     val falling: Boolean get() = waiting != null
 
@@ -43,25 +40,14 @@ class ViewChange(
             }
             else -> {
                 waiting = next
-                val fell = ++falls
                 fall {
-                    val behind = waiting
-                    if (fell == falls && behind != null) {
+                    waiting?.let {
                         waiting = null
-                        swap(behind)
+                        swap(it)
                     }
                 }
             }
         }
-    }
-
-    /** Shows [next] at once, with no fall: black behind a dropped veil, anything else in the open. */
-    fun cut(next: Screen) {
-        falls++
-        waiting = null
-        view = next.view
-        present(next)
-        if (next.view == View.BLACK) drop() else rise()
     }
 
     private fun swap(next: Screen) {

@@ -15,7 +15,7 @@ import dev.cptdawn.cockpit.View
 class StageView(context: Context, private val stage: Stage, telemetry: Telemetry) : GLSurfaceView(context) {
     /**
      * Shows [view]. One with no sky of its own is black here: the stage draws that once and then
-     * rests, as the tablet may stand black all night on its battery.
+     * rests, until the screen goes off or the PC is back.
      */
     fun show(view: View) {
         stage.show(view)
