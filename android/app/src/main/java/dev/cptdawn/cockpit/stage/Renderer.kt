@@ -129,7 +129,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
 
     private class Spun(var angle: Float = 0f, var speed: Float = 0f, var max: Float = 0f)
 
-    private val rotors = HashMap<Int, Spun>()
+    private val rotors = HashMap<String, Spun>()
 
     /** The song's world: whose it is, how grown, how far turned, how lit. */
     private class Song(var seed: Float = 0f, var grow: Float = 0f, var spin: Float = 0f, var lit: Float = 0f) {
@@ -304,14 +304,16 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             val at = placed.at
             when (val node = placed.node) {
                 is Eclipse -> {
+                    cpuLoad = node.load.value.coerceIn(0f, 1f)
+                    cpuHeat = ((node.temperature.value - 30f) / 70f).coerceIn(0f, 1f)
                     gatherCores(node)
                     petals(node, at, power)
                     flares(node, at, seconds)
                 }
                 is Stream -> stream(node, seconds, power)
                 is Aurora -> aurora(node, at)
-                is Rotor -> turn(node, at, seconds)
-                is World -> grow(node, seconds)
+                is Rotor -> turn(node, seconds)
+                is World -> grow(node, seconds, now)
                 is Bar -> bar(node, at, power)
                 is Progress -> progress(node, at, now)
                 is PageBar -> pageBar(node, at, now)
@@ -321,8 +323,14 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 is Chart -> chart(placed, node, at, now, power)
                 is Figure -> figure(placed, node, at)
                 is Quiet -> Unit
-                is Giant -> gauge(at, node.load, node.tint, power)
-                is Ocean -> gauge(at, node.level, node.tint, power)
+                is Giant -> {
+                    gpuLoad = node.load.value.coerceIn(0f, 1f)
+                    gauge(at, node.load, node.tint, power)
+                }
+                is Ocean -> {
+                    ramLevel = node.level.value.coerceIn(0f, 1f)
+                    gauge(at, node.level, node.tint, power)
+                }
             }
         }
         if (full) shield(power)
@@ -384,8 +392,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 val r = sqrt(dx * dx + dy * dy)
                 if (r < 150f || r > since * FRONT) continue
             } else {
-                val dx = x - 640f
-                if (sy > 1880f - sqrt(1480f * 1480f - dx * dx) - 14f) continue
+                if (sy > horizon(x) - 14f) continue
             }
             val twinkle = .5f + .5f * sin(clock * rate + phase * 40).toFloat()
             behind.box(
@@ -437,6 +444,15 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val fall = .28f + random.nextFloat() * .30f
         return Meteor(color, x, y, if (right) far else -far, far * fall, clock, strength)
     }
+
+    /** What the bodies show, read under the Telemetry's lock for the painting after it. */
+    private var cpuLoad = 0f
+    private var cpuHeat = 0f
+    private var ramLevel = 0f
+    private var gpuLoad = 0f
+
+    /** How far round the song's moon is, or below zero for none. */
+    private var moonTurn = -1f
 
     /** The star's height on the screen, from where Compose put the eclipse. */
     private var starY = 168f
@@ -611,15 +627,16 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         }
     }
 
-    private fun turn(node: Rotor, at: Rect, seconds: Float) {
-        val spun = rotors.getOrPut(at.left.toInt()) { Spun(speed = node.degreesPerSecond) }
+    private fun turn(node: Rotor, seconds: Float) {
+        val spun = rotors.getOrPut(node.fan) { Spun(speed = node.degreesPerSecond) }
         // A real fan needs a second or two to spin up or down.
         spun.speed += (node.degreesPerSecond - spun.speed) * (1f - exp(-seconds * 3.3f))
         spun.angle = (spun.angle + spun.speed / 360f * seconds) % 1f
         spun.max += ((if (node.max) 1f else 0f) - spun.max) * min(1f, seconds * 4f)
     }
 
-    private fun grow(node: World, seconds: Float) {
+    private fun grow(node: World, seconds: Float, now: Long) {
+        moonTurn = if (node.playback.shown) node.playback.fraction(now) ?: ((clock / 24.0) % 1.0).toFloat() else -1f
         val spots = node.glow.spots()
         if (node.seed != song.seed) {
             // The last song's world shrinks away, then this one's grows in its place.
@@ -916,6 +933,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val shown = if (node.roll) clocks.getOrPut(node.face) { Written() } else written.getOrPut(placed) { Written() }
         // Twenty times a second is as fast as anyone reads a counting number, and writing one is not free here.
         val moving = node.moving()
+        if (moving) shown.read = false
         if (if (moving) node.roll || frame % 3 == 0 || shown.text.isEmpty() else !shown.read) {
             val text = node.text()
             if (text.toString() != shown.text.toString()) {
@@ -924,7 +942,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 shown.at = clock
             }
             // Once it comes to rest it is read once more, so it always ends on the reading itself.
-            shown.read = !moving
+            if (!moving) shown.read = true
         }
         val text = shown.text
         val split = if (node.unit == null) -1 else text.lastIndexOf(' ')
@@ -1091,7 +1109,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         corona.use()
         corona.texture("u_noise", 0, noise)
         corona.set("u_t", t)
-        corona.set("u_load", node.load.value.coerceIn(0f, 1f) * power)
+        corona.set("u_load", cpuLoad * power)
         corona.set("u_disc", node.disc)
         corona.set("u_outer", outer)
         corona.set("u_power", power)
@@ -1150,7 +1168,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                     body(ocean, at.center.x, at.center.y, r * 2 + 4f, r * 2 + 4f, pass)
                     ocean.set("u_R", r)
                     ocean.set("u_t", t)
-                    ocean.set("u_level", node.level.value.coerceIn(0f, 1f) * power)
+                    ocean.set("u_level", ramLevel * power)
                     ocean.set("u_slop", max(slop, 1f - power))
                     ocean.set("u_star", energy)
                     ocean.set("u_power", min(1f, since * 1.6f))
@@ -1163,7 +1181,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                     body(giant, at.center.x, at.center.y, r * 3.36f, r * 2 + 4f, pass)
                     giant.set("u_R", r)
                     giant.set("u_spin", spin)
-                    giant.set("u_load", node.load.value.coerceIn(0f, 1f) * power)
+                    giant.set("u_load", gpuLoad * power)
                     giant.set("u_star", energy)
                     giant.set("u_power", min(1f, since * 1.6f))
                     square.draw()
@@ -1182,8 +1200,8 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                     square.draw()
                     body(moon, x, y, node.disc * 2 + 8f, node.disc * 2 + 8f, pass)
                     moon.set("u_t", t)
-                    moon.set("u_load", node.load.value.coerceIn(0f, 1f) * power)
-                    moon.set("u_temp", ((node.temperature.value - 30f) / 70f).coerceIn(0f, 1f))
+                    moon.set("u_load", cpuLoad * power)
+                    moon.set("u_temp", cpuHeat)
                     moon.set("u_heat", node.heat.red, node.heat.green, node.heat.blue)
                     moon.set("u_disc", node.disc)
                     moon.set("u_power", power)
@@ -1196,14 +1214,14 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                     world.set("u_seed", song.seed)
                     world.set("u_lit", song.lit * if (pass > 0f) .45f else 1f)
                     world.set("u_grow", eased(song.grow))
-                    world.set("u_moon", if (node.playback.shown) node.playback.fraction(last) ?: ((clock / 24.0) % 1.0).toFloat() else -1f)
+                    world.set("u_moon", moonTurn)
                     world.set("u_a", song.a[0], song.a[1], song.a[2])
                     world.set("u_b", song.b[0], song.b[1], song.b[2])
                     world.set("u_c", song.c[0], song.c[1], song.c[2])
                     square.draw()
                 }
                 is Rotor -> {
-                    val spun = rotors[at.left.toInt()] ?: continue
+                    val spun = rotors[node.fan] ?: continue
                     body(rotor, at.center.x, at.center.y, at.width + 12f, at.height + 12f, pass)
                     rotor.set("u_R", at.width / 2)
                     rotor.set("u_angle", spun.angle)

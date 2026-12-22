@@ -60,7 +60,7 @@ fun PlaybackBar(playback: Playback, track: Track?, modifier: Modifier = Modifier
 private fun Time(shown: String, template: String, color: Color, end: Boolean, playing: Boolean, now: () -> String) {
     val glyphs = rememberGlyphs(Type.small)
     val density = LocalDensity.current
-    val figure = remember(shown, color, playing, density) {
+    val figure = remember(shown, template, color, playing, density) {
         Figure(now, Type.small.face(), glyphs.baseline / density.density, color, if (end) TextAlign.End else TextAlign.Start, moving = { playing })
     }
     Spacer(with(density) { Modifier.size(glyphs.width(template).toDp(), glyphs.height.toDp()) }.then(auditedText(shown, overflows = glyphs.width(shown) > glyphs.width(template) + 1)).staged(figure))

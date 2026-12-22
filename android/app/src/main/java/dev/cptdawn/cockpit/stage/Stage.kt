@@ -35,8 +35,8 @@ class Giant(val load: Glide, val tint: Color) : Node
 /** Memory as an ocean inside its gauge, as high as the share in use. */
 class Ocean(val level: Glide, val tint: Color) : Node
 
-/** A fan turning at [degreesPerSecond]. */
-class Rotor(val degreesPerSecond: Float, val max: Boolean, val tint: Color) : Node
+/** The [fan] of that name, turning at [degreesPerSecond]. */
+class Rotor(val fan: String, val degreesPerSecond: Float, val max: Boolean, val tint: Color) : Node
 
 /** The playing song's own world in its album's colours; its moon goes round once a song. [seed] is the song's, 0 to 1. */
 class World(val glow: AlbumGlow, val playback: Playback, val seed: Float) : Node

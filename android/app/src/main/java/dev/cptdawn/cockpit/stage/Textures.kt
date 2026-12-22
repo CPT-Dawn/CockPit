@@ -242,7 +242,8 @@ internal class Atlas(private val resources: Resources, private val scale: Float)
     }
 
     private companion object {
-        const val SIZE = 512
+        /** Room for every size of digit the views write, Standby's clock being 176 px high. */
+        const val SIZE = 1024
     }
 }
 
