@@ -235,8 +235,8 @@ class ScreenTest {
 
         assertEquals(
             listOf(
-                Alert(Tone.CRITICAL, "agy 99%", "glance:agy"),
-                Alert(Tone.CRITICAL, "CI runners 9/10 busy", "feed:ci:runners"),
+                Alert(Tone.CRITICAL, "Systems docker down", "feed:systems:docker"),
+                Alert(Tone.CRITICAL, "CI OWNER/REPO red", "feed:ci:OWNER/REPO"),
                 // A tone the app does not know still calls out, as a warning; an alert with no text is skipped.
                 Alert(Tone.WARN, "CPU 91 °C", "cpu"),
                 Alert(Tone.WARN, "Odd", "x"),
@@ -257,8 +257,8 @@ class ScreenTest {
         val first = (Screen.LinkLost.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings).withTablet(hot)
         val next = first.after(LinkEvent.Line(example("v1/full.json"))) as Screen.Readings
 
-        assertEquals(listOf("agy 99%", "CI runners 9/10 busy", "Tablet battery 47 °C"), next.called.map { it.text })
-        assertEquals(listOf("agy 99%", "CI runners 9/10 busy"), (next.withTablet(emptyList()) as Screen.Readings).called.map { it.text })
+        assertEquals(listOf("Systems docker down", "CI OWNER/REPO red", "Tablet battery 47 °C"), next.called.map { it.text })
+        assertEquals(listOf("Systems docker down", "CI OWNER/REPO red"), (next.withTablet(emptyList()) as Screen.Readings).called.map { it.text })
         assertEquals(Screen.LinkLost, Screen.LinkLost.withTablet(hot))
     }
 

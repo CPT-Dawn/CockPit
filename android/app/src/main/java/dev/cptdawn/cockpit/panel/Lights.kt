@@ -15,16 +15,15 @@ enum class Spot { CLOCK, CPU, GPU, MEMORY, DISKS, HARNESSES, FACTORY, CI }
 fun feedSpot(id: String): Spot =
     when (id.lowercase(Locale.ROOT)) {
         "ci" -> Spot.CI
-        // The cockpit feed's one section, or the bar feed's one per harness.
-        "harnesses", "claude", "codex", "agy" -> Spot.HARNESSES
+        "harnesses" -> Spot.HARNESSES
         else -> Spot.FACTORY
     }
 
 /**
- * How the Factory panel stacks its sections; any other (the v2 Host section, the bar feed's own) follows in the feed's order.
- * A section the feed lacks (feed v4 has no Leads) takes no place: the rest close up.
+ * How the Factory panel stacks its sections; any the app does not know follows in the feed's order.
+ * A section the feed lacks takes no place: the rest close up.
  */
-private val FACTORY_STACK = listOf("leads", "queue", "lab", "systems")
+private val FACTORY_STACK = listOf("queue", "lab", "systems")
 
 /** The feed's sections by the panel that shows them, each with its place in the feed; a panel with none is left out. */
 fun feedPlaces(sections: List<Section>): Map<Spot, List<IndexedValue<Section>>> =

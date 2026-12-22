@@ -8,13 +8,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 
-/**
- * The feed versions this app reads: 1, `factory bar`'s; 2, `factory cockpit`'s, which keeps 1's
- * shape; 3, which drops 2's Host section, counts CI's green repos, its jobs and its runners, and
- * adds the Docket; and 4, which drops 3's Leads section and the Docket's agents in progress (see
- * contract/README.md and ADR 0003). CockPit owns the contract; the factory makes the feed.
- */
-val FEED_VERSIONS = setOf(1.0, 2.0, 3.0, 4.0)
+/** The version of the feed this app reads (see contract/README.md). CockPit owns the contract; the factory makes the feed. */
+private const val FEED_VERSION = 4.0
 
 /** The factory's judgment of a chip or row, in the bar feed's own words. */
 enum class Tone { OK, BUSY, WARN, CRITICAL, MUTED }
@@ -29,12 +24,12 @@ data class BarFeed(
     val chips: List<Chip>,
     val sections: List<Section>,
     val sources: Map<String, Pair<Int, Int>> = rowSources(sections),
-    /** The feed v3's Docket, kept out of [sections]: it has its own panel. Null in a feed without one. */
+    /** The Docket, kept out of [sections]: it has its own panel. Null in a feed without one. */
     val docket: Docket? = null,
 )
 
 /**
- * The feed v3's count of the owner's open issues and PRs across their repos: [counts] null when the
+ * The count of the owner's open issues and PRs across their repos: [counts] null when the
  * factory could not read them (its [error] says why) or the app cannot; with an [error] and counts,
  * they are the last known ones, from [staleSince].
  */
@@ -46,10 +41,8 @@ data class Docket(val counts: Counts?, val error: String? = null, val staleSince
         val total: Int get() = triage + build + review
     }
 
-    /** What is queued for the agents, and how much of it opened and closed today; [inProgress] null from feed v4 on, which counts none. */
-    data class Agents(val waiting: Int, val inProgress: Int?, val openedToday: Int, val closedToday: Int) {
-        val total: Int get() = waiting + (inProgress ?: 0)
-    }
+    /** What is queued for the agents, and how much of it opened and closed today. */
+    data class Agents(val waiting: Int, val openedToday: Int, val closedToday: Int)
 
     /** One of the busiest repos, [repo] as owner/name, with its Yours and Agents' counts. */
     data class Repo(val repo: String, val yours: Int, val agents: Int)
@@ -84,17 +77,16 @@ data class Chip(val id: String, val label: String, val text: String, val tone: T
 data class Section(
     val title: String,
     val rows: List<Row>,
-    val note: String? = null,
     val error: String? = null,
     /** When the section's numbers went old. */
     val staleSince: Instant? = null,
     /** What the factory calls the section, which Alert sources name it by. */
     val id: String = title.lowercase(Locale.ROOT),
-    /** How many repos the feed v3's CI counts green, which it sends no row for; null in any other section or feed. */
+    /** How many repos CI counts green, which it sends no row for; null in any other section, or when CI could not be read. */
     val green: Int? = null,
-    /** The feed v3's count of CI's jobs; null in any other section, or in a feed that counts none. */
+    /** CI's jobs in counts; null in any other section, or in a feed that counts none. */
     val jobs: Jobs? = null,
-    /** The feed v3's count of the owner's runners; null in any other section, or when the owner runs none. */
+    /** The owner's runners in counts; null in any other section, or when the owner runs none. */
     val runners: Runners? = null,
 )
 
@@ -142,14 +134,13 @@ data class Track(
 )
 
 /**
- * The Snapshot's `bar_feed`, or null without one or when its feed is of a version not in [FEED_VERSIONS]. Chips,
+ * The Snapshot's `bar_feed`, or null without one or when its feed is of a version other than [FEED_VERSION]. Chips,
  * sections and rows the app cannot read are skipped; an unknown or missing tone is muted.
  */
 internal fun barFeed(barFeed: JsonObject): BarFeed? {
     val stale = (barFeed["stale"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: return null
     val feed = barFeed["feed"] as? JsonObject ?: return null
-    val version = feed.number("version")?.doubleOrNull
-    if (version !in FEED_VERSIONS) return null
+    if (feed.number("version")?.doubleOrNull != FEED_VERSION) return null
     // Rows are named over every section and row the Host walked, read or not, so a row the app
     // cannot read never shifts the names of those after it.
     val names = SourceNames()
@@ -158,8 +149,7 @@ internal fun barFeed(barFeed: JsonObject): BarFeed? {
     var docket: Docket? = null
     for (raw in feed["sections"] as? JsonArray ?: JsonArray(emptyList())) {
         if (raw is JsonObject && raw.text("id") == "docket") {
-            // Feed v3 counts the agents' issues in progress; v4 has none to count.
-            docket = docket ?: readDocket(raw, countsInProgress = version == 3.0)
+            docket = docket ?: readDocket(raw)
             continue
         }
         val read = (raw as? JsonObject)?.let(::section)
@@ -179,7 +169,7 @@ internal fun barFeed(barFeed: JsonObject): BarFeed? {
     )
 }
 
-private fun readDocket(docket: JsonObject, countsInProgress: Boolean): Docket {
+private fun readDocket(docket: JsonObject): Docket {
     fun JsonObject.group(key: String): JsonObject? = this[key] as? JsonObject
     val counts = run {
         val yours = docket.group("yours") ?: return@run null
@@ -194,7 +184,6 @@ private fun readDocket(docket: JsonObject, countsInProgress: Boolean): Docket {
             ),
             agents = Docket.Agents(
                 waiting = agents.count("waiting") ?: return@run null,
-                inProgress = if (countsInProgress) agents.count("in_progress") ?: return@run null else null,
                 openedToday = agents.count("opened_today") ?: return@run null,
                 closedToday = agents.count("closed_today") ?: return@run null,
             ),
@@ -247,7 +236,6 @@ private fun section(section: JsonObject): Section? {
     return Section(
         title = title,
         rows = section.objects("rows").mapNotNull(::row),
-        note = section.text("note"),
         error = section.text("error"),
         staleSince = section.text("stale_since")?.let(::instantOrNull),
         id = section.text("id") ?: title.lowercase(Locale.ROOT),

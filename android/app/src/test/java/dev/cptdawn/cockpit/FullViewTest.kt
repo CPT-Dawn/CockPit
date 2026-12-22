@@ -149,14 +149,12 @@ class FullViewTest {
             "2.0 MB/s", "300 kB/s", "1.0 MB/s",
             // The track.
             "NOW PLAYING", "Song A", "Artist One, Artist Two  ·  Album A",
-            // The Docket waits for the factory's counts.
-            "DOCKET", "Waiting for the factory",
-            // The bar feed: every section and row.
-            "CLAUDE", "5h", "3%", "weekly", "32%", "FACTORY", "lead-a", "waiting: ci OWNER/REPO#1198", "lead-b", "working", "queue", "empty", "CI", "runners", "9/10 busy",
+            // The feed: the Docket, and every other section.
+            "DOCKET", "YOURS", "AGENTS'", "QUEUE", "LAB", "SYSTEMS", "HARNESSES", "CI",
         )
         assertEquals(emptyList<String>(), expected.filterNot { it in texts })
-        // No Alerts panel: the feed's two critical items light what they are about instead of being listed.
-        assertEquals(emptyList<String>(), texts.filter { it in listOf("ALERTS", "2 ACTIVE", "agy 99%", "CI runners 9/10 busy", "ALL CLEAR") })
+        // No Alerts panel: the feed's two critical rows light what they are about instead of being listed.
+        assertEquals(emptyList<String>(), texts.filter { it in listOf("ALERTS", "2 ACTIVE", "Systems docker down", "CI OWNER/REPO red", "ALL CLEAR") })
         // The disks show their totals only, no row per disk.
         val mounts = readings("v1/full.json").disks.orEmpty().map { it.mountPoint }
         assertEquals(emptyList<String>(), mounts.filter { it in texts })
@@ -174,61 +172,52 @@ class FullViewTest {
         assertIn(audit, "31.1 GIB TOTAL", E.memory)
         assertIn(audit, "NETWORK", E.network)
         assertIn(audit, "DISKS", E.disks)
-        assertIn(audit, "Waiting for the factory", E.docket)
-        assertIn(audit, "CLAUDE", E.harnesses)
-        assertIn(audit, "FACTORY", E.factory)
+        assertIn(audit, "YOURS", E.docket)
+        assertIn(audit, "HARNESSES", E.harnesses)
+        assertIn(audit, "QUEUE", E.factory)
         assertIn(audit, "CI", E.ci)
         assertIn(audit, "23:30", E.clock)
         assertIn(audit, "NOW PLAYING", E.deck)
     }
 
     @Test
-    fun theFactoryPanelStacksLeadsQueueLabAndSystemsAndTheHarnessesAndCiHaveTheirOwn() {
-        val turns = overTurns(readings("v1/cockpit-feed.json"), 3) { audit -> listOf("LEADS", "QUEUE", "LAB", "SYSTEMS", "HOST", "HARNESSES", "CI").associateWith { audit.bounds(it) } }
-        fun where(title: String) = turns.firstNotNullOfOrNull { it[title] } ?: error("'$title' is never shown")
-        for (title in listOf("LEADS", "QUEUE", "LAB", "SYSTEMS", "HOST")) assertTrue("$title in Factory", E.factory.holds(where(title)))
-        assertTrue(E.harnesses.holds(where("HARNESSES")))
-        assertTrue(E.ci.holds(where("CI")))
-        // In that order, page by page: each title on a later page, or lower on the same one.
-        val order = listOf("LEADS", "QUEUE", "LAB", "SYSTEMS", "HOST").map { title -> turns.indexOfFirst { it[title] != null } to where(title).top }
-        assertEquals(order.sortedWith(compareBy({ it.first }, { it.second })), order)
+    fun theFactoryPanelStacksQueueLabAndSystemsAndTheHarnessesAndCiHaveTheirOwn() {
+        val audit = laidOut(readings("v1/full.json"))
+        for (title in listOf("QUEUE", "LAB", "SYSTEMS")) assertIn(audit, title, E.factory)
+        assertIn(audit, "HARNESSES", E.harnesses)
+        assertIn(audit, "CI", E.ci)
+        val tops = listOf("QUEUE", "LAB", "SYSTEMS").map { audit.bounds(it)!!.top }
+        assertEquals(tops.sorted(), tops)
     }
 
     @Test
-    fun theCockpitFeedV2ShowsEverySectionAndRowWhole() {
-        val texts = shownOverTurns(readings("v1/cockpit-feed.json"), 3).flatten()
+    fun theFeedShowsEverySectionAndRowWhole() {
+        val texts = shown(readings("v1/full.json"))
         val expected = listOf(
-            // Every section and row of the v2 feed.
             "SYSTEMS", "docker", "down", "stacks", "3/4 up",
-            "LEADS", "running", "3", "waiting on owner", "1", "idle", "0",
             "QUEUE", "waiting", "2", "oldest", "14m",
             "HARNESSES", "claude 5h", "3%", "claude weekly", "32%", "codex 5h", "81%", "codex weekly", "40%", "agy 5h", "10%", "agy weekly", "55%",
-            "HOST", "memory", "19.3/31 GiB", "room", "6.2 GiB", "cpu", "38%",
             "LAB", "slots", "2/4 active", "phones", "1/2 ready", "stacks memory", "4.1 GiB",
-            "CI", "OWNER/REPO", "red", "OWNER/OTHER-REPO", "green",
+            "CI", "OWNER/REPO", "red", "OWNER/OTHER-REPO", "unknown", "31 others green",
         )
         assertEquals(emptyList<String>(), expected.filterNot { it in texts })
-        // Its two critical rows light rather than being listed.
-        assertEquals(emptyList<String>(), texts.filter { it == "Systems docker down" || it == "CI OWNER/REPO red" })
     }
 
     @Test
-    fun everyCockpitFeedV2FormAtItsLongestShowsWhole() {
+    fun everyFormOfTheFeedAtItsLongestShowsWhole() {
         // The schema's longest error, under each of its section titles, stale too; and every meter label it allows.
         val error = "vps runners unreachable"
         val stale = Instant.parse("2026-12-06T17:50:00Z")
         val harnesses = listOf("claude", "codex", "agy").flatMap { h -> listOf("5h", "weekly").map { w -> Row.Meter("$h $w", 1.0, "100%", Tone.CRITICAL, Instant.parse("2026-12-13T11:00:00Z")) } }
         val sections = listOf(
             Section("Systems", listOf(Row.Text("vps runners", "unknown", Tone.MUTED), Row.Meter("stacks", 0.5, "12/24 up", Tone.WARN, until = null)), error = error, staleSince = stale),
-            Section("Leads", listOf(Row.Text("waiting on owner", "12", Tone.WARN)), error = error, staleSince = stale),
             Section("Queue", listOf(Row.Text("oldest", "23h 59m", Tone.WARN)), error = error, staleSince = stale),
             Section("Harnesses", harnesses, error = error, staleSince = stale),
-            Section("Host", listOf(Row.Meter("memory", 0.99, "123.4/128.0 GiB", Tone.CRITICAL, until = null), Row.Text("room", "-12.5 GiB", Tone.CRITICAL), Row.Meter("cpu", 1.0, "100%", Tone.CRITICAL, until = null)), error = error, staleSince = stale),
             Section("Lab", listOf(Row.Meter("slots", 1.0, "12/12 active", Tone.BUSY, until = null), Row.Text("phones", "12/12 ready", Tone.OK), Row.Text("stacks memory", "123.4 GiB", Tone.OK)), error = error, staleSince = stale),
             Section("CI", listOf(Row.Text("OWNER/REPO-WITH-A-LONG-NAME", "unknown", Tone.MUTED)), error = error, staleSince = stale),
         )
-        val turns = shownOverTurns(readings("v1/cockpit-feed.json").copy(feed = BarFeed(stale = true, chips = emptyList(), sections = sections)), 6)
-        val labels = harnesses.map { it.label } + listOf("stacks", "memory", "cpu", "slots", "stacks memory", "waiting on owner")
+        val turns = shownOverTurns(readings("v1/full.json").copy(feed = BarFeed(stale = true, chips = emptyList(), sections = sections)), 6)
+        val labels = harnesses.map { it.label } + listOf("stacks", "slots", "stacks memory", "oldest")
         assertEquals(emptyList<String>(), labels.filterNot { label -> turns.any { label in it } })
     }
 
@@ -238,16 +227,14 @@ class FullViewTest {
         val until = base.time.plusSeconds(2 * 3_600 + 35 * 60)
         fun meter(label: String, value: Double, text: String, tone: Tone = Tone.OK) = Row.Meter(label, value, text, tone, until)
         fun text(label: String, text: String, tone: Tone = Tone.BUSY) = Row.Text(label, text, tone)
-        // The cockpit feed at its busiest: every harness window near its limit, every factory section full, CI all red.
+        // The feed at its busiest: every harness window near its limit, every factory section full, CI all red.
         val feed = BarFeed(
             stale = true,
             chips = emptyList(),
             sections = listOf(
                 Section("Systems", listOf(Row.Text("docker", "down", Tone.CRITICAL), Row.Text("vps runners", "unreachable", Tone.CRITICAL), Row.Meter("stacks", 0.5, "12/24 up", Tone.WARN, until = null)), id = "systems"),
-                Section("Leads", listOf(text("running", "12"), text("waiting on owner", "12", Tone.WARN), text("idle", "0", Tone.MUTED)), id = "leads"),
                 Section("Queue", listOf(text("waiting", "128"), text("oldest", "23h 59m", Tone.WARN)), id = "queue"),
                 Section("Harnesses", listOf("claude", "codex", "agy").flatMap { h -> listOf(meter("$h 5h", 0.99, "99%", Tone.CRITICAL), meter("$h weekly", 0.85, "85%", Tone.WARN)) }, staleSince = base.time, id = "harnesses"),
-                Section("Host", listOf(Row.Meter("memory", 0.99, "123.4/128.0 GiB", Tone.CRITICAL, until = null), text("room", "-12.5 GiB", Tone.CRITICAL), Row.Meter("cpu", 1.0, "100%", Tone.CRITICAL, until = null)), id = "host"),
                 Section("Lab", listOf(Row.Meter("slots", 1.0, "12/12 active", Tone.BUSY, until = null), text("phones", "12/12 ready", Tone.OK), text("stacks memory", "123.4 GiB", Tone.OK)), id = "lab"),
                 Section("CI", List(20) { text("OWNER/REPOSITORY-$it", if (it % 3 == 0) "unknown" else "red", if (it % 3 == 0) Tone.MUTED else Tone.CRITICAL) }, id = "ci"),
             ),
@@ -413,76 +400,40 @@ class FullViewTest {
     private fun docketTexts(audit: LayoutAudit): List<LayoutAudit.Shown> = audit.shown().filter { shown -> shown.bounds?.let { E.docket.holds(it) } == true }
 
     @Test
-    fun aV2FeedLeavesTheDocketWaitingForTheFactory() {
-        val audit = laidOut(readings("v1/cockpit-feed.json"))
+    fun withoutAFeedTheDocketWaitsForTheFactory() {
+        val audit = laidOut(readings("v1/full.json").copy(feed = null))
         assertIn(audit, "Waiting for the factory", E.docket)
-        assertEquals(emptyList<String>(), audit.texts().filter { it == "YOURS" || (it.endsWith("green") && it != "green") })
+        assertEquals(emptyList<String>(), audit.texts().filter { it == "YOURS" })
     }
 
     @Test
-    fun theCockpitFeedV3ShowsTheDocketAndCiAsItsExceptionsAndTheGreenCount() {
-        val turns = overTurns(readings("v1/cockpit-feed-v3.json"), 3) { it.shown() }
-        val texts = turns.flatten().map { it.text }
-        val expected = listOf(
-            // The Docket: Yours and Agents' totals, their parts, today's counts, the busiest repos by name, and the Parked count.
-            "DOCKET", "3 PARKED", "YOURS", "9", "4 triage", "2 build", "3 review", "2 opened · 5 closed", "TODAY",
-            "AGENTS'", "8", "6 waiting", "2 in progress", "3 opened · 4 closed",
-            "REPO", "OTHER-REPO", "THIRD-REPO",
-            // CI: only its red and unknown repos, then the green ones as one quiet line.
-            "CI", "OWNER/REPO", "red", "OWNER/OTHER-REPO", "unknown", "31 others green",
+    fun theFeedShowsTheDocketAndCiAsItsExceptionsAndTheGreenCount() {
+        val shown = laidOut(readings("v1/full.json")).shown()
+        fun assertShownIn(area: Area, texts: List<String>) =
+            assertEquals(emptyList<String>(), texts.filterNot { text -> shown.any { it.text == text && it.bounds?.let { b -> area.holds(b) } == true } })
+        // The Docket: Yours and Agents' totals, their parts, today's counts, the busiest repos by name, and the Parked count.
+        assertShownIn(
+            E.docket,
+            listOf(
+                "DOCKET", "3 PARKED", "YOURS", "9", "4 triage", "2 build", "3 review", "2 opened · 5 closed", "TODAY",
+                "AGENTS'", "6", "6 waiting", "3 opened · 4 closed", "REPO", "OTHER-REPO", "THIRD-REPO",
+            ),
         )
-        assertEquals(emptyList<String>(), expected.filterNot { it in texts })
-        assertEquals(emptyList<String>(), texts.filter { it == "Waiting for the factory" || it == "HOST" || it == "green" })
-        val first = turns.first()
-        for (text in listOf("YOURS", "AGENTS'", "4 triage", "2 in progress", "REPO", "3 PARKED")) {
-            assertTrue("'$text' sits in the Docket", first.any { it.text == text && it.bounds?.let { b -> E.docket.holds(b) } == true })
-        }
-        assertTrue("the green count sits in CI", turns.flatten().any { it.text == "31 others green" && it.bounds?.let { b -> E.ci.holds(b) } == true })
+        // CI: only its red and unknown repos, then the green ones as one quiet line.
+        assertShownIn(E.ci, listOf("CI", "OWNER/REPO", "red", "OWNER/OTHER-REPO", "unknown", "31 others green"))
+        assertEquals(emptyList<String>(), shown.map { it.text }.filter { it == "Waiting for the factory" || it == "green" })
     }
 
     @Test
-    fun theCockpitFeedV4ShowsNoLeadsAndADocketWithoutAgentsInProgress() {
-        val turns = overTurns(readings("v1/cockpit-feed-v4.json"), 3) { it.shown() }
-        val texts = turns.flatten().map { it.text }
-        val expected = listOf(
-            "DOCKET", "3 PARKED", "YOURS", "9", "4 triage", "2 build", "3 review", "2 opened · 5 closed", "TODAY",
-            // Agents' are the waiting issues alone.
-            "AGENTS'", "6", "6 waiting", "3 opened · 4 closed",
-            "QUEUE", "LAB", "SYSTEMS", "CI", "OWNER/REPO", "31 others green",
-        )
-        assertEquals(emptyList<String>(), expected.filterNot { it in texts })
-        assertEquals(emptyList<String>(), texts.filter { it == "LEADS" || it.endsWith("in progress") || it == "Waiting for the factory" })
-        assertTrue("Agents' total sits in the Docket in cyan", turns.first().any { it.text == "6" && it.bounds?.let { b -> E.docket.holds(b) } == true && it.color.copy(alpha = 1f) == Palette.cyan })
-    }
-
-    @Test
-    fun aV4DocketsSplitBarHasNoInProgressPart() {
-        val audit = laidOut(readings("v1/cockpit-feed-v4.json"))
-        assertTrue(audit.marks().toString(), "docket:bar:4,2,3:6" in audit.marks())
-    }
-
-    @Test
-    fun aFeedWithoutLeadsStacksQueueWhereTheLeadsStoodWithNoGap() {
-        val (v3, v4) = each(readings("v1/cockpit-feed-v3.json"), readings("v1/cockpit-feed-v4.json")) { audit -> listOf("LEADS", "QUEUE", "LAB", "SYSTEMS").associateWith { audit.bounds(it) } }
-        assertEquals(null, v4["LEADS"])
-        // Queue opens the Factory panel, where v3's Leads stood, and Lab and Systems follow it.
-        assertEquals(v3.getValue("LEADS")!!.top, v4.getValue("QUEUE")!!.top, 1f)
-        for (title in listOf("QUEUE", "LAB", "SYSTEMS")) assertTrue("$title in Factory", v4[title]?.let { E.factory.holds(it) } == true)
-        assertTrue(v4.getValue("QUEUE")!!.top < v4.getValue("LAB")!!.top && v4.getValue("LAB")!!.top < v4.getValue("SYSTEMS")!!.top)
-    }
-
-    @Test
-    fun everyV4ExampleLaysOutWhole() {
-        val examples = listOf("full.json", "ci-all-green.json", "daemon-down.json", "docket-longest.json", "docket-stale.json")
-        val shown = each(*examples.map(::withFeedV4).toTypedArray()) { audit -> docketTexts(audit).map { it.text } }
-        // At its longest, the Docket still shows every count whole.
-        assertEquals(emptyList<String>(), listOf("29997", "9999", "9999 waiting", "9999 PARKED").filterNot { it in shown[3] })
-        assertEquals(emptyList<String>(), shown.flatten().filter { it.endsWith("in progress") })
+    fun everyFeedExampleLaysOutWhole() {
+        val examples = File(contract, "examples/cockpit-feed-v4").list()!!.sorted()
+        assertTrue(examples.toString(), "full.json" in examples)
+        each(*examples.map(::withFeed).toTypedArray()) {}
     }
 
     @Test
     fun aRepoTileNamesItsOwnerOnlyWhenAnotherShownRepoSharesItsName() {
-        val json = File(contract, "examples/v1/cockpit-feed-v3.json").readText()
+        val json = File(contract, "examples/v1/full.json").readText()
         val shared = json.replace(""""repo": "OWNER/THIRD-REPO"""", """"repo": "ANOTHER-OWNER/repo"""")
         assertTrue(shared != json)
         val docket = docketTexts(laidOut(Screen.LinkLost.after(LinkEvent.Line(shared)) as Screen.Readings)).map { it.text }
@@ -493,15 +444,15 @@ class FullViewTest {
 
     @Test
     fun theDocketsSplitBarShowsEachPart() {
-        val audit = laidOut(readings("v1/cockpit-feed-v3.json"))
-        // Yours' triage, build and review, then Agents' waiting and in progress.
-        assertTrue(audit.marks().toString(), "docket:bar:4,2,3:6,2" in audit.marks())
-        assertTrue("the split bar sits in the Docket", E.docket.holds(audit.markBounds("docket:bar:4,2,3:6,2")!!))
+        val audit = laidOut(readings("v1/full.json"))
+        // Yours' triage, build and review, then Agents' waiting.
+        assertTrue(audit.marks().toString(), "docket:bar:4,2,3:6" in audit.marks())
+        assertTrue("the split bar sits in the Docket", E.docket.holds(audit.markBounds("docket:bar:4,2,3:6")!!))
     }
 
     @Test
     fun theBusiestReposStandAsTilesDownTheRestOfTheDocketEachFilledAsFarAsItsShare() {
-        val audit = laidOut(readings("v1/cockpit-feed-v3.json"))
+        val audit = laidOut(readings("v1/full.json"))
         val tiles = listOf("docket:repo:OWNER/REPO:4:5", "docket:repo:OWNER/OTHER-REPO:3:2", "docket:repo:OWNER/THIRD-REPO:2:1").map { audit.markBounds(it) ?: error("no $it in ${audit.marks()}") }
         // Each as wide as the panel inside its padding, one under another, the last at the panel's foot.
         for (tile in tiles) {
@@ -511,7 +462,7 @@ class FullViewTest {
         assertTrue("one under another: $tiles", tiles.zipWithNext().all { (a, b) -> b.top >= a.bottom })
         assertEquals("the tiles reach the panel's foot", E.docket.bottom - 10f, tiles.last().bottom, 4f)
         // The split bar stands over them, and their counts in two columns.
-        assertTrue(audit.markBounds("docket:bar:4,2,3:6,2")!!.bottom <= tiles.first().top)
+        assertTrue(audit.markBounds("docket:bar:4,2,3:6")!!.bottom <= tiles.first().top)
         val counts = docketTexts(audit).filter { shown -> tiles.any { it.contains(shown.bounds!!.center) } && shown.text.all(Char::isDigit) }
         assertEquals(listOf("4", "5", "3", "2", "2", "1"), counts.map { it.text })
         assertEquals("two columns: $counts", 2, counts.map { Math.round(it.bounds!!.right) }.distinct().size)
@@ -519,7 +470,7 @@ class FullViewTest {
 
     @Test
     fun aLoneBusyRepoKeepsATilesHeightRatherThanFillingThePanel() {
-        val base = readings("v1/cockpit-feed-v3.json")
+        val base = readings("v1/full.json")
         val docket = base.feed!!.docket!!
         val lone = base.copy(feed = base.feed!!.copy(docket = docket.copy(counts = docket.counts!!.copy(repos = docket.counts!!.repos.take(1)))))
         val audit = laidOut(lone)
@@ -529,22 +480,22 @@ class FullViewTest {
 
     @Test
     fun aDocketAtItsLongestShowsWhole() {
-        val docket = docketTexts(laidOut(withFeedV3("docket-longest.json"))).map { it.text }
+        val docket = docketTexts(laidOut(withFeed("docket-longest.json"))).map { it.text }
         val name = { c: Char -> c + "W".repeat(99) }
         val expected = listOf(
-            "29997", "19998", "9999 triage", "9999 build", "9999 review", "9999 waiting", "9999 in progress",
+            "29997", "9999 triage", "9999 build", "9999 review", "9999 waiting",
             "9999 opened · 9999 closed", "TODAY", "9999 PARKED", name('A'), name('B'), name('C'),
             // In the PC's zone, +05:30.
             "vps runners unreachable", "stale since 23:25",
         )
         assertEquals(emptyList<String>(), expected.filterNot { it in docket })
-        // Each of the three repos shows its two counts.
-        assertEquals(6, docket.count { it == "9999" })
+        // Agents' total, and each of the three repos' two counts.
+        assertEquals(7, docket.count { it == "9999" })
     }
 
     @Test
     fun noTwoTextsOfTheDocketRunTogetherAtItsLongest() {
-        val shown = docketTexts(laidOut(withFeedV3("docket-longest.json")))
+        val shown = docketTexts(laidOut(withFeed("docket-longest.json")))
         val touching = shown.flatMapIndexed { i, a ->
             // Lines may sit flush one over another; side by side they keep a gap wider than a space, so two never read as one.
             val room = a.bounds!!.let { androidx.compose.ui.geometry.Rect(it.left - 9.5f, it.top + 1f, it.right + 9.5f, it.bottom - 1f) }
@@ -555,7 +506,7 @@ class FullViewTest {
 
     @Test
     fun theCiPanelsLongestFormsShowWhole() {
-        val turns = overTurns(withFeedV3("docket-longest.json"), 3) { it.texts() to it.marks() }
+        val turns = overTurns(withFeed("docket-longest.json"), 3) { it.texts() to it.marks() }
         val longest = turns.flatMap { it.first }
         val label = { c: Char -> "W".repeat(39) + "/" + c + "W".repeat(99) }
         assertEquals(emptyList<String>(), listOf(label('D'), "unknown", label('E'), "red", "9999 others green").filterNot { it in longest })
@@ -570,7 +521,7 @@ class FullViewTest {
     @Test
     fun ciShowsItsRunnersAsSlotsAndItsJobsAsFiguresAboveItsRows() {
         // Eighty-three minutes and a half after the oldest queued job was queued.
-        val audit = laidOut(readings("v1/cockpit-feed-v3.json").copy(time = Instant.parse("2026-12-07T18:31:30Z")))
+        val audit = laidOut(readings("v1/full.json").copy(time = Instant.parse("2026-12-07T18:31:30Z")))
         val ci = ciTexts(audit).map { it.text }
         assertEquals(emptyList<String>(), listOf("RUNNERS", "2/4 busy", "QUEUED", "3", "oldest", "1h 23m", "RUNNING", "2").filterNot { it in ci })
         // Two busy, one idle, one away.
@@ -588,7 +539,7 @@ class FullViewTest {
 
     @Test
     fun ciWithoutCountsShowsNoneAndOneWithoutRunnersOnlyItsJobs() {
-        val base = readings("v1/cockpit-feed-v3.json")
+        val base = readings("v1/full.json")
         fun ci(jobs: Jobs?, runners: Runners?) = base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("CI", listOf(Row.Text("OWNER/REPO", "red", Tone.CRITICAL)), id = "ci", green = 3, jobs = jobs, runners = runners))))
         val (none, jobsOnly, idle) = each(ci(null, null), ci(Jobs(queued = 0, running = 1), null), ci(Jobs(queued = 0, running = 0), Runners(busy = 0, idle = 2, total = 2))) { audit -> ciTexts(audit).map { it.text } to audit.marks() }
         assertEquals(emptyList<String>(), none.first.filter { it in listOf("RUNNERS", "QUEUED", "RUNNING", "oldest") })
@@ -601,7 +552,7 @@ class FullViewTest {
 
     @Test
     fun ciWithMoreRedReposThanFitUnderItsCountsShowsEveryOneInTurn() {
-        val base = readings("v1/cockpit-feed-v3.json")
+        val base = readings("v1/full.json")
         val red = List(14) { Row.Text("OWNER/REPO-$it", "red", Tone.CRITICAL) }
         val ci = Section("CI", red, id = "ci", green = 2, jobs = Jobs(queued = 8, running = 3, queuedSince = base.time.minusSeconds(630)), runners = Runners(busy = 3, idle = 2, total = 10))
         val turns = overTurns(base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(ci))), 3) { audit -> ciTexts(audit).map { it.text } }
@@ -613,7 +564,7 @@ class FullViewTest {
 
     @Test
     fun theHarnessesMetersStandTallWhileTheyFitOnePageAndCloseUpWhenTheyDoNot() {
-        val base = readings("v1/cockpit-feed-v3.json")
+        val base = readings("v1/full.json")
         // Fourteen meters fit one page only a row each.
         val many = Section("Harnesses", List(14) { Row.Meter("harness $it", 0.5, "50%", Tone.OK, until = null) }, id = "harnesses")
         val (tall, close) = each(base, base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(many)))) { audit -> audit.shown() }
@@ -629,7 +580,7 @@ class FullViewTest {
 
     @Test
     fun aCiThatCountsNoGreenRepoSaysSoToo() {
-        val base = readings("v1/cockpit-feed-v3.json")
+        val base = readings("v1/full.json")
         fun ci(vararg rows: Row) = base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("CI", rows.toList(), id = "ci", green = 0))))
         val (red, none) = each(ci(Row.Text("OWNER/REPO", "red", Tone.CRITICAL)), ci()) { it.texts() }
         assertTrue("one red, none green: $red", "none green" in red)
@@ -638,7 +589,7 @@ class FullViewTest {
 
     @Test
     fun aSystemsSectionWithEverySystemUpSaysAllUpOnce() {
-        val base = readings("v1/cockpit-feed-v3.json")
+        val base = readings("v1/full.json")
         fun systems(error: String? = null) = base.copy(feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("SYSTEMS", emptyList(), id = "systems", error = error))))
         val (up, down) = each(systems(), systems("daemon down")) { it.texts() }
         assertEquals("one all up line: $up", 1, up.count { it == "all up" })
@@ -647,15 +598,15 @@ class FullViewTest {
 
     @Test
     fun aCiWithNoRedOrUnknownRepoSaysAllAreGreen() {
-        val green = shown(withFeedV3("ci-all-green.json"))
+        val green = shown(withFeed("ci-all-green.json"))
         assertTrue("all green: $green", "all 32 green" in green)
     }
 
     @Test
     fun aStaleDocketSaysWhyAndSinceWhenAndKeepsItsCounts() {
-        val (texts, never) = each(withFeedV3("docket-stale.json"), withFeedV3("daemon-down.json")) { audit -> docketTexts(audit).map { it.text } }
+        val (texts, never) = each(withFeed("docket-stale.json"), withFeed("daemon-down.json")) { audit -> docketTexts(audit).map { it.text } }
         // In the PC's zone, +05:30.
-        assertEquals(emptyList<String>(), listOf("github unreachable", "stale since 23:05", "9", "8", "4 triage").filterNot { it in texts })
+        assertEquals(emptyList<String>(), listOf("github unreachable", "stale since 23:05", "9", "6", "4 triage").filterNot { it in texts })
         assertEquals(emptyList<String>(), listOf("daemon down", "No counts yet").filterNot { it in never })
         assertEquals(emptyList<String>(), never.filter { it == "YOURS" })
     }
@@ -663,13 +614,13 @@ class FullViewTest {
     @Test
     fun theDocketNeverColoursItsCountsAmberOrRed() {
         val examples = listOf("full.json", "docket-longest.json", "docket-stale.json")
-        val each = each(*examples.map(::withFeedV3).toTypedArray()) { docketTexts(it) }
+        val each = each(*examples.map(::withFeed).toTypedArray()) { docketTexts(it) }
         for ((example, shown) in examples.zip(each)) {
             val counts = shown.filter { it.text.any(Char::isDigit) && !it.text.startsWith("stale since") }
             assertTrue("$example: ${shown.map { it.text }}", counts.size >= 10)
             fun rgb(shown: LayoutAudit.Shown) = shown.color.copy(alpha = 1f)
             assertEquals(example, emptyList<String>(), counts.filter { rgb(it) == Palette.amber || rgb(it) == Palette.crit }.map { it.text })
-            val (yours, agents) = if (example == "docket-longest.json") "29997" to "19998" else "9" to "8"
+            val (yours, agents) = if (example == "docket-longest.json") "29997" to "9999" else "9" to "6"
             assertEquals(example, Palette.mint, rgb(counts.first { it.text == yours }))
             assertEquals(example, Palette.cyan, rgb(counts.first { it.text == agents }))
         }
@@ -698,15 +649,15 @@ class FullViewTest {
             chips = emptyList(),
             sections = listOf(
                 Section("CI", listOf(Row.Text(longest, "unknown", Tone.MUTED), Row.Text("OWNER/REPO", "red", Tone.CRITICAL)) + List(6) { Row.Text("OWNER/REPOSITORY-$it", "red", Tone.CRITICAL) }, id = "ci"),
-                // The bar feed's free text: a long label and a long value, and a long note under the title.
-                Section("Lab", List(4) { Row.Text("phone slot $it (QPBY) on the far desk", "leased to factory-sweep2-t11$it for the long verify run", Tone.BUSY) }, note = "4 phones leased, 2 stacks up, one of them waiting for its migrations", id = "lab"),
+                // A long label and a long value.
+                Section("Lab", List(4) { Row.Text("phone slot $it (QPBY) on the far desk", "leased to factory-sweep2-t11$it for the long verify run", Tone.BUSY) }, id = "lab"),
             ),
         )
         val alerts = listOf(Alert(Tone.CRITICAL, "CI $longest unknown", "feed:ci:$longest"))
         val turns = overTurns(readings("v1/full.json").copy(feed = feed, alerts = alerts), 3) { it.texts() to it.marks() }
         val texts = turns.flatMap { it.first }
         val rows = feed.sections.flatMap { section -> section.rows.flatMap { listOf(it.label, it.text) } }
-        assertEquals(emptyList<String>(), (rows + "4 phones leased, 2 stacks up, one of them waiting for its migrations").filterNot { it in texts })
+        assertEquals(emptyList<String>(), rows.filterNot { it in texts })
         assertTrue("the long row glows: ${turns.flatMap { it.second }}", turns.any { "glow:row:ci/$longest:critical" in it.second })
     }
 
@@ -720,7 +671,7 @@ class FullViewTest {
 
     @Test
     fun eachAlertLightsWhatItIsAboutInItsTone() {
-        val base = readings("v1/cockpit-feed.json")
+        val base = readings("v1/full.json")
         val alerts = base.alerts + listOf(
             Alert(Tone.WARN, "CPU 92 °C", "cpu"), Alert(Tone.CRITICAL, "GPU 91 °C", "gpu"), Alert(Tone.WARN, "RAM 1.3 GiB free", "ram"),
             Alert(Tone.WARN, "Disk /home 93 % full", "disk:/home"), Alert(Tone.CRITICAL, "lab 4/4", "glance:lab"),
@@ -765,10 +716,10 @@ class FullViewTest {
 
     @Test
     fun aHarnessAlertLeavesItsPanelCalmWhileCiAndTheEdgeLight() {
-        // full.json's Alerts: the agy glance (no section of its own) and the CI runners row, both critical.
-        val marks = each(readings("v1/full.json")) { it.marks() }.single()
+        val alerts = listOf(Alert(Tone.CRITICAL, "Harnesses agy 5h 99%", "feed:harnesses:agy 5h"), Alert(Tone.CRITICAL, "CI OWNER/REPO red", "feed:ci:OWNER/REPO"))
+        val marks = each(readings("v1/full.json").copy(alerts = alerts)) { it.marks() }.single()
         // CI's frame, title and row light; the Harnesses panel's take no tone.
-        assertEquals(setOf("glow:ci:critical", "glow:section:ci:critical", "glow:row:ci/runners:critical"), marks.filter { it.startsWith("glow:") }.toSet())
+        assertEquals(setOf("glow:ci:critical", "glow:section:ci:critical", "glow:row:ci/OWNER/REPO:critical"), marks.filter { it.startsWith("glow:") }.toSet())
         assertTrue("edge" in marks)
     }
 
@@ -797,10 +748,15 @@ class FullViewTest {
             stale = false,
             chips = emptyList(),
             sections = listOf(
-                // AGY's 5h window gives no reset time; its weekly one does.
-                Section("agy", listOf(meter("5h", "7%", null), meter("weekly", "41%", 3 * 86_400L + 2 * 3_600))),
-                // Reset times of different forms: under ten hours, then past a day.
-                Section("Claude", listOf(meter("5h", "4%", 2 * 3_600L + 14 * 60), meter("weekly", "36%", 86_400L + 16 * 3_600))),
+                Section(
+                    "Harnesses",
+                    listOf(
+                        // AGY's 5h window gives no reset time; its weekly one does.
+                        meter("agy 5h", "7%", null), meter("agy weekly", "41%", 3 * 86_400L + 2 * 3_600),
+                        // Reset times of different forms: under ten hours, then past a day.
+                        meter("claude 5h", "4%", 2 * 3_600L + 14 * 60), meter("claude weekly", "36%", 86_400L + 16 * 3_600),
+                    ),
+                ),
             ),
         )
         val audit = laidOut(base.copy(feed = feed))

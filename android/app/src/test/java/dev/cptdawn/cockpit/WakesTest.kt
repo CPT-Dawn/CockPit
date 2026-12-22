@@ -18,7 +18,7 @@ class WakesTest {
     private val wakes = Wakes(post = { pending += it }, cancel = { pending.clear() }, zone = { ZoneOffset.UTC })
 
     private fun withReset(reset: Instant) =
-        full.copy(utcOffset = ZoneOffset.UTC, feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("Claude", listOf(Row.Meter("claude 5h", 0.2, "20%", Tone.OK, reset))))))
+        full.copy(utcOffset = ZoneOffset.UTC, feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("Harnesses", listOf(Row.Meter("claude 5h", 0.2, "20%", Tone.OK, reset))))))
 
     @Test
     fun aSnapshotWithANewResetReplansTheWakeForItsMinute() {

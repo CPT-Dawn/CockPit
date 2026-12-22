@@ -251,12 +251,12 @@ private fun BatteryIcon(battery: TabletBattery) {
 }
 
 /**
- * The Docket: the owner's open issues and PRs in counts, from the feed v3. Yours (mint) against
+ * The Docket: the owner's open issues and PRs in counts. Yours (mint) against
  * Agents' (cyan), each with its parts and today's opened and closed counts; a split bar of the
  * parts; the busiest repos as tiles down the rest of the panel, by name ([chipLabels]), each with its
  * share as a bar; Parked muted in the caption. Never amber or red for a
  * count, as a pile of work is no Alert: a stale Docket says why and since when in its note, and its
- * counts fade. A feed without a Docket (v1 or v2) leaves it waiting for the factory.
+ * counts fade. Without a feed it waits for the factory.
  */
 @Composable
 private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
@@ -288,7 +288,7 @@ private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
             DocketGroup("Yours", yours.total, listOf("${yours.triage} triage", "${yours.build} build", "${yours.review} review"), Palette.mint, fade, end = false)
             Spacer(Modifier.weight(1f))
             Spacer(Modifier.width(SIDE_GAP))
-            DocketGroup("Agents'", agents.total, listOfNotNull("${agents.waiting} waiting", agents.inProgress?.let { "$it in progress" }), Palette.cyan, fade, end = true)
+            DocketGroup("Agents'", agents.waiting, listOf("${agents.waiting} waiting"), Palette.cyan, fade, end = true)
         }
         // Today's counts under each side, the word between them once.
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -302,7 +302,7 @@ private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
             Txt("${agents.openedToday} opened · ${agents.closedToday} closed", today)
         }
         Spacer(Modifier.height(8.dp))
-        SplitBar(listOf(yours.triage, yours.build, yours.review), listOfNotNull(agents.waiting, agents.inProgress), fade)
+        SplitBar(listOf(yours.triage, yours.build, yours.review), agents.waiting, fade)
         Spacer(Modifier.height(10.dp))
         // The tiles share the room the panel has left, so a Docket of short names fills it and one of long names still fits.
         val most = counts.repos.maxOfOrNull { it.yours + it.agents } ?: 0
@@ -362,13 +362,13 @@ private fun DocketGroup(caption: String, total: Int, parts: List<String>, accent
 }
 
 /**
- * The Docket's parts as one bar: Yours' from the left in mint, Agents' after them in cyan, each part
- * a shade of its side, as wide as its share. Empty, it is a faint track.
+ * The Docket's parts as one bar: Yours' from the left in shades of mint, then Agents' in cyan, each
+ * as wide as its share. Empty, it is a faint track.
  */
 @Composable
-private fun SplitBar(yours: List<Int>, agents: List<Int>, fade: Float) {
-    val parts = yours.mapIndexed { i, n -> n to Palette.mint.copy(alpha = SHADES[i]) } + agents.mapIndexed { i, n -> n to Palette.cyan.copy(alpha = SHADES.reversed().drop(1)[i]) }
-    val name = "docket:bar:" + yours.joinToString(",") + ":" + agents.joinToString(",")
+private fun SplitBar(yours: List<Int>, agents: Int, fade: Float) {
+    val parts = yours.mapIndexed { i, n -> n to Palette.mint.copy(alpha = SHADES[i]) } + (agents to Palette.cyan.copy(alpha = SHADES[1]))
+    val name = "docket:bar:" + yours.joinToString(",") + ":" + agents
     Spacer(
         Modifier.fillMaxWidth().height(6.dp).then(auditedMark(name)).still {
             val gap = 2.dp.toPx()
@@ -389,7 +389,7 @@ private fun SplitBar(yours: List<Int>, agents: List<Int>, fade: Float) {
     )
 }
 
-/** Each part's shade, strongest first: Yours' triage, build and review; Agents' in progress, then waiting. */
+/** Each part's shade, strongest first: Yours' triage, build and review. Agents' one part takes the middle one. */
 private val SHADES = listOf(1f, 0.7f, 0.45f)
 
 /**
@@ -903,7 +903,7 @@ private fun FeedPanel(spot: Spot, name: String, feed: BarFeed?, sections: List<I
 }
 
 /**
- * [section] with its count of green repos (the feed v3's CI) as a quiet line under its rows: "31
+ * [section] with its count of green repos (CI's) as a quiet line under its rows: "31
  * others green" ("none green") under the red and unknown ones, "all 31 green" ("no repos watched")
  * alone. Added after the feed's own rows, so their places (which Alerts light) stay as they are.
  */
@@ -951,7 +951,7 @@ private val TWO_LINES = Lines(1, 1)
 /**
  * The most lines a wrapped label, value and header note take: a row at its most (twelve) under a
  * continued header fills the thirteen lines of a stale feed's paged panel, and a header at its
- * most (ten) fits one too. CI's counts stand only under the feed v3's notes, which are fixed and take a line each. GitHub's longest repository name, in its widest letters, takes eight.
+ * most (seven) fits one too. CI's counts stand under notes that are fixed and take a line each. GitHub's longest repository name, in its widest letters, takes eight.
  */
 private const val LABEL_LINES = 10
 private const val VALUE_LINES = 2
@@ -964,15 +964,15 @@ open class FeedFit {
     open fun note(text: String): Int = 1
 }
 
-/** The lines under a section's title: its error, stale time and note, each in as many lines as it takes. */
-private fun notes(section: Section, stale: (Instant) -> String): List<String> = listOfNotNull(section.error, section.staleSince?.let(stale), section.note)
+/** The lines under a section's title: its error and stale time, each in as many lines as it takes. */
+private fun notes(section: Section, stale: (Instant) -> String): List<String> = listOfNotNull(section.error, section.staleSince?.let(stale))
 
 /** A stale time's widest form, for measuring before a zone formats it. */
 private fun staleTemplate(at: Instant) = "stale since 00:00"
 
 /**
- * The rows a block's header takes: its title's, and the lines of the section's error, stale time
- * and note, each on its own, as a narrow panel has no room for them side by side, and under them
+ * The rows a block's header takes: its title's, and the lines of the section's error and stale
+ * time, each on its own, as a narrow panel has no room for them side by side, and under them
  * CI's counts ([countRows]). A continued block says only "continued", on its title's line.
  */
 private fun headerRows(section: Section, continued: Boolean, fit: FeedFit): Int =
@@ -1123,7 +1123,7 @@ private fun SectionHeader(block: FeedBlock, feedStale: Boolean, zone: ZoneId, li
 }
 
 /**
- * CI's counts under its header (the feed v3's): the owner's runners as a strip of slots, and the
+ * CI's counts under its header: the owner's runners as a strip of slots, and the
  * jobs as two figures, those queued with how long the oldest has waited and those running. No
  * count is an Alert, so none is ever amber or red; last known ones fade, as the Docket's do.
  */

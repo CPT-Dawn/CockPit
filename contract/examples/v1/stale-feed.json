@@ -5,11 +5,11 @@
   "bar_feed": {
     "stale": true,
     "feed": {
-      "version": 1,
+      "version": 4,
       "generated": "2026-12-06T17:59:00.000Z",
       "glance": [
         {
-          "id": "claude",
+          "id": "harnesses",
           "label": "󰚩",
           "text": "32%",
           "tone": "sparkly"
@@ -23,8 +23,8 @@
       ],
       "sections": [
         {
-          "id": "claude",
-          "title": "Claude",
+          "id": "harnesses",
+          "title": "Harnesses",
           "rows": [
             {
               "kind": "sparkline",
@@ -36,7 +36,7 @@
             },
             {
               "kind": "meter",
-              "label": "5h",
+              "label": "claude 5h",
               "value": 0.5,
               "text": "50%",
               "tone": "warn",

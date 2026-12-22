@@ -11,3 +11,4 @@ The factory retired its lead layer on 2026-12-13: the owner's own Claude session
 
 - The app ships first: it reads versions 2, 3 and 4. Factory switches to version 4 once the tablet runs that app, and sends version 3 with its Leads counts at 0 until then.
 - In a version 4 feed the Factory panel stacks Queue, Lab and Systems, and the Docket's Agents' side counts the waiting issues alone. Feeds of versions 2 and 3 still show their Leads.
+- From 1.0.0 the app reads version 4 alone (#111): the factory has sent it since 2026-12-13, so no older feed reaches the tablet, and one that did would read as no feed.
