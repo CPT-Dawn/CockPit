@@ -63,7 +63,7 @@ class Telemetry(private val window: Duration = HISTORY_WINDOW) {
     /** The sound deck's glow in the playing track's colours. */
     val glow = AlbumGlow()
 
-    /** The glide the usage bar of the bar feed's [row]th row in its [section]th section follows; null where that row is not a meter. */
+    /** The glide the usage bar of the feed's [row]th row in its [section]th section follows; null where that row is not a meter. */
     fun feedMeter(section: Int, row: Int): Glide? = meterGlides[meterKey(section, row)]
 
     /** The Host's time of the newest Snapshot heard, null before any. */

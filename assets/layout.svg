@@ -103,7 +103,7 @@
     <text x="16" y="30" class="cap" fill="#4CF5B5">FACTORY</text>
 
     <text x="16" y="84" class="small" fill="#A7B1C6">daemon</text><circle cx="222" cy="79" r="7" fill="#4CF5B5" filter="url(#soft)"/>
-    <text x="16" y="124" class="small" fill="#A7B1C6">leads</text><text x="230" y="124" class="small" fill="#E6EEF7" text-anchor="end">2 working</text>
+    <text x="16" y="124" class="small" fill="#A7B1C6">docket</text><text x="230" y="124" class="small" fill="#E6EEF7" text-anchor="end">3 yours</text>
     <text x="16" y="164" class="small" fill="#A7B1C6">waits</text><text x="230" y="164" class="small" fill="#E6EEF7" text-anchor="end">3</text>
     <text x="16" y="204" class="small" fill="#A7B1C6">lab</text><text x="230" y="204" class="small" fill="#E6EEF7" text-anchor="end">1 phone · 1 stack</text>
     <text x="16" y="244" class="small" fill="#A7B1C6">reviews</text><text x="230" y="244" class="small" fill="#E6EEF7" text-anchor="end">1 running</text>

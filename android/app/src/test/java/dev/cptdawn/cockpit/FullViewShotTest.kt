@@ -78,16 +78,7 @@ class FullViewShotTest {
         assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
         val base = readings("v1/full.json")
         val load = System.getenv("COCKPIT_SHOT_CPU")?.toDoubleOrNull() ?: 23.0
-        val until = base.time.plusSeconds(2 * 3_600 + 35 * 60)
-        val agy = Section(
-            "agy",
-            listOf(
-                Row.Text("Claude and GPT models", "5h 0% · weekly 32%", Tone.MUTED),
-                Row.Meter("5h", 0.0, "0%", Tone.OK, null),
-                Row.Meter("weekly", 0.32, "32%", Tone.OK, until.plusSeconds(3 * 86_400)),
-            ),
-        )
-        val readings = base.copy(cpuLoadPercent = load, feed = base.feed?.let { it.copy(sections = it.sections + agy) })
+        val readings = base.copy(cpuLoadPercent = load)
         // COCKPIT_SHOT_SAMPLES Snapshots heard since the restart, two seconds apart (one by default).
         val samples = System.getenv("COCKPIT_SHOT_SAMPLES")?.toIntOrNull() ?: 1
         val telemetry = Telemetry()
@@ -101,11 +92,11 @@ class FullViewShotTest {
         save(name) { FullView(last, telemetry, zone = ZoneOffset.UTC) }
     }
 
-    /** The cockpit feed v2, with Alerts lighting what they are about and the tablet's battery warm on its cable. */
+    /** Alerts lighting what they are about and the tablet's battery warm on its cable. */
     @Test
     fun theFullViewWithAlertsAsGlows() {
         assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
-        val base = readings("v1/cockpit-feed.json")
+        val base = readings("v1/full.json")
         val alerts = base.alerts + listOf(Alert(Tone.WARN, "CPU 92 °C", "cpu"), Alert(Tone.CRITICAL, "GPU 91 °C", "gpu"), Alert(Tone.WARN, "Disk /home 93 % full", "disk:/home"))
         val readings = base.copy(alerts = alerts).withTablet(emptyList(), TabletBattery(Tone.WARN, charging = true)) as Screen.Readings
         val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
@@ -113,37 +104,22 @@ class FullViewShotTest {
     }
 
     /**
-     * The cockpit feed v3: the Docket and CI as its exceptions plus the green count. COCKPIT_SHOT_FEED
-     * names another v3 example to show (such as docket-longest.json or docket-stale.json).
+     * The Docket, and CI as its exceptions plus the green count. COCKPIT_SHOT_FEED names another feed
+     * example to show (such as docket-longest.json or docket-stale.json).
      */
     @Test
     fun theFullViewWithTheDocket() {
         assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
         val example = System.getenv("COCKPIT_SHOT_FEED")
-        val readings = if (example == null) readings("v1/cockpit-feed-v3.json") else withFeedV3(example)
+        val readings = if (example == null) readings("v1/full.json") else withFeed(example)
         val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
         save("full-view-docket" + (example?.removeSuffix(".json")?.let { "-$it" } ?: "")) { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
     }
 
-    /**
-     * The cockpit feed v4: no Leads in the Factory panel, and Agents' as their waiting issues alone.
-     * COCKPIT_SHOT_FEED names another v4 example to show.
-     */
-    @Test
-    fun theFullViewWithTheFeedV4() {
-        assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
-        val example = System.getenv("COCKPIT_SHOT_FEED")
-        val readings = if (example == null) readings("v1/cockpit-feed-v4.json") else withFeedV4(example)
-        val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
-        save("full-view-v4" + (example?.removeSuffix(".json")?.let { "-$it" } ?: "")) { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
-    }
-
-    /** Standby with the Lab's glance as the factory sends it. */
     @Test
     fun standbyAsAPicture() {
         assumeTrue("COCKPIT_SHOTS names no folder", !folder.isNullOrEmpty())
-        val base = readings("v1/standby.json")
-        val readings = base.copy(feed = base.feed?.let { feed -> feed.copy(chips = feed.chips.map { if (it.id == "lab") it.copy(text = "1/1 \uDB82\uDD89 0 \uDB80\uDDBC 3") else it }) })
+        val readings = readings("v1/standby.json")
         val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
         save("standby") { StandbyView(readings, telemetry, zone = ZoneOffset.UTC) }
     }

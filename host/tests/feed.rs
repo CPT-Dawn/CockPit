@@ -9,7 +9,8 @@ use serde_json::Value;
 use support::*;
 
 /// `bar-feed.json` as it must reach the app: the same document, the same key order and the
-/// same numbers as written, with only the whitespace between tokens gone.
+/// same numbers as written, with only the whitespace between tokens gone. It is a feed of another
+/// version than the contract's: the Host relays any, and the app reads only the one it knows.
 const RELAYED: &str = concat!(
     r#"{"version":1,"generated":"2026-12-06T18:04:19.894Z","glance":["#,
     r#"{"id":"claude","label":"󰚩","text":"32%","tone":"ok","tooltip":"Claude: 5h 3%, weekly 32%"},"#,
@@ -33,7 +34,7 @@ fn stale(snapshot: &Value) -> bool {
 }
 
 #[test]
-fn relays_the_bar_feed_unchanged_inside_each_snapshot() {
+fn relays_a_feed_of_any_version_unchanged_inside_each_snapshot() {
     let rig = Rig::new();
     rig.use_fake_factory();
     let host = rig.start();
@@ -52,14 +53,12 @@ fn relays_the_bar_feed_unchanged_inside_each_snapshot() {
     assert_eq!(rig.factory_runs()[0].1, "cockpit --json");
 }
 
-/// The contract's own v2 example, as `factory cockpit --json` prints it: relayed as it came (in a
-/// Snapshot the rig checks against v1), with each critical row an alert and no critical chip whose section
-/// already has one.
-#[test]
-fn relays_the_cockpit_feed_v2_and_alerts_its_critical_rows() {
+/// Relays the feed example `name`, as `factory cockpit --json` prints it, checks that it came as it
+/// was (in a Snapshot the rig checks against v1), and returns the alerts the feed raised.
+fn alerts_of_relayed_example(name: &str) -> Vec<Value> {
     let rig = Rig::new();
     rig.use_fake_factory();
-    let example = contract_dir().join("examples/cockpit-feed-v2/full.json");
+    let example = contract_dir().join("examples/cockpit-feed-v4").join(name);
     std::fs::copy(&example, rig.factory_dir().join("feed.json")).unwrap();
     let expected: Value =
         serde_json::from_str(&std::fs::read_to_string(&example).unwrap()).unwrap();
@@ -69,72 +68,39 @@ fn relays_the_cockpit_feed_v2_and_alerts_its_critical_rows() {
 
     let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
 
-    assert_eq!(snapshot["bar_feed"]["stale"], false);
-    assert_eq!(snapshot["bar_feed"]["feed"], expected);
-    let feed_alerts: Vec<&Value> = snapshot["alerts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|a| {
-            a["source"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("feed:") || s.starts_with("glance:"))
-        })
-        .collect();
+    assert_eq!(snapshot["bar_feed"]["stale"], false, "{name}");
+    assert_eq!(snapshot["bar_feed"]["feed"], expected, "{name}");
+    let from_feed = |alert: &&Value| {
+        alert["source"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("feed:") || s.starts_with("glance:"))
+    };
+    let alerts = snapshot["alerts"].as_array().unwrap();
+    alerts.iter().filter(from_feed).cloned().collect()
+}
+
+/// Each critical row is an alert, and no critical chip whose section already has one.
+#[test]
+fn relays_the_feed_example_unchanged_and_alerts_its_critical_rows() {
     assert_eq!(
-        feed_alerts,
-        vec![
-            &serde_json::json!({"source": "feed:systems:docker", "tone": "critical", "text": "Systems docker down"}),
-            &serde_json::json!({"source": "feed:ci:OWNER/REPO", "tone": "critical", "text": "CI OWNER/REPO red"}),
+        alerts_of_relayed_example("full.json"),
+        [
+            serde_json::json!({"source": "feed:systems:docker", "tone": "critical", "text": "Systems docker down"}),
+            serde_json::json!({"source": "feed:ci:OWNER/REPO", "tone": "critical", "text": "CI OWNER/REPO red"}),
         ]
     );
 }
 
-/// The contract's v3 and v4 examples, as `factory cockpit --json` prints them: each relayed as it
-/// came, the Docket raising no Alert however long it is, and the critical CI and Systems rows alerting
-/// as in v2.
+/// The Docket raises no alert, however long it is.
 #[test]
-fn relays_the_cockpit_feed_v3_and_v4_unchanged_and_the_docket_raises_no_alert() {
-    for (folder, name) in [
-        ("cockpit-feed-v3", "full.json"),
-        ("cockpit-feed-v3", "docket-longest.json"),
-        ("cockpit-feed-v4", "full.json"),
-        ("cockpit-feed-v4", "docket-longest.json"),
-    ] {
-        let name = format!("{folder}/{name}");
-        let rig = Rig::new();
-        rig.use_fake_factory();
-        let example = contract_dir().join("examples").join(&name);
-        std::fs::copy(&example, rig.factory_dir().join("feed.json")).unwrap();
-        let expected: Value =
-            serde_json::from_str(&std::fs::read_to_string(&example).unwrap()).unwrap();
-        let host = rig.start();
-        let mut app = host.app();
-        rig.tablet_present();
-
-        let snapshot = app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
-
-        assert_eq!(snapshot["bar_feed"]["stale"], false, "{name}");
-        assert_eq!(snapshot["bar_feed"]["feed"], expected, "{name}");
-        let feed_alerts: Vec<&str> = snapshot["alerts"]
-            .as_array()
-            .unwrap()
+fn relays_the_longest_docket_unchanged_and_it_raises_no_alert() {
+    let alerts = alerts_of_relayed_example("docket-longest.json");
+    assert!(
+        alerts
             .iter()
-            .filter_map(|a| a["source"].as_str())
-            .filter(|s| s.starts_with("feed:") || s.starts_with("glance:"))
-            .collect();
-        assert!(
-            feed_alerts.iter().all(|s| !s.contains("docket")),
-            "{name}: {feed_alerts:?}"
-        );
-        if name.ends_with("/full.json") {
-            assert_eq!(
-                feed_alerts,
-                vec!["feed:systems:docker", "feed:ci:OWNER/REPO"],
-                "{name}"
-            );
-        }
-    }
+            .all(|a| !a["source"].as_str().unwrap().contains("docket")),
+        "{alerts:?}"
+    );
 }
 
 #[test]

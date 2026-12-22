@@ -58,30 +58,15 @@ class StandbyViewTest {
             // Why the CockPit stands by.
             "STANDBY", "PC LOCKED",
             // Every glance by what it watches, with its text.
-            "CLAUDE", "32%", "AGY", "99%", "FACTORY", "2 working", "CI", "1 failing", "LAB", "3/3", "󰦉", "0", "󰆼", "4",
-            // The alerts: the feed's two critical items.
-            "agy 99%", "CI runners 9/10 busy",
-        )
-        assertEquals(emptyList<String>(), expected.filterNot { it in texts })
-        // The instruments, the track and the feed's rows stay on the full view.
-        assertEquals(emptyList<String>(), listOf("4 CORES", "Song A", "runners").filter { it in texts })
-        // The clock shows no seconds.
-        assertEquals(emptyList<String>(), texts.filter { it.matches(Regex(""":\d\d|\d\d:\d\d:\d\d""")) })
-    }
-
-    @Test
-    fun showsTheCockpitFeedV2sGlancesAndAlertsWhenThePcIsLocked() {
-        val texts = shown(readings("v1/cockpit-feed.json").copy(presence = Presence.LOCKED))
-        val expected = listOf(
-            "STANDBY", "PC LOCKED",
-            // One glance per section, by what it watches, with its text.
-            "SYSTEMS", "1 down", "LEADS", "3 running", "QUEUE", "2 waiting", "HARNESSES", "81%", "HOST", "62%", "LAB", "2/4", "CI", "1 red",
+            "SYSTEMS", "1 down", "QUEUE", "2 waiting", "HARNESSES", "81%", "LAB", "2/4", "CI", "1 red",
             // The alerts: the feed's two critical rows.
             "Systems docker down", "CI OWNER/REPO red",
         )
         assertEquals(emptyList<String>(), expected.filterNot { it in texts })
-        // The feed's rows stay on the full view.
-        assertEquals(emptyList<String>(), listOf("docker", "3/4 up", "claude 5h", "OWNER/REPO").filter { it in texts })
+        // The instruments, the track and the feed's rows stay on the full view.
+        assertEquals(emptyList<String>(), listOf("4 CORES", "Song A", "docker", "3/4 up", "claude 5h", "OWNER/REPO").filter { it in texts })
+        // The clock shows no seconds.
+        assertEquals(emptyList<String>(), texts.filter { it.matches(Regex(""":\d\d|\d\d:\d\d:\d\d""")) })
     }
 
     @Test
@@ -93,7 +78,7 @@ class StandbyViewTest {
     @Test
     fun manyGlancesAndAlertsStillFit() {
         val base = readings("v1/standby.json")
-        val chips = List(11) { Chip("watcher-$it", "󰈩", "${it * 11} leads", Tone.entries[it % Tone.entries.size]) }
+        val chips = List(11) { Chip("watcher-$it", "󰈩", "${it * 11} waiting", Tone.entries[it % Tone.entries.size]) }
         val alerts = listOf(
             Alert(Tone.WARN, "CPU 96 °C"), Alert(Tone.CRITICAL, "agy weekly 99 %"), Alert(Tone.WARN, "Tablet 46 °C"),
             Alert(Tone.WARN, "RAM 1.3 GB"), Alert(Tone.CRITICAL, "GPU 91 °C"), Alert(Tone.WARN, "Disk / 93 % full"),
@@ -144,22 +129,5 @@ class StandbyViewTest {
         val texts = shown(base.withTablet(listOf(Alert(Tone.CRITICAL, "Tablet battery overheating", "tablet:battery-health"))) as Screen.Readings)
         assertTrue("Tablet battery overheating" in texts)
         assertTrue("ALL CLEAR" !in texts)
-    }
-
-    @Test
-    fun theLabGlanceSpacesItsIconNumberPairsEvenly() {
-        val base = readings("v1/standby.json")
-        val monitor = "\uDB82\uDD89"
-        val stack = "\uDB80\uDDBC"
-        val feed = base.feed!!.let { feed -> feed.copy(chips = feed.chips.map { if (it.id == "lab") it.copy(text = "1/1 $monitor 0 $stack 3") else it }) }
-        val audit = laidOut(base.copy(feed = feed))
-        fun at(text: String) = audit.bounds(text) ?: error("'$text' is not shown")
-        fun gap(left: String, right: String) = at(right).left - at(left).right
-        // Between the pairs: from "1/1" to the monitor, and from its "0" to the stack.
-        assertEquals(gap("1/1", monitor), gap("0", stack), 0.5f)
-        // Inside a pair: each icon stands clear of its number, the same way.
-        assertEquals(gap(monitor, "0"), gap(stack, "3"), 0.5f)
-        assertTrue("an icon touches its number: ${gap(monitor, "0")}", gap(monitor, "0") >= 3f)
-        assertTrue("the pairs stand apart more than an icon from its number", gap("1/1", monitor) > gap(monitor, "0") + 2f)
     }
 }

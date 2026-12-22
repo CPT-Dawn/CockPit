@@ -130,7 +130,7 @@ class HostClockTest {
         val full = Screen.LinkLost.after(LinkEvent.Line(File(contract, "examples/v1/full.json").readText())) as Screen.Readings
         val reset = at(minute + 125)
         val meter = Row.Meter("claude 5h", 0.2, "20%", Tone.OK, reset)
-        val shown = full.copy(utcOffset = ZoneOffset.ofTotalSeconds(30), feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("Claude", listOf(meter)))))
+        val shown = full.copy(utcOffset = ZoneOffset.ofTotalSeconds(30), feed = BarFeed(stale = false, chips = emptyList(), sections = listOf(Section("Harnesses", listOf(meter)))))
         assertEquals(1_000L, shown.untilNextTick(at(minute + 4), fallback = ZoneOffset.UTC))
         assertEquals(500L, shown.untilNextTick(at(minute + 29, 500), fallback = ZoneOffset.UTC))
         // Without the PC's zone, the clock reads in the tablet's, and so does its minute.

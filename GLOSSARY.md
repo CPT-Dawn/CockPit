@@ -45,5 +45,5 @@ How the PC drives its two fans: Auto, the firmware's own curve, or Max, both fan
 _Avoid_: fan profile, thermal profile (the platform's power profile is a different setting)
 
 **Docket**:
-The open issues and pull requests across the owner's repos, counted in three parts: Yours (to triage, to build, to review), Agents' (waiting, and in progress in a feed before version 4, ADR 0003) and Parked (waiting on someone else's answer).
+The open issues and pull requests across the owner's repos, counted in three parts: Yours (to triage, to build, to review), Agents' (waiting) and Parked (waiting on someone else's answer).
 _Avoid_: queue (the factory's waiting claims), backlog, inbox, board
