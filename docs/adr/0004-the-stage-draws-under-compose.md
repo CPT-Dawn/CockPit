@@ -1,6 +1,6 @@
 # The stage draws the light and motion with OpenGL ES, under a Compose window of words and touch
 
-Up to 1.0.0 Compose drew everything on its Canvas, in two stacked passes. On the tablet that ran at about 55 frames a second with every frame late (28 ms at the median), it stalled whenever a Snapshot recomposed the view, and Android 8.1's Canvas has no real blur, so every glow was a gradient. From 1.1.0 a full-screen `GLSurfaceView` lies under the window. Its own thread steps the Telemetry and draws the sky, the instruments, the charts and every figure that counts. Compose keeps what it is good at: layout, fonts, still text, icons, touch and semantics. It hands each instrument to the stage as a node with the place it laid out (`Modifier.staged`), so the layout has one owner.
+Up to 1.0.0 Compose drew everything on its Canvas, in two stacked passes. On the tablet that ran at about 55 frames a second with every frame late (28 ms at the median), it stalled whenever a Snapshot recomposed the view, and Android 8.1's Canvas has no real blur, so every glow was a gradient. Since 2026-12-22 a full-screen `GLSurfaceView` lies under the window. Its own thread steps the Telemetry and draws the sky, the instruments, the charts and every figure that counts. Compose keeps what it is good at: layout, fonts, still text, icons, touch and semantics. It hands each instrument to the stage as a node with the place it laid out (`Modifier.staged`), so the layout has one owner.
 
 ## Considered Options
 
