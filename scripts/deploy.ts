@@ -96,6 +96,8 @@ function deploy() {
 
   console.log("deploy: installing on the tablet named in the Host's config");
   runMasked("adb install", ["adb", "-s", serial, "install", "-r", apk], serial);
+  // Android runs a fresh install interpreted until it compiles it overnight, too slow for sixty frames a second.
+  runMasked("compiling the app", ["adb", "-s", serial, "shell", "cmd", "package", "compile", "-m", "speed", "-f", PACKAGE], serial);
   // Launching once takes the app out of the stopped state Android puts new installs in.
   runMasked("starting the app", ["adb", "-s", serial, "shell", "am", "start", "-n", `${PACKAGE}/.MainActivity`], serial);
   console.log("deploy: done");
