@@ -19,4 +19,4 @@ The CockPit runs as a native Android app on the tablet, which draws every gauge 
 - The app is Kotlin with Jetpack Compose, drawing on Canvas; it runs as the device owner in lock-task mode, starts on boot and keeps the screen on.
 - The tablet stays plugged in by USB with adb on, so the lab (devlab) must be told to leave it alone: it is a reserved device in the machine's devlab config, never leased, prepared or probed.
 - The PC sends data at the rate it is measured (system stats at the Host's cadence, every 2 s by default, the bar feed as the factory refreshes it); smooth motion between samples is the app's job.
-- The factory stays the only measurer of factory data (Factory ADR 0001); the host only relays its bar feed.
+- The factory stays the only measurer of factory data (Factory ADR 0005); the host only relays its bar feed.
