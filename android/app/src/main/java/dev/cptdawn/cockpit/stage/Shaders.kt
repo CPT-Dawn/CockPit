@@ -384,9 +384,9 @@ void main() {
     float z = sqrt(max(1. - rr, 0.));
     float swell = .020 + .13 * u_slop;
     float at = 1. - 2. * u_level;
-    // The water's own frame: level with the world outside, however the tablet leans.
+    // The water's own frame, level with the world outside: with the picture's right edge raised (u_lean over 0) it stands higher on the left.
     float cl = cos(u_lean), sl = sin(u_lean);
-    vec2 w = vec2(q.x * cl - q.y * sl, q.x * sl + q.y * cl);
+    vec2 w = vec2(q.x * cl + q.y * sl, q.y * cl - q.x * sl);
     float front = at + wave(w.x, 0.) * swell + w.x * u_slop * .22 * sin(u_t * 3.1);
     float back = at - .035 + wave(-w.x * 1.2, 2.1) * swell * 1.2 - w.x * u_slop * .18 * sin(u_t * 3.1);
     float aa = 1.3 / u_R;

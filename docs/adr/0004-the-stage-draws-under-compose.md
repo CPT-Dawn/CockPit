@@ -22,6 +22,7 @@ Up to 1.0.0 Compose drew everything on its Canvas, in two stacked passes. On the
 - The nebula and the corona are drawn by turns, each thirty times a second. Both drift too slowly to tell.
 - Colours are mixed channel by channel in the stage. Compose's `lerp` goes through Oklab, and at several hundred a frame it cost more than the drawing did.
 - Standby shows the stars where they stand over the PC. The PC sends its zone and no place, so the longitude follows from the zone and the latitude is fixed at 20 degrees north. The moon keeps its true phase and hours, on an arc that stays in the picture.
-- The music moves the light and never flashes it: a drum pushes the gas and swells the corona by at most a fifth.
+- The music moves the light and never flashes it: a drum pushes the gas and sends a ring of light out through the corona, under three a second however fast it plays.
+- Under 30 % of battery the stage draws thirty frames a second and the gas fifteen, until the battery is back at 45 %. The cable gives little more than the full picture takes.
 - Android runs a fresh install interpreted, which is too slow for this. `bun run deploy` compiles the app before it starts it.
 - When the view is black the stage draws once and rests, as the tablet may stand black for hours on its battery.
