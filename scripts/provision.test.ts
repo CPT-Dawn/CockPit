@@ -40,6 +40,13 @@ test("makes the CockPit the device owner of the tablet named in the Host's confi
   expect(adbCalls().at(-1)).toBe(`-s ${SERIAL} shell am start -n dev.cptdawn.cockpit/.MainActivity`);
 });
 
+test("lets the screen go off 15 s after the PC is gone, also on a tablet that is provisioned already", () => {
+  const run = provision({ FAKE_ADB_OWNER: "dev.cptdawn.cockpit" });
+
+  expect(run.code, run.output).toBe(0);
+  expect(adbCalls()).toContain(`-s ${SERIAL} shell settings put system screen_off_timeout 15000`);
+});
+
 test("asks for bun run deploy first when the CockPit is not installed yet", () => {
   const run = provision({ FAKE_ADB_NOT_INSTALLED: "1" });
 

@@ -1,9 +1,12 @@
 // bun run provision: the one-time step that makes the CockPit the tablet's device owner, so it
-// may pin itself in lock-task mode, be the home screen and keep the screen on. Run it once on
+// may pin itself in lock-task mode and be the home screen, and sets how soon the screen goes off. Run it once on
 // the freshly reset tablet, after the first `bun run deploy`.
 import { main, PACKAGE, runMasked, runQuiet, ScriptError, tabletSerial } from "./tablet";
 
 const ADMIN = `${PACKAGE}/.AdminReceiver`;
+
+/** How long the screen stays on, black, once the PC is gone: longer than a restart of the Host or a deploy takes. */
+const SCREEN_OFF_MILLIS = 15_000;
 
 /** How far a dumpsys line is indented. */
 const indent = (l: string) => l.length - l.trimStart().length;
@@ -44,6 +47,8 @@ function provision() {
       );
     }
   }
+  const timeout = ["settings", "put", "system", "screen_off_timeout", String(SCREEN_OFF_MILLIS)];
+  runMasked("setting the screen's timeout", adb("shell", ...timeout), serial);
   runMasked("starting the app", adb("shell", "am", "start", "-n", `${PACKAGE}/.MainActivity`), serial);
 }
 

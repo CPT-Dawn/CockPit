@@ -117,7 +117,7 @@ enum class View {
     /** Clock, glances and alerts, dimmed, while the PC is idle or locked. */
     STANDBY,
 
-    /** No link to the Host (the PC asleep, off, or unplugged): black at minimum brightness. */
+    /** No link to the Host (the PC asleep, off, or unplugged): black at minimum brightness, until the screen goes off (see [Kiosk.shows]). */
     BLACK,
     UPDATE_APP,
 }

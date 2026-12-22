@@ -15,7 +15,6 @@ import android.util.SparseArray
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
@@ -34,7 +33,8 @@ import dev.cptdawn.cockpit.stage.StageView
 import java.time.ZoneId
 
 /**
- * Shows the CockPit. The link runs while the activity is visible and keeps no state of its own.
+ * Shows the CockPit. The link runs for as long as the activity lives, also behind a screen that is off: the PC's
+ * first Snapshot switches it on (see [Kiosk.shows]).
  * As device owner it pins itself in lock-task mode (Kiosk). Only the full view takes touch, for its
  * Controls (ADR 0002); Standby and the black screen swallow every touch, and every key is
  * swallowed; the power button never reaches an app.
@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
         set(value) {
             field = value
             change.show(value)
+            kiosk.shows(value.view)
         }
 
     /** What the window shows. */
@@ -178,10 +179,10 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION") // OnSystemUiVisibilityChangeListener: 8.1 has nothing newer.
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // The stage lies under the window and shows through wherever the window draws nothing.
         window.setBackgroundDrawable(null)
         change.show(screen)
+        kiosk.shows(screen.view)
         window.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
             if (visibility and View.SYSTEM_UI_FLAG_FULLSCREEN == 0) kiosk.systemBarsShown()
         }
@@ -191,6 +192,12 @@ class MainActivity : ComponentActivity() {
             addView(panel)
             addView(veil)
         })
+        link.start()
+    }
+
+    override fun onDestroy() {
+        link.stop()
+        super.onDestroy()
     }
 
     override fun onPause() {
@@ -200,7 +207,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        link.start()
         started = true
         ticker.post(tick)
         registerReceiver(batteryWatch, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -218,13 +224,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        link.stop()
         started = false
         ticker.removeCallbacks(tick)
         unregisterReceiver(batteryWatch)
-        // Nobody sees it go, so it goes at once: a fall would wait for frames a stopped window never draws.
-        screen = Screen.LinkLost
-        change.cut(screen)
         super.onStop()
     }
 

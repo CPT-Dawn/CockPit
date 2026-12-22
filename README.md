@@ -33,7 +33,7 @@ The PC sends one line of JSON every two seconds and a short one 30 times a secon
 - **The factory.** The harnesses' quota windows, lab leases, any repo whose CI isn't green, and the Docket. The Docket counts every open issue and PR across my repos as mine to triage, build or review, as agents' work, or as parked. Closing one sends a shooting star across the windshield.
 - **The desk.** A clock, a sound deck, and Now Playing, where every song gets a planet of its own in its album's colours. The planet's moon goes round once per song, and the whole sky dances to the music. Each drum bends it, the bass stands up in fountains, and each side answers its own speaker. When the bass comes back after a quiet part, a tsunami of the album's colours rolls in from both edges and clashes over the star on the beat.
 - **Controls.** Tap the fan rotors to switch between Auto and Max, drag the volume, flip the mic and camera, skip a track. A Control shows as pending until the PC reports back, so the tablet never shows a switch the PC didn't flip.
-- **Standby.** When the PC goes idle or locks, the CockPit dims to a clock, a few glances and any alerts over a planet's edge, where the sun rises and sets with the time of day. The stars, the constellations and the moon's phase are the real ones for that hour. When the PC sleeps, the screen goes black.
+- **Standby.** When the PC goes idle or locks, the CockPit dims to a clock, a few glances and any alerts over a planet's edge, where the sun rises and sets with the time of day. The stars, the constellations and the moon's phase are the real ones for that hour. When the PC sleeps, turns off or is unplugged, the tablet's screen goes off 15 seconds later, and it comes back on with the PC.
 
 ## Why it's built this way
 
@@ -41,7 +41,7 @@ The PC sends one line of JSON every two seconds and a short one 30 times a secon
 - **No open ports.** The app listens on the tablet's loopback, and the Host dials in through adb, so nothing on the PC or the network has a port to knock on. Commands from the touchscreen ride back up the same Link. ([ADR 0002](docs/adr/0002-commands-ride-the-link-back-up.md))
 - **It hears the music, never the room.** The Host listens to what the PC plays, never to a microphone, and only eight loudness figures, a drum hit and eight left-to-right positions leave it. ([ADR 0005](docs/adr/0005-the-music-rides-the-link-as-a-pulse.md))
 - **Missing a Snapshot costs nothing.** Each Snapshot is complete in itself. If one is lost, the next one is just as good.
-- **It's a kiosk.** The app is the tablet's device owner. It pins itself in lock-task mode, serves as the home screen, boots into itself and keeps the screen awake while plugged in.
+- **It's a kiosk.** The app is the tablet's device owner. It pins itself in lock-task mode, serves as the home screen, boots into itself, and its screen is on while the PC is.
 - **The contract comes first.** Both sides test against the same JSON Schemas in [`contract/`](contract/README.md), so the Host and the app can't drift apart unnoticed.
 
 ## How it works

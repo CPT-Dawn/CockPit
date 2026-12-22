@@ -54,6 +54,11 @@ class ManifestTest {
     }
 
     @Test
+    fun theCockPitMaySwitchTheScreenOn() {
+        assertTrue(manifest.children("uses-permission").any { it.attr("name") == "android.permission.WAKE_LOCK" })
+    }
+
+    @Test
     fun theCockPitStartsOnBoot() {
         val permissions = manifest.children("uses-permission").map { it.attr("name") }
         val boot = component("receiver", ".BootReceiver")

@@ -7,7 +7,9 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.PowerManager
 import android.view.View
+import android.view.WindowManager
 
 /** Tablet on Android 8.1: DevicePolicyManager acting for AdminReceiver, and the activity's window. */
 class AndroidTablet(private val activity: Activity) : Tablet {
@@ -43,6 +45,19 @@ class AndroidTablet(private val activity: Activity) : Tablet {
 
     override fun pin() = activity.startLockTask()
 
+    override fun keepAwake(awake: Boolean) = with(activity.window) {
+        if (awake) addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /**
+     * A wake lock that switches the screen on as it is taken: the activity is stopped then, so its window cannot.
+     * It holds the screen until the window is back and holds it itself.
+     */
+    @Suppress("DEPRECATION")
+    override fun wake() = activity.getSystemService(PowerManager::class.java)
+        .newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "cockpit:wake")
+        .acquire(WAKE_MILLIS)
+
     /**
      * Plain immersive rather than sticky: an edge swipe clears the flags, which tells the
      * activity (Kiosk.systemBarsShown) to hide the bars again at once. 8.1 predates
@@ -66,4 +81,9 @@ class AndroidTablet(private val activity: Activity) : Tablet {
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
     override fun closeSystemDialogs() = activity.sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+
+    private companion object {
+        /** Longer than the tablet takes to bring its window back. */
+        const val WAKE_MILLIS = 5_000L
+    }
 }

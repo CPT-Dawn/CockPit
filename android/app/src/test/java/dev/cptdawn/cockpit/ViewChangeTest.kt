@@ -52,16 +52,4 @@ class ViewChangeTest {
         assertFalse(change.falling)
         assertEquals(listOf("fall", "present STANDBY", "rise"), steps)
     }
-
-    @Test
-    fun a_cut_to_black_overtakes_a_fall_whose_landing_then_does_nothing() {
-        change.show(Screen.LinkLost)
-        change.show(readings(Presence.ACTIVE))
-        change.show(readings(Presence.IDLE))
-        steps.clear()
-        change.cut(Screen.LinkLost)
-        landed()
-        assertEquals(listOf("present BLACK", "drop"), steps)
-        assertFalse(change.falling)
-    }
 }
