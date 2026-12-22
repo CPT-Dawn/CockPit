@@ -1,6 +1,6 @@
 name: cargo-deny
 
-# Advisories, licenses, bans and sources (config: host/deny.toml).
+# Advisories, licenses, bans and sources of both crates (config: deny.toml).
 # Also runs daily: a new RustSec advisory or a yanked crate can break a
 # quiet tree, and a red scheduled run is how you hear about it.
 
@@ -40,4 +40,10 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: host/Cargo.toml
+          command: check ${{ matrix.checks }}
+
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        if: ${{ !cancelled() }}
+        with:
+          manifest-path: android/gas/Cargo.toml
           command: check ${{ matrix.checks }}

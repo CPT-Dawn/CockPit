@@ -1,4 +1,5 @@
-# cargo-deny: advisories, licenses, bans and sources. Run `cargo deny check`.
+# cargo-deny: advisories, licenses, bans and sources, for both crates: the
+# Host and the gas. Run `cargo deny check` in host/ and in android/gas/.
 # CI runs it in .github/workflows/deny.yml on every push and pull request,
 # and daily, so a new advisory or a yanked crate turns the repo red even
 # when nothing here changes.
