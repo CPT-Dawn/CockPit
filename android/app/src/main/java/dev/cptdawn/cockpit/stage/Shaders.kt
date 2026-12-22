@@ -60,13 +60,13 @@ void main() {
 /**
  * The nebula, drawn small and stretched: clouds of teal and violet folded through each other, the
  * star's corona reaching out through them, and a warm band low in the sky at dawn and dusk. The
- * gas bends the clouds by its drift (u_drift) and lights them with its ink (u_ink). On Standby the
+ * gas bends the clouds by its drift (u_drift); its light is laid on them later (see [BLEND]). On Standby the
  * star gives way to the dawn and the Milky Way. It keeps the square root of each colour, so the darks
  * keep their steps.
  */
 internal const val NEBULA = HEAD + RAMP + CORES + """
 in vec2 v;
-uniform sampler2D u_noise, u_drift, u_ink;
+uniform sampler2D u_noise, u_drift;
 uniform float u_t, u_energy, u_gpu, u_warm, u_alert, u_standby, u_power;
 uniform vec2 u_star;
 uniform vec3 u_sun, u_pole, u_heart, u_looks;
@@ -75,8 +75,6 @@ void main() {
   vec2 px = v * vec2(1280., 800.);
   // The clouds are read from where the gas dragged them here from, so they swirl as it does.
   vec2 p = (px + texture(u_drift, v).rg) / 800.;
-  vec3 ink = texture(u_ink, v).rgb;
-  ink *= ink * 1.5;
   vec2 q = texture(u_noise, p * .33 + vec2(u_t * .0023, -u_t * .0015)).rg - .5;
   float cloud = texture(u_noise, p * .52 + q * .42 + vec2(-u_t * .0019, u_t * .0012)).r;
   float veil = texture(u_noise, p * .95 + q * .75 + vec2(u_t * .0016, u_t * .0007)).b;
@@ -89,9 +87,6 @@ void main() {
   col += vec3(.110, .060, .235) * smoothstep(.30, .85, mass + .32 * right - .12) * (.30 + .9 * veil) * (.75 + .6 * u_gpu);
   col += vec3(.016, .095, .165) * left * veil * 1.25;
   col += vec3(.10, .34, .30) * veil * veil * cloud * .75;
-  // The light the gas carries, thick where the clouds fold and threaded where they thin.
-  float thread = texture(u_noise, p * 1.9 + q * .5).b;
-  col += ink * (.16 + 1.5 * veil * thread + .55 * cloud * thread * thread);
   float rise0 = smoothstep(-60., 10., u_sun.z);
   if (u_standby < .5) {
     col *= 1.3;
@@ -169,21 +164,50 @@ void main() {
  */
 internal const val BLEND = HEAD + """
 in vec2 v;
-uniform sampler2D u_nebula, u_glow, u_shade;
+uniform sampler2D u_nebula, u_glow, u_shade, u_near, u_ink;
 uniform vec2 u_shift, u_star;
 uniform vec3 u_light;
-uniform float u_wave;
-uniform sampler2D u_near;
+uniform float u_wave, u_thump;
+/** The fronts the drums sent out: where from, how far out, and how far they shift the sky, in design pixels. */
+uniform vec4 u_front[3];
 out vec4 o;
+/** What each front lifts at a place r from its middle: a crest with a trough before and behind it. */
+vec2 bent(vec4 front, vec2 px) {
+  vec2 d = px - front.xy;
+  float r = length(d) + 1., w = (r - front.z) * .019;
+  return d / r * front.w * w * exp(-w * w);
+}
 void main() {
+  vec2 px = v * vec2(1280., 800.);
   vec4 shade = texture(u_shade, v - u_shift);
+  vec2 d = px - u_star;
+  float r = length(d);
+  // The drums bend the whole sky: the fronts as they pass, and round the star the cone's own swing.
+  vec2 bend = bent(u_front[0], px) + bent(u_front[1], px) + bent(u_front[2], px);
+  bend -= d * u_thump * exp(-r * .0052) * .011;
   // The glass's thick edge shows what lies further in, as a lens does.
-  vec2 at = v - (shade.ba - .502) * vec2(.050, .080);
+  vec2 at = v - (shade.ba - .502) * vec2(.050, .080) + bend / vec2(1280., 800.);
   vec3 sky = texture(u_nebula, at).rgb;
-  float r = length(v * vec2(1280., 800.) - u_star);
+  sky *= sky;
+  // The light the gas carries, as a liquid would show it: its folds catch the star's light on the side that faces it.
+  vec3 ink = texture(u_ink, at).rgb;
+  float thick = ink.r + ink.g + ink.b;
+  vec3 beside = texture(u_ink, at + vec2(.0045, 0.)).rgb, under = texture(u_ink, at + vec2(0., .0072)).rgb;
+  vec2 slope = vec2(beside.r + beside.g + beside.b, under.r + under.g + under.b) - thick;
+  float gloss = dot(slope, d / (r + 40.)), fold = dot(slope, slope);
+  // Dyes that mix go grey: what makes them differ is drawn out again.
+  ink = max(ink * 1.75 - thick * .25, 0.);
+  // Clouds show through the dye, so a deep one is never flat, and its edges stand out dark or bright as they lie to the star.
+  float cloud = min(5. * (sky.r + sky.g + sky.b), 1.6);
+  ink *= (.16 + ink * 1.1) * (.55 + cloud) * clamp(1. - gloss * 4.6, .30, 2.8) * (1. + 4. * min(fold, .16));
+  // Bright, but it keeps its colour, and the star's own dial stays clear of it.
+  // It keeps further off words than the clouds do: the shade counts twice for it.
+  ink *= smoothstep(96., 215., r) * shade.r * (1.6 - .5 * shade.g) / (1. + .95 * max(ink.r, max(ink.g, ink.b)));
+  // Where the gas is lit it covers the sky behind it.
+  sky = sky * (1. - .6 * min(thick, 1.)) + ink;
   float lit = 1. / (1. + r * r * .0000062);
   float wave = exp(-abs(r - u_wave) * .022) * step(r, u_wave + 40.);
-  vec3 col = sky * sky * shade.r + u_light * (lit * shade.g * .030 + wave * .05);
+  vec3 col = sky * shade.r + u_light * (lit * shade.g * .030 + wave * .05);
   col += texture(u_glow, v).rgb * .85 + texture(u_near, v).rgb * .30;
   o = vec4(sqrt(min(col, 1.)), min((lit * .62 + wave * .9) * .6, 1.));
 }
@@ -366,15 +390,25 @@ void main() {
 }
 """
 
-/** Memory, an ocean in a glass world: its level is the share in use, and it slops when that moves. */
+/**
+ * Memory, an ocean in a glass world: its level is the share in use, and its surface is the [Sea]'s,
+ * a height for each of its columns, four to a vector. It foams where the surface is steep or high.
+ */
 internal const val OCEAN = HEAD + """
 in vec2 p;
 uniform sampler2D u_noise;
-uniform float u_R, u_t, u_level, u_slop, u_lean, u_star, u_pass, u_power;
+uniform vec4 u_sea[12];
+uniform float u_R, u_t, u_level, u_star, u_pass, u_power;
 uniform vec3 u_tint;
 out vec4 o;
-float wave(float x, float phase) {
-  return sin(x * 2.6 + u_t * 1.15 + phase) * .55 + sin(x * 4.7 - u_t * 1.6 + phase * 2.) * .30 + sin(x * 8.3 + u_t * 2.3) * .15;
+float column(int i) { return u_sea[i >> 2][i & 3]; }
+/** The surface at a place counted in strides of so many columns: its height, and its slope a stride. A curve led by three heights, so no corner shows; past the last whole stride its curve runs on to the glass. */
+vec2 surface(float s, int stride, float last) {
+  float i = clamp(floor(s + .5), 1., last), f = s - i;
+  int k = int(i) * stride;
+  float a = column(k - stride), b = column(k), c = column(k + stride);
+  float rise = .5 * (c - a), bend = a - 2. * b + c;
+  return vec2(b + .125 * bend + f * (rise + .5 * f * bend), rise + f * bend);
 }
 void main() {
   float r = length(p);
@@ -384,23 +418,28 @@ void main() {
   float alpha = 0.;
   if (rr < 1.04) {
     float z = sqrt(max(1. - rr, 0.));
-    float swell = .020 + .13 * u_slop;
     float at = 1. - 2. * u_level;
-    // The water's own frame, level with the world outside: with the picture's right edge raised (u_lean over 0) it stands higher on the left.
-    float cl = cos(u_lean), sl = sin(u_lean);
-    vec2 w = vec2(q.x * cl + q.y * sl, q.y * cl - q.x * sl);
-    float front = at + wave(w.x, 0.) * swell + w.x * u_slop * .22 * sin(u_t * 3.1);
-    float back = at - .035 + wave(-w.x * 1.2, 2.1) * swell * 1.2 - w.x * u_slop * .18 * sin(u_t * 3.1);
+    // A column is a twenty-fourth of the radius wide. The back is the same water, mirrored and read at every second column, so it is softer.
+    vec2 near = surface(q.x * 24. + 23.5, 1, 46.), far = surface(11.5 - q.x * 11., 2, 22.);
+    float slope = near.y * 24.;
+    // Measured across the slope and not straight down, so a steep crest's line is as thin as a flat one's.
+    float down = q.y - at + near.x, under = down * inversesqrt(1. + slope * slope);
     float aa = 1.3 / u_R;
-    float inFront = smoothstep(front - aa, front + aa, w.y), inBack = smoothstep(back - aa, back + aa, w.y);
-    float deep = clamp((w.y - front) / 1.4, 0., 1.);
-    float caustic = texture(u_noise, q * vec2(.42, .55) / (.5 + .5 * z) + vec2(u_t * .006, -u_t * .012)).b;
-    caustic *= texture(u_noise, q * vec2(.60, .42) - vec2(u_t * .009, u_t * .004) + .4).b;
+    float inFront = smoothstep(-aa, aa, under), inBack = smoothstep(-aa, aa, q.y - at + .035 + far.x * .8);
+    float deep = clamp(down / 1.4, 0., 1.);
+    float foam = clamp(abs(slope) * .55 + near.x * 3. - .22, 0., 1.);
+    // The light in the water is bent by the surface it came through, the most close under it.
+    vec2 lit = q + vec2(slope * .12, near.x * .7) * (1. - deep) * (1. - deep);
+    float caustic = texture(u_noise, lit * vec2(.42, .55) / (.5 + .5 * z) + vec2(u_t * .006, -u_t * .012)).b;
+    caustic *= texture(u_noise, lit * vec2(.60, .42) - vec2(u_t * .009, u_t * .004) + .4).b;
     vec3 glassed = vec3(.014, .026, .042) + vec3(.03, .06, .08) * pow(1. - z, 2.);
-    vec3 sea = u_tint * mix(.40, .10, deep) + u_tint * caustic * mix(.95, .30, deep);
+    vec3 sea = u_tint * (mix(.40, .10, deep) + caustic * mix(.95, .30, deep));
+    vec3 crest = mix(u_tint, vec3(1.), .45);
     vec3 world = mix(glassed, u_tint * .17, inBack * .8);
     world = mix(world, sea * mix(.62, 1., smoothstep(.05, .8, rr)), inFront);
-    world += mix(u_tint, vec3(1.), .45) * (1. - smoothstep(aa, aa * 2.6, abs(w.y - front))) * .85;
+    // The foam hangs under the surface, deeper the more there is, and the caustics tear holes in it.
+    world += crest * foam * inFront * (1. - smoothstep(0., .03 + .17 * foam, under)) * (.20 + 1.8 * caustic);
+    world += crest * (1. - smoothstep(aa, aa * (2.6 + 1.6 * foam), abs(under))) * .85;
     vec3 light = normalize(vec3(.88, -.22, .42));
     float fresnel = pow(1. - z, 3.);
     world += mix(vec3(.55, .85, .95), u_tint, .4) * fresnel * (.13 + 1.15 * max(dot(q, light.xy), 0.) * (.65 + .6 * u_star));

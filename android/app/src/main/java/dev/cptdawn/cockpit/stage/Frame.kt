@@ -14,6 +14,9 @@ internal const val HIGH = 800f
 /** The star's heart: the middle of the windshield. */
 internal const val STAR_X = 640f
 
+/** The seam between the open sky and the console's glass. */
+internal const val SEAM = 352f
+
 /** How long the full view takes to light up, and how fast its shock front crosses the screen, in pixels a second. */
 internal const val IGNITION = 1.5f
 internal const val FRONT = 900f
@@ -140,7 +143,7 @@ internal inline fun nearWord(word: Rect, reach: Float, cell: Float, wide: Int, h
 /** Where the open sky keeps its light down, because words stand there. */
 internal class Hush {
     /** How much of the sky's light shows in each [HUSH_CELL] of the windshield and of Standby's sky, in percent. */
-    private val lightPercent = ByteArray(HUSH_WIDE * HUSH_HIGH)
+    val lightPercent = ByteArray(HUSH_WIDE * HUSH_HIGH)
     var words = emptyList<Rect>()
         private set
 
@@ -159,9 +162,9 @@ internal class Hush {
     fun at(x: Float, y: Float): Float =
         lightPercent[(y / HUSH_CELL).toInt().coerceIn(0, HUSH_HIGH - 1) * HUSH_WIDE + (x / HUSH_CELL).toInt().coerceIn(0, HUSH_WIDE - 1)] / 100f
 
-    private companion object {
+    companion object {
         /** How far from words the sky's light comes back, in design pixels. */
-        const val HUSH = 16f
+        private const val HUSH = 16f
         const val HUSH_CELL = 5f
         const val HUSH_WIDE = 256
         const val HUSH_HIGH = 120

@@ -15,7 +15,6 @@ import android.provider.Settings
 import android.util.SparseArray
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
@@ -142,7 +141,7 @@ class MainActivity : ComponentActivity() {
     private val controls = Controls(send = { link.send(it) })
 
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
-    private val feel = Feel(rotation = { panel.display?.rotation ?: Surface.ROTATION_0 }, felt = stage::feel)
+    private val feel = Feel(felt = stage::feel)
 
     private val link: Link = Link { event ->
         // The music goes straight to the stage: thirty a second would only keep the UI thread from its work.

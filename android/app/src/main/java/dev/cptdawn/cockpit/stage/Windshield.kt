@@ -118,8 +118,9 @@ internal class Windshield(private val frame: Frame, private val stage: Stage, pr
         val hush = frame.hush
         // Lighting up, the ship drops out of warp.
         val arriving = (1f - since / 2.6f).coerceIn(0f, 1f).let { it * it }
-        val warp = max(thrust, arriving)
-        val pace = .011f + .30f * warp + .05f * beat
+        // A drop throws it into warp too, and the fuller the song the faster it cruises.
+        val warp = max(max(thrust, arriving), music.surge)
+        val pace = .011f + .30f * warp + .05f * beat + .06f * music.intensity + .5f * music.surge * music.surge
         val shutter = .004f + .085f * warp
         for (star in ahead) {
             star.far -= pace * seconds
