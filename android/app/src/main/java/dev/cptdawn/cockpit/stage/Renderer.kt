@@ -171,7 +171,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
 
     private val stars = Array(190) { floatArrayOf(random.nextFloat() * WIDE, random.nextFloat() * HIGH, .35f + random.nextFloat() * random.nextFloat() * 1.1f, random.nextFloat(), .3f + random.nextFloat() * .9f) }
 
-    /** Where words stand: no star shines through them. */
+    /** Where words stand: no star or stream of bytes shines through them. */
     private var quiet = emptyList<Rect>()
 
     /** How far the stars have drifted, and how hard the ship's engines (the fans at Max) push, 0 to 1. */
@@ -377,13 +377,13 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val since = (clock - shownAt).toFloat()
         val foot = foot(set.view)
         thrust += ((if (set.nodes.any { (it.node as? Rotor)?.max == true }) 1f else 0f) - thrust) * min(1f, seconds * .9f)
-        drift += seconds * (1.1 + 46 * thrust)
+        drift += seconds * (1.1 + 30 * thrust)
         for ((x0, y, size, phase, rate) in stars) {
             // The near ones, the larger, drift faster.
             val x = (((x0 - drift * size) % WIDE + WIDE) % WIDE).toFloat()
             val sy = y * foot / HIGH
             // At Max they stretch into streaks, longest where they are nearest.
-            val streak = 13f * thrust * size
+            val streak = 9f * thrust * size * size
             if (quiet.any { x + streak > it.left && x - streak < it.right && sy > it.top && sy < it.bottom }) continue
             if (full) {
                 val dx = x - STAR_X
@@ -397,7 +397,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             val twinkle = .5f + .5f * sin(clock * rate + phase * 40).toFloat()
             behind.box(
                 x + set.shiftX, sy + set.shiftY, .4f + streak, .4f, .4f,
-                if (phase > .7f) ICE else INK, (.22f + .55f * twinkle) * min(1f, size + .25f), soft = 1.6f + size * 1.7f, add = 1f, glow = if (size > 1f) .7f else 0f,
+                if (phase > .7f) ICE else INK, (.22f + .55f * twinkle) * min(1f, size + .25f) * (1f - .55f * thrust), soft = (1.6f + size * 1.7f) * (1f - .4f * thrust), add = 1f, glow = if (size > 1f) .7f else 0f,
             )
         }
         while (true) {
@@ -488,7 +488,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             val color = loadColor(load)
             front.box(
                 x + cos(angle) * middle, y + sin(angle) * middle, length / 2 + half, half, half,
-                color, .35f + .45f * min(1f, load * 4f), lerp(color, INK, .22f), .45f + .55f * min(1f, load * 4f), angle = angle, glow = .25f + .35f * load,
+                color, .35f + .45f * min(1f, load * 4f), lerp(color, INK, .22f), .45f + .55f * min(1f, load * 4f), angle = angle, glow = .25f + .08f * load,
             )
         }
         val load = node.load.value.coerceIn(0f, 1f) * power
@@ -519,7 +519,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             val t = ((clock - flare.born) / FLARE_SECONDS).toFloat()
             val height = (34f + 44f * flare.strength) * eased(t * 1.6f)
             val foot = .10f + .13f * flare.strength
-            val light = flare.strength * min(1f, t * 9f) * (1f - t) * (1f - t)
+            val light = .7f * flare.strength * min(1f, t * 9f) * (1f - t) * (1f - t)
             // The loop rises, then breaks at its top and rains back down both its sides.
             for (k in 0 until FLARE_BEADS) {
                 val along = (k + .5f) / FLARE_BEADS
@@ -530,7 +530,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 val slope = angle + TAU / 4 - (cos(along * PI) * height / (node.disc * foot * 2) * 1.2f).toFloat().coerceIn(-1.45f, 1.45f)
                 front.box(
                     at.center.x + cos(angle) * r, at.center.y + sin(angle) * r, 3.6f, .9f, .9f,
-                    flare.color, light, lerp(flare.color, INK, .55f), light, soft = 3.5f, angle = slope, add = 1f, glow = 1.5f,
+                    flare.color, light, lerp(flare.color, INK, .55f), light, soft = 3f, angle = slope, add = 1f, glow = .4f,
                 )
             }
         }
@@ -609,10 +609,12 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             val v = 1f - u
             val x = v * v * v * x0 + 3 * v * v * u * (x0 - side * 150f) + 3 * v * u * u * (x3 + side * 130f) + u * u * u * x3
             val y = (v * v * v + 3 * v * v * u) * y0 + (3 * v * u * u + u * u * u) * y3
+            val long = (4f + 10f * full) * (.6f + .8f * ((i * .53f) % 1f))
+            if (quiet.any { x + long > it.left && x - long < it.right && y > it.top && y < it.bottom }) continue
             val dx = 3 * v * v * (-side * 150f) + 6 * v * u * (x3 + side * 130f - x0 + side * 150f) + 3 * u * u * (-side * 130f)
             val dy = 6 * v * u * (y3 - y0)
             val alpha = min(1f, min(t, 1f - t) * 7f) * (.28f + .6f * full) * power * (.55f + .45f * ((i * .37f) % 1f))
-            behind.box(x, y, (4f + 10f * full) * (.6f + .8f * ((i * .53f) % 1f)), .55f + .25f * full, 1.2f, node.color, 0f, lerp(node.color, INK, .12f), alpha * .9f, angle = atan2(dy, dx) + if (node.inward) 0f else PI.toFloat(), add = 1f, glow = 1.1f)
+            behind.box(x, y, long, .55f + .25f * full, 1.2f, node.color, 0f, lerp(node.color, INK, .12f), alpha * .9f, angle = atan2(dy, dx) + if (node.inward) 0f else PI.toFloat(), add = 1f, glow = 1.1f)
         }
     }
 
@@ -1195,7 +1197,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                     eclipse.texture("u_dial", 1, dialFace.texture)
                     eclipse.set("u_wide", ECLIPSE_WIDE.toFloat())
                     // Less of a busy star goes into the bloom, or its glow would wash its own colour out.
-                    eclipse.set("u_light", if (pass > 0f) .75f - .45f * energy else 1f)
+                    eclipse.set("u_light", if (pass > 0f) .75f - .60f * energy else 1f - .38f * energy)
                     eclipse.set("u_dialled", if (pass > 0f) 0f else power)
                     square.draw()
                     body(moon, x, y, node.disc * 2 + 8f, node.disc * 2 + 8f, pass)
@@ -1257,9 +1259,9 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         const val RIPPLE_SECONDS = 1.1
 
         /** How far a core's load must leap to throw a flare, how long one lasts, how many fly at once and of how many beads each is. */
-        const val LEAP = .32f
+        const val LEAP = .45f
         const val FLARE_SECONDS = 2.4
-        const val MOST_FLARES = 7
+        const val MOST_FLARES = 3
         const val FLARE_BEADS = 26
 
         /** One and a half refreshes: the middle of the second. */

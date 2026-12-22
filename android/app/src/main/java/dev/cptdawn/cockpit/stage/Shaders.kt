@@ -90,7 +90,7 @@ void main() {
     float load = around(turn);
     float ray = texture(u_noise, vec2(turn * 2., r * .0016 - u_t * .010)).r * texture(u_noise, vec2(turn * 5. + .2, r * .0024 - u_t * .022)).b;
     vec3 star = ramp(max(load, u_energy) * .9);
-    col += star * (exp(-r / 62.) * .22 + exp(-r / (110. + 150. * load)) * ray * (.55 + 1.5 * load)) * (.55 + .9 * u_energy) * u_power;
+    col += star * (exp(-r / 62.) * .22 + exp(-r / (110. + 150. * load)) * ray * (.55 + .75 * load)) * (.60 + .30 * u_energy) * u_power;
     // The console below lies in the shade.
     col *= mix(1., .50, smoothstep(330., 460., px.y));
     float low = exp(-abs(px.y - 352.) / 70.);
