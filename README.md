@@ -29,11 +29,11 @@ The PC sends one line of JSON every two seconds and a short one 30 times a secon
 
 ## What's on the glass
 
-- **The PC.** The top of the screen is a windshield onto deep space. The CPU is a total eclipse whose corona grows with each core's load, memory is a planet filled with as much ocean as you have RAM in use, and the GPU is a ringed giant that storms when it works. Network and disk traffic streams into the star and out of it. When a reading crosses a threshold, the panel it belongs to glows in the warning colour.
+- **The PC.** The top of the screen is a windshield onto deep space. The CPU is a total eclipse whose corona grows with each core's load, memory is a planet filled with as much ocean as you have RAM in use, and the GPU is a ringed giant that storms when it works. Network and disk traffic streams into the star and out of it. The nebula behind them is a real flow, solved on the tablet: the star's wind blows it round the planets, and your finger stirs it. Rest a finger on the open sky and it opens a gravity well. When a reading crosses a threshold, the panel it belongs to glows in the warning colour.
 - **The factory.** The harnesses' quota windows, lab leases, any repo whose CI isn't green, and the Docket. The Docket counts every open issue and PR across my repos as mine to triage, build or review, as agents' work, or as parked. Closing one sends a shooting star across the windshield.
-- **The desk.** A clock, a sound deck, and Now Playing, where every song gets a planet of its own in its album's colours. The planet's moon goes round once per song.
+- **The desk.** A clock, a sound deck, and Now Playing, where every song gets a planet of its own in its album's colours. The planet's moon goes round once per song, and the whole sky moves with the music.
 - **Controls.** Tap the fan rotors to switch between Auto and Max, drag the volume, flip the mic and camera, skip a track. A Control shows as pending until the PC reports back, so the tablet never shows a switch the PC didn't flip.
-- **Standby.** When the PC goes idle or locks, the CockPit dims to a clock, a few glances and any alerts over a planet's edge, where the sun rises and sets with the time of day. When the PC sleeps, the screen goes black.
+- **Standby.** When the PC goes idle or locks, the CockPit dims to a clock, a few glances and any alerts over a planet's edge, where the sun rises and sets with the time of day. The stars, the constellations and the moon's phase are the real ones for that hour. When the PC sleeps, the screen goes black.
 
 ## Why it's built this way
 
@@ -99,4 +99,4 @@ This runs what CI runs on every pull request: the Host's fmt, clippy and tests, 
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT licence](LICENSE-MIT), at your option.
 
-The fonts in [`android/fonts`](android/fonts) keep their own licences, which [its README](android/fonts/README.md) lists.
+The fonts in [`android/fonts`](android/fonts) keep their own licences, which [its README](android/fonts/README.md) lists. The star catalogue comes from d3-celestial under the BSD licence in [`android/sky`](android/sky/README.md).

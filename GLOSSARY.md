@@ -40,8 +40,16 @@ _Avoid_: header, top bar, hero section
 What draws the light, the motion and every figure that counts, with OpenGL ES on a thread of its own, under the window that holds the words and takes the touch.
 _Avoid_: canvas, renderer (one class in it), background
 
+**Gas**:
+What the full view's sky is made of: a flow solved on the tablet, which the star's wind, the bytes in flight, a finger, the music and a knock on the desk push, and which carries their light along.
+_Avoid_: fluid, smoke, particles
+
+**Firmament**:
+The real sky over the PC that Standby shows: the stars, the constellations and the moon where they stand at the hour.
+_Avoid_: starfield (the full view's stars, which the ship flies past), background
+
 **Standby**:
-The dim view the CockPit shows while the PC is idle or locked: clock, glances and alerts only. It takes no touch.
+The dim view the CockPit shows while the PC is idle or locked: clock, glances and alerts only, over a planet's edge and the firmament. It takes no touch.
 _Avoid_: screensaver, sleep mode, idle screen
 
 **Command**:
