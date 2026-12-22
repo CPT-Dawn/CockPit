@@ -30,7 +30,7 @@ The PC sends one line of JSON every two seconds, and the tablet does all the dra
 ## What's on the glass
 
 - **The PC.** CPU load per core and temperature, GPU, memory, network and disks, with graphs that glide between samples. When a reading crosses a threshold, the panel it belongs to glows in the warning colour.
-- **The factory.** The harnesses' quota windows, leads and lab leases, any repo whose CI isn't green, and the Docket. The Docket counts every open issue and PR across my repos as mine to triage, build or review, as agents' work, or as parked.
+- **The factory.** The harnesses' quota windows, lab leases, any repo whose CI isn't green, and the Docket. The Docket counts every open issue and PR across my repos as mine to triage, build or review, as agents' work, or as parked.
 - **The desk.** A clock, Now Playing with a glow taken from the album art, and a sound deck.
 - **Controls.** Tap the fan rotors to switch between Auto and Max, drag the volume, flip the mic and camera, skip a track. A Control shows as pending until the PC reports back, so the tablet never shows a switch the PC didn't flip.
 - **Standby.** When the PC goes idle or locks, the CockPit dims to a clock, a few glances and any alerts. When the PC sleeps, the screen goes black.
