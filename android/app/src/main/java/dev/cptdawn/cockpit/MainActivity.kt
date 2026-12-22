@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
-import android.hardware.SensorManager
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
@@ -140,9 +139,6 @@ class MainActivity : ComponentActivity() {
     /** The full view's Controls, whose Commands go up the current link. */
     private val controls = Controls(send = { link.send(it) })
 
-    private val sensors by lazy { getSystemService(SensorManager::class.java) }
-    private val feel = Feel(felt = stage::feel)
-
     private val link: Link = Link { event ->
         // The music goes straight to the stage: thirty a second would only keep the UI thread from its work.
         if (event is LinkEvent.Line && Pulse.marks(event.text)) {
@@ -198,7 +194,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        feel.stop(sensors)
         surface.onPause()
         super.onPause()
     }
@@ -214,7 +209,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         surface.onResume()
-        feel.start(sensors)
         kiosk.resumed()
     }
 

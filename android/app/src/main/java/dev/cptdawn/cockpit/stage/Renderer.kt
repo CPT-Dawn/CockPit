@@ -220,7 +220,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         alarm += ((if (!frame.set.alarm || !full) 0f else if (fresh) 1f else .32f) - alarm) * min(1f, frame.seconds * if (fresh) 2f else .4f)
         warm = if (full) warmth(frame.set.hour) else 0f
         music.listen()
-        weather.feel()
+        weather.rock()
         windshield.strike()
         windshield.engines()
         if (full) windshield.flight() else frame.hostMillis()?.let { night.sky(it) }

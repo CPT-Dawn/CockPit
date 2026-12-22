@@ -166,9 +166,6 @@ class Stage {
     @Volatile
     var finger: Offset? = null
 
-    /** How hard the desk has been knocked since the drawing thread last looked. */
-    private var knock = 0f
-
     /** A light the sky shows once: a [meteor] in its colour, or without one a ripple from where a finger touched. */
     internal class Light(val color: Color, val meteor: Boolean, val x: Float = 0f, val y: Float = 0f)
 
@@ -229,14 +226,6 @@ class Stage {
 
     /** The next Pulse to hear, or null for none. */
     internal fun pulse(): Pulse? = synchronized(this) { pulses.removeFirstOrNull() }
-
-    /** The tablet feels a knock on its desk of [knock], 0 for none and 1 for a hard one. */
-    fun feel(knock: Float) = synchronized(this) {
-        this.knock = maxOf(this.knock, knock)
-    }
-
-    /** The knock since the last look. */
-    internal fun knocked(): Float = synchronized(this) { knock.also { knock = 0f } }
 
     /** The stage now, or null when it is still at [seen]. */
     internal fun changed(seen: Int): Set? = synchronized(this) {
