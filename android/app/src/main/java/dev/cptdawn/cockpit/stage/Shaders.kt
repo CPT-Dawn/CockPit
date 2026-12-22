@@ -64,14 +64,17 @@ void main() {
  */
 internal const val NEBULA = HEAD + RAMP + CORES + """
 in vec2 v;
-uniform sampler2D u_noise;
+uniform sampler2D u_noise, u_drift, u_ink;
 uniform float u_t, u_energy, u_gpu, u_warm, u_alert, u_standby, u_power;
 uniform vec2 u_star;
-uniform vec3 u_sun;
+uniform vec3 u_sun, u_pole, u_heart, u_looks;
 out vec4 o;
 void main() {
   vec2 px = v * vec2(1280., 800.);
-  vec2 p = px / 800.;
+  // The clouds are read from where the gas dragged them here from, so they swirl as it does.
+  vec2 p = (px + texture(u_drift, v).rg) / 800.;
+  vec3 ink = texture(u_ink, v).rgb;
+  ink *= ink * 1.5;
   vec2 q = texture(u_noise, p * .33 + vec2(u_t * .0023, -u_t * .0015)).rg - .5;
   float cloud = texture(u_noise, p * .52 + q * .42 + vec2(-u_t * .0019, u_t * .0012)).r;
   float veil = texture(u_noise, p * .95 + q * .75 + vec2(u_t * .0016, u_t * .0007)).b;
@@ -84,13 +87,18 @@ void main() {
   col += vec3(.110, .060, .235) * smoothstep(.30, .85, mass + .32 * right - .12) * (.30 + .9 * veil) * (.75 + .6 * u_gpu);
   col += vec3(.016, .095, .165) * left * veil * 1.25;
   col += vec3(.10, .34, .30) * veil * veil * cloud * .75;
+  // The light the gas carries, thick where the clouds fold and threaded where they thin.
+  float thread = texture(u_noise, p * 1.9 + q * .5).b;
+  col += ink * (.16 + 1.5 * veil * thread + .55 * cloud * thread * thread);
+  float rise0 = smoothstep(-60., 10., u_sun.z);
   if (u_standby < .5) {
+    col *= 1.3;
     vec2 d = px - u_star;
     float r = length(d), turn = fract(atan(d.x, -d.y) / TAU);
     float load = around(turn);
     float ray = texture(u_noise, vec2(turn * 2., r * .0016 - u_t * .010)).r * texture(u_noise, vec2(turn * 5. + .2, r * .0024 - u_t * .022)).b;
-    vec3 star = ramp(max(load, u_energy) * .9);
-    col += star * (exp(-r / 62.) * .22 + exp(-r / (110. + 150. * load)) * ray * (.55 + .75 * load)) * (.60 + .30 * u_energy) * u_power;
+    vec3 star = mix(ramp(u_energy), ramp(load), .4);
+    col += star * (exp(-r / 62.) * .22 + exp(-r / (110. + 150. * load)) * ray * (.30 + .45 * load)) * (.60 + .30 * u_energy) * u_power;
     // The console below lies in the shade.
     col *= mix(1., .50, smoothstep(330., 460., px.y));
     float low = exp(-abs(px.y - 352.) / 70.);
@@ -100,6 +108,17 @@ void main() {
     float r = length(d);
     float rise = smoothstep(-90., 12., u_sun.z);
     col *= .55;
+    // The Milky Way where it lies tonight: each pixel's direction, and how far that is from the galaxy's plane.
+    vec2 s = vec2(px.x - u_looks.x, u_looks.y - px.y) / u_looks.z;
+    float ss = dot(s, s);
+    vec3 way = vec3(2. * s, 1. - ss) / (1. + ss);
+    float off = dot(way, u_pole);
+    float bright = .55 + .45 * dot(way, u_heart);
+    float lane = texture(u_noise, p * .9 + q * .3 + .17).g;
+    float dust = texture(u_noise, p * 2.3 + .4).b;
+    float band = exp(-off * off * 26.) * .55 + exp(-pow(off + (lane - .5) * .16, 2.) * 190.) * .8;
+    band *= 1. - .72 * smoothstep(.46, .70, lane) * exp(-off * off * 60.);
+    col += mix(vec3(.10, .13, .22), vec3(.27, .22, .20), bright * band) * band * (.40 + .9 * dust * dust) * (.45 + .75 * bright) * (1. - .6 * rise0);
     col += (vec3(.95, .46, .22) * exp(-r / 85.) * .55 + vec3(.62, .20, .34) * exp(-r / 190.) * .34 + vec3(.16, .16, .46) * exp(-r / 380.) * .30) * rise;
   }
   float edge = max(max(1. - px.x / 150., (px.x - 1130.) / 150.), max(1. - px.y / 120., (px.y - 680.) / 120.));
@@ -155,13 +174,15 @@ uniform float u_wave;
 uniform sampler2D u_near;
 out vec4 o;
 void main() {
-  vec3 sky = texture(u_nebula, v).rgb;
-  vec2 shade = texture(u_shade, v - u_shift).rg;
+  vec4 shade = texture(u_shade, v - u_shift);
+  // The glass's thick edge shows what lies further in, as a lens does.
+  vec2 at = v - (shade.ba - .502) * vec2(.050, .080);
+  vec3 sky = texture(u_nebula, at).rgb;
   float r = length(v * vec2(1280., 800.) - u_star);
   float lit = 1. / (1. + r * r * .0000062);
   float wave = exp(-abs(r - u_wave) * .022) * step(r, u_wave + 40.);
   vec3 col = sky * sky * shade.r + u_light * (lit * shade.g * .030 + wave * .05);
-  col += texture(u_glow, v).rgb * .85 + texture(u_near, v).rgb * .30;
+  col += texture(u_glow, at).rgb * .85 + texture(u_near, v).rgb * .30;
   o = vec4(sqrt(min(col, 1.)), min((lit * .62 + wave * .9) * .6, 1.));
 }
 """
@@ -223,14 +244,15 @@ void main() {
   float reach = 12. + 58. * broad * broad + 52. * near + 10. * u_load;
   float streams = exp(-h / reach) * (.16 + 1.5 * fold * (.35 + thread)) * smoothstep(.12, .75, broad + .5 * near);
   float threads = exp(-h / (reach * 1.35)) * pow(thread, 3.) * fold * 2.6;
-  vec3 hot = ramp(max(near, u_load * .8));
+  // The whole star has one temper, and each core tints its own stretch of it.
+  vec3 hot = mix(ramp(u_load), ramp(near), .42);
   vec3 cool = mix(hot, vec3(.42, .36, 1.), smoothstep(14., 82., h) * .62);
   vec3 col = cool * (streams * (.62 + .55 * near) + threads * (.40 + .7 * near));
   // The busier, the brighter, but never so bright that its colour burns out and hides the petals.
   col *= 1.75 / (1. + 2.9 * max(col.r, max(col.g, col.b)));
   col += mix(vec3(.74, 1., .93), hot, .30) * exp(-h / 4.2) * (.62 + .30 * u_load + .35 * thread) * u_breath;
   col += hot * exp(-h / 15.) * (.20 + .12 * u_load) * u_breath;
-  o = vec4(col * u_power * smoothstep(u_outer + 26., u_outer - 24., r) * step(u_disc - 3., r), 1.);
+  o = vec4(col * u_power * smoothstep(min(u_outer + 26., u_wide * .5 - 2.), u_outer - 30., r) * step(u_disc - 3., r), 1.);
 }
 """
 
@@ -343,7 +365,7 @@ void main() {
 internal const val OCEAN = HEAD + """
 in vec2 p;
 uniform sampler2D u_noise;
-uniform float u_R, u_t, u_level, u_slop, u_star, u_pass, u_power;
+uniform float u_R, u_t, u_level, u_slop, u_lean, u_star, u_pass, u_power;
 uniform vec3 u_tint;
 out vec4 o;
 float wave(float x, float phase) {
@@ -359,18 +381,21 @@ void main() {
     float z = sqrt(max(1. - rr, 0.));
     float swell = .020 + .13 * u_slop;
     float at = 1. - 2. * u_level;
-    float front = at + wave(q.x, 0.) * swell + q.x * u_slop * .22 * sin(u_t * 3.1);
-    float back = at - .035 + wave(-q.x * 1.2, 2.1) * swell * 1.2 - q.x * u_slop * .18 * sin(u_t * 3.1);
+    // The water's own frame: level with the world outside, however the tablet leans.
+    float cl = cos(u_lean), sl = sin(u_lean);
+    vec2 w = vec2(q.x * cl - q.y * sl, q.x * sl + q.y * cl);
+    float front = at + wave(w.x, 0.) * swell + w.x * u_slop * .22 * sin(u_t * 3.1);
+    float back = at - .035 + wave(-w.x * 1.2, 2.1) * swell * 1.2 - w.x * u_slop * .18 * sin(u_t * 3.1);
     float aa = 1.3 / u_R;
-    float inFront = smoothstep(front - aa, front + aa, q.y), inBack = smoothstep(back - aa, back + aa, q.y);
-    float deep = clamp((q.y - front) / 1.4, 0., 1.);
+    float inFront = smoothstep(front - aa, front + aa, w.y), inBack = smoothstep(back - aa, back + aa, w.y);
+    float deep = clamp((w.y - front) / 1.4, 0., 1.);
     float caustic = texture(u_noise, q * vec2(.42, .55) / (.5 + .5 * z) + vec2(u_t * .006, -u_t * .012)).b;
     caustic *= texture(u_noise, q * vec2(.60, .42) - vec2(u_t * .009, u_t * .004) + .4).b;
     vec3 glassed = vec3(.014, .026, .042) + vec3(.03, .06, .08) * pow(1. - z, 2.);
     vec3 sea = u_tint * mix(.40, .10, deep) + u_tint * caustic * mix(.95, .30, deep);
     vec3 world = mix(glassed, u_tint * .17, inBack * .8);
     world = mix(world, sea * mix(.62, 1., smoothstep(.05, .8, rr)), inFront);
-    world += mix(u_tint, vec3(1.), .45) * (1. - smoothstep(aa, aa * 2.6, abs(q.y - front))) * .85;
+    world += mix(u_tint, vec3(1.), .45) * (1. - smoothstep(aa, aa * 2.6, abs(w.y - front))) * .85;
     vec3 light = normalize(vec3(.88, -.22, .42));
     float fresnel = pow(1. - z, 3.);
     world += mix(vec3(.55, .85, .95), u_tint, .4) * fresnel * (.13 + 1.15 * max(dot(q, light.xy), 0.) * (.65 + .6 * u_star));
@@ -533,6 +558,31 @@ void main() {
 }
 """
 
+/** Standby's moon at its true phase (u_phase, a turn from new to new): its seas and craters, the sun's light on it and the earth's on its night. */
+internal const val LUNA = HEAD + """
+in vec2 p;
+uniform sampler2D u_noise;
+uniform float u_R, u_phase, u_light, u_horizon, u_pass;
+out vec4 o;
+void main() {
+  float r = length(p);
+  vec2 q = p / u_R;
+  float z = sqrt(max(1. - dot(q, q), 0.));
+  float disc = (1. - smoothstep(u_R - .7, u_R + .5, r)) * smoothstep(-6., 6., u_horizon - p.y);
+  float turn = u_phase * TAU;
+  float day = smoothstep(-.06, .30, dot(vec3(q, z), vec3(sin(turn), 0., -cos(turn))));
+  vec2 on = q / (.62 + .38 * z);
+  float seas = smoothstep(.44, .62, texture(u_noise, on * .13 + vec2(.21, .64)).g);
+  float rough = texture(u_noise, on * .62 + .3).r;
+  // A few young craters, each with its rays.
+  vec2 a = on - vec2(-.10, .62), b = on - vec2(-.38, -.06);
+  float rays = exp(-dot(a, a) * 26.) * (.6 + .8 * texture(u_noise, vec2(atan(a.y, a.x) * .7, .2)).b) + exp(-dot(b, b) * 60.) * .7;
+  vec3 face = mix(vec3(.93, .92, .88), vec3(.50, .53, .58), seas * .85) * (.80 + .30 * rough) + rays * .22;
+  vec3 col = face * (day * (.62 + .38 * z) + vec3(.020, .032, .046));
+  o = vec4(col * disc * mix(1., .5, u_pass), disc) * u_light;
+}
+"""
+
 /** Boxes of every kind (panes, bars, dots, lines, rings): a rounded box, filled or as an edge, soft or crisp, shaded end to end. */
 internal const val BOX_VERTEX = HEAD + """
 layout(location = 0) in vec4 a_box;
@@ -540,6 +590,7 @@ layout(location = 1) in vec4 a_shape;
 layout(location = 2) in vec4 a_from;
 layout(location = 3) in vec4 a_to;
 layout(location = 4) in vec2 a_glow;
+layout(location = 5) in vec4 a_part;
 uniform float u_flip, u_pass;
 out vec2 v_p;
 flat out vec4 v_box;
@@ -547,7 +598,7 @@ flat out vec4 v_from;
 flat out vec4 v_to;
 flat out vec2 v_glow;
 void main() {
-  vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
+  vec2 c = mix(a_part.xy, a_part.zw, vec2(gl_VertexID & 1, gl_VertexID >> 1));
   vec2 half_ = a_box.zw + a_shape.z + 1.;
   vec2 q = c * half_;
   float ca = cos(a_shape.w), sa = sin(a_shape.w);
@@ -592,9 +643,11 @@ layout(location = 2) in vec2 a_edge;
 uniform float u_flip, u_pass;
 out vec4 v_color;
 out vec2 v_edge;
+out vec2 v_at;
 void main() {
   v_color = a_color * mix(1., a_edge.y > 90. ? .35 : .85, u_pass);
   v_edge = a_edge;
+  v_at = a_at;
   gl_Position = vec4(a_at.x / 640. - 1., (1. - a_at.y / 400.) * u_flip, 0., 1.);
 }
 """
@@ -602,8 +655,15 @@ void main() {
 internal const val RIBBON = HEAD + """
 in vec4 v_color;
 in vec2 v_edge;
+in vec2 v_at;
+uniform sampler2D u_noise;
+uniform float u_t;
 out vec4 o;
-void main() { o = v_color * clamp((1. - abs(v_edge.x)) * v_edge.y, 0., 1.); }
+void main() {
+  // The light under a line hangs in rays, as an aurora does, and they wander.
+  float ray = v_edge.y > 90. ? .35 + 2.6 * texture(u_noise, vec2(v_at.x * .0105 + u_t * .006, v_at.y * .0006 + u_t * .009)).r * texture(u_noise, vec2(v_at.x * .021 - u_t * .008, .37)).b : 1.;
+  o = v_color * ray * clamp((1. - abs(v_edge.x)) * v_edge.y, 0., 1.);
+}
 """
 
 /** Text that moves: glyphs from the atlas, as crisp as the still text over them, and glowing as much as they are told. */

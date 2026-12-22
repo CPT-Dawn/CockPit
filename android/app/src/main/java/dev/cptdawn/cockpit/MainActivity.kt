@@ -5,14 +5,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.hardware.SensorManager
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.SparseArray
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
@@ -23,6 +26,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ComposeView
 import dev.cptdawn.cockpit.panel.DESIGN_HEIGHT
 import dev.cptdawn.cockpit.panel.DESIGN_WIDTH
@@ -136,7 +140,14 @@ class MainActivity : ComponentActivity() {
     /** The full view's Controls, whose Commands go up the current link. */
     private val controls = Controls(send = { link.send(it) })
 
+    private val feel = Feel(rotation = { panel.display?.rotation ?: Surface.ROTATION_0 }, felt = stage::feel)
+
     private val link: Link = Link { event ->
+        // The music goes straight to the stage: thirty a second would only keep the UI thread from its work.
+        if (event is LinkEvent.Line && Pulse.marks(event.text)) {
+            Pulse.of(event.text)?.let(stage::hear)
+            return@Link
+        }
         val heardAt = SystemClock.elapsedRealtime()
         runOnUiThread {
             screen = screen.after(event).withTablet(tabletAlerts, tabletBattery)
@@ -186,6 +197,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        getSystemService(SensorManager::class.java)?.let(feel::stop)
         surface.onPause()
         super.onPause()
     }
@@ -201,6 +213,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         surface.onResume()
+        getSystemService(SensorManager::class.java)?.let(feel::start)
         kiosk.resumed()
     }
 
@@ -222,12 +235,44 @@ class MainActivity : ComponentActivity() {
 
     // Only the full view's Controls take touch; every other touch, swipe and key ends here, unhandled.
     // A view still behind the veil, or rising out of it, takes no touch either.
-    // A touch anywhere on the full view sends a ripple out over the stage, whether or not a Control takes it.
+    // A touch anywhere on the full view sends a ripple out over the stage, and a finger drawn across it stirs
+    // the sky's gas, whether or not a Control takes it.
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (shown.view != dev.cptdawn.cockpit.View.FULL || change.falling || veil.alpha != 0f) return true
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) stage.touched(event.x * DESIGN_WIDTH / panel.width, event.y * DESIGN_HEIGHT / panel.height)
+        if (shown.view != dev.cptdawn.cockpit.View.FULL || change.falling || veil.alpha != 0f) {
+            fingers.clear()
+            stage.finger = null
+            return true
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val i = event.actionIndex
+                fingers.put(event.getPointerId(i), floatArrayOf(designX(event.getX(i)), designY(event.getY(i))))
+                stage.touched(designX(event.getX(i)), designY(event.getY(i)))
+            }
+            MotionEvent.ACTION_MOVE -> for (i in 0 until event.pointerCount) {
+                val was = fingers.get(event.getPointerId(i)) ?: continue
+                val x = designX(event.getX(i))
+                val y = designY(event.getY(i))
+                val seconds = (event.eventTime - fingersAt) / 1000f
+                if (x != was[0] || y != was[1]) stage.stroked(was[0], was[1], x, y, seconds.coerceIn(.008f, .1f))
+                was[0] = x
+                was[1] = y
+            }
+            MotionEvent.ACTION_POINTER_UP -> fingers.remove(event.getPointerId(event.actionIndex))
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> fingers.clear()
+        }
+        fingersAt = event.eventTime
+        stage.finger = if (fingers.size() == 0) null else fingers.valueAt(0).let { Offset(it[0], it[1]) }
         return super.dispatchTouchEvent(event)
     }
+
+    /** Where each finger on the glass was last, and when any of them last moved. */
+    private val fingers = SparseArray<FloatArray>()
+    private var fingersAt = 0L
+
+    private fun designX(x: Float) = x * DESIGN_WIDTH / panel.width
+
+    private fun designY(y: Float) = y * DESIGN_HEIGHT / panel.height
 
     override fun dispatchGenericMotionEvent(event: MotionEvent) = true
 

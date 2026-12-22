@@ -5,10 +5,11 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.style.TextAlign
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.HISTORY_WINDOW
+import dev.cptdawn.cockpit.Pulse
+import dev.cptdawn.cockpit.R
 import dev.cptdawn.cockpit.Telemetry
 import dev.cptdawn.cockpit.View
 import dev.cptdawn.cockpit.panel.edgeGlow
@@ -39,6 +40,9 @@ private const val FRONT = 900f
 
 private const val TAU = (2 * PI).toFloat()
 
+/** The colour [t] of the way from [a] to [b], channel by channel: hundreds are mixed each frame, and Compose's own goes the long way round through Oklab. */
+private fun mix(a: Color, b: Color, t: Float): Color = Color(a.red + (b.red - a.red) * t, a.green + (b.green - a.green) * t, a.blue + (b.blue - a.blue) * t)
+
 /** The square the corona and its dial are drawn in. */
 private const val ECLIPSE_WIDE = 320
 
@@ -46,6 +50,9 @@ private val INK = Color(0xFFE6EEF7)
 private val ICE = Color(0xFFBFD8FF)
 private val SLATE = Color(0xFF9AA9BC)
 private val MINT = Color(0xFF4CF5B5)
+private val CYAN = Color(0xFF5AD7FF)
+private val VIOLET = Color(0xFFA78BFA)
+private val EMBER = Color(0xFFFFC9A0)
 
 /**
  * Draws the stage, on the surface's own thread and at its own pace: it alone steps the Telemetry,
@@ -70,6 +77,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private lateinit var world: Program
     private lateinit var rotor: Program
     private lateinit var limb: Program
+    private lateinit var luna: Program
     private lateinit var boxes: Program
     private lateinit var ribbons: Program
     private lateinit var glyphs: Program
@@ -98,7 +106,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     /** The disc, the rim and the count of cores the dial was drawn for. */
     private var dialled = Triple(0f, 0f, 0f)
 
-    /** Whether the whole nebula is drawn this frame; else one half of it, by turns: it drifts too slowly to tell. */
+    /** Whether the nebula and the corona are both drawn this frame; else one of the two, by turns: they drift too slowly to tell. */
     private var wholeSky = true
     private var width = 1280
     private var height = 800
@@ -118,6 +126,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private var energy = 0f
     private var gpu = 0f
     private var alarm = 0f
+    private var alarmAt = 0.0
     private var warm = 0f
 
     /** The Memory ocean's slop, how far the giant has turned, and each stream's particles' travel. */
@@ -169,17 +178,42 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private var nextStray = 40.0
     private val random = Random(11L)
 
-    private val stars = Array(190) { floatArrayOf(random.nextFloat() * WIDE, random.nextFloat() * HIGH, .35f + random.nextFloat() * random.nextFloat() * 1.1f, random.nextFloat(), .3f + random.nextFloat() * .9f) }
+    /** The gas the sky is made of, and what the bodies in it were when it last heard. */
+    private val gas = GasEngine()
+    private var solid = emptyList<Rect>()
 
-    /** Where words stand: no star or stream of bytes shines through them. */
+    /** The music, eased so it moves the light and never flashes it: each band's loudness, and the last drum's push. */
+    private val bands = FloatArray(Pulse.BANDS)
+    private var beat = 0f
+    private var heard: Pulse? = null
+    private var lastPulse: Pulse? = null
+    private var pulseAt = 0.0
+
+    /** How far the ocean's surface leans in its glass, following the tablet's own tilt as water does, and how fast it swings there. */
+    private var lean = 0f
+    private var swing = 0f
+
+    /** A star the ship flies past: where it lies across the way ahead, how far off, and its own size and flicker. */
+    private class Star(var x: Float, var y: Float, var far: Float, val size: Float, val phase: Float, val rate: Float)
+
+    private val ahead = Array(230) { Star(random.nextFloat() * 2 - 1, random.nextFloat() * 1.5f - .75f, .1f + .9f * random.nextFloat(), .35f + random.nextFloat() * random.nextFloat() * 1.1f, random.nextFloat(), .3f + random.nextFloat() * .9f) }
+
+    /** Standby's stars, the real ones; which constellation is lit, and since when. */
+    private val firmament by lazy { resources.openRawResource(R.raw.firmament).bufferedReader().useLines { Firmament(it) } }
+    private var figure: Firmament.Figure? = null
+    private var figureAt = 0.0
+    private var moonX = 0f
+    private var moonY = -999f
+
+    /** How much of the sky's light shows in each [HUSH_CELL] of the windshield and of Standby's sky: none where words stand, all of it a little way off. */
+    private val hushed = ByteArray(HUSH_WIDE * HUSH_HIGH)
     private var quiet = emptyList<Rect>()
 
-    /** How far the stars have drifted, and how hard the ship's engines (the fans at Max) push, 0 to 1. */
-    private var drift = 0.0
+    /** How hard the ship's engines (the fans at Max) push, 0 to 1. */
     private var thrust = 0f
 
-    /** How far down the sky reaches in [view]. */
-    private fun foot(view: View): Float = if (view == View.FULL) 350f else 560f
+    /** How far down the full view's sky reaches. */
+    private val foot = 350f
 
     override fun onSurfaceCreated(unused: GL10?, config: EGLConfig?) {
         square = Square()
@@ -198,11 +232,12 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         world = Program("world", BODY_VERTEX, WORLD)
         rotor = Program("rotor", BODY_VERTEX, ROTOR)
         limb = Program("limb", BODY_VERTEX, LIMB)
+        luna = Program("luna", BODY_VERTEX, LUNA)
         boxes = Program("boxes", BOX_VERTEX, BOX)
         ribbons = Program("ribbons", RIBBON_VERTEX, RIBBON)
         glyphs = Program("glyphs", GLYPH_VERTEX, GLYPH)
-        behind = Batch(intArrayOf(4, 4, 4, 4, 2), instanced = true)
-        front = Batch(intArrayOf(4, 4, 4, 4, 2), instanced = true)
+        behind = Batch(intArrayOf(4, 4, 4, 4, 2, 4), instanced = true)
+        front = Batch(intArrayOf(4, 4, 4, 4, 2, 4), instanced = true)
         strips = Batch(intArrayOf(2, 4, 2), instanced = false)
         letters = Batch(intArrayOf(4, 4, 4, 1), instanced = true)
         sky = Target(256, 160)
@@ -216,6 +251,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         dialled = Triple(0f, 0f, 0f)
         wholeSky = true
         noise = noiseTexture()
+        gas.open()
         map = newTexture(GLES30.GL_NEAREST, GLES30.GL_CLAMP_TO_EDGE)
         shade = newTexture(GLES30.GL_LINEAR, GLES30.GL_CLAMP_TO_EDGE)
         mapped = null
@@ -274,7 +310,17 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val here = next.nodes.toHashSet()
         written.keys.retainAll(here)
         charts.keys.retainAll(here)
-        quiet = next.nodes.filter { it.node is Quiet }.map { it.at.inflate(4f) }
+        val words = next.nodes.filter { it.node is Quiet }.map { it.at }
+        if (words != quiet) {
+            quiet = words
+            mapped = null
+            for (iy in 0 until HUSH_HIGH) for (ix in 0 until HUSH_WIDE) {
+                val x = (ix + .5f) * HUSH_CELL
+                val y = (iy + .5f) * HUSH_CELL
+                val away = words.minOfOrNull { r -> max(max(max(r.left - x, x - r.right), 0f), max(max(r.top - y, y - r.bottom), 0f)) } ?: HUSH * 2
+                hushed[iy * HUSH_WIDE + ix] = (((away - 5f) / HUSH).coerceIn(0f, 1f) * 100).toInt().toByte()
+            }
+        }
     }
 
     /** How far the view has lit up, 0 to 1. */
@@ -295,11 +341,16 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val full = set.view == View.FULL
         energy += (telemetry.cpu.glide.value - energy) * min(1f, seconds * 1.6f)
         gpu += (telemetry.gpu.glide.value - gpu) * min(1f, seconds * 1.6f)
-        alarm += ((if (set.alarm && full) 1f else 0f) - alarm) * min(1f, seconds * 2f)
+        if (!set.alarm) alarmAt = clock
+        // It rises at once, and after a while sinks to a reminder: what is wrong stays lit on its own pane.
+        alarm += ((if (!set.alarm || !full) 0f else if (clock - alarmAt < ALARM_SECONDS) 1f else .32f) - alarm) * min(1f, seconds * if (clock - alarmAt < ALARM_SECONDS) 2f else .4f)
         warm = if (full) warmth(set.hour) else 0f
         spin = (spin + seconds * (.012f + .10f * gpu)) % 1f
         slop = min(1f, slop * exp(-seconds / 1.8f) + abs(telemetry.ram.glide.velocity) * seconds * 9f)
-        heavens(seconds, full)
+        listen(seconds)
+        feel(seconds)
+        strike()
+        heavens(seconds, full, now)
         for (placed in set.nodes) {
             val at = placed.at
             when (val node = placed.node) {
@@ -313,7 +364,10 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 is Stream -> stream(node, seconds, power)
                 is Aurora -> aurora(node, at)
                 is Rotor -> turn(node, seconds)
-                is World -> grow(node, seconds, now)
+                is World -> {
+                    grow(node, seconds, now)
+                    chorus(at)
+                }
                 is Bar -> bar(node, at, power)
                 is Progress -> progress(node, at, now)
                 is PageBar -> pageBar(node, at, now)
@@ -334,6 +388,8 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             }
         }
         if (full) shield(power)
+        if (full) hold(seconds) else comet(sun(set.hour))
+        stir(seconds, full)
         behind.upload()
         front.upload()
         strips.upload()
@@ -346,6 +402,21 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         cx: Float, cy: Float, hx: Float, hy: Float, radius: Float,
         from: Color, fromAlpha: Float, to: Color = from, toAlpha: Float = fromAlpha,
         stroke: Float = 0f, soft: Float = 0f, angle: Float = 0f, add: Float = 0f, glow: Float = 0f,
+    ) {
+        if (stroke <= 0f || min(hx, hy) < 24f || radius >= min(hx, hy)) return part(cx, cy, hx, hy, radius, from, fromAlpha, to, toAlpha, stroke, soft, angle, add, glow, -1f, -1f, 1f, 1f)
+        // Only the edge of a large pane is lit, so only four strips round it are drawn, not all it holds.
+        val across = (radius + stroke + soft) * 2 / (hx + soft + 1f)
+        val down = (radius + stroke + soft) * 2 / (hy + soft + 1f)
+        part(cx, cy, hx, hy, radius, from, fromAlpha, to, toAlpha, stroke, soft, angle, add, glow, -1f, -1f, 1f, -1f + down)
+        part(cx, cy, hx, hy, radius, from, fromAlpha, to, toAlpha, stroke, soft, angle, add, glow, -1f, 1f - down, 1f, 1f)
+        part(cx, cy, hx, hy, radius, from, fromAlpha, to, toAlpha, stroke, soft, angle, add, glow, -1f, -1f + down, -1f + across, 1f - down)
+        part(cx, cy, hx, hy, radius, from, fromAlpha, to, toAlpha, stroke, soft, angle, add, glow, 1f - across, -1f + down, 1f, 1f - down)
+    }
+
+    /** One [box], or the part of one from ([x0], [y0]) to ([x1], [y1]), each -1 to 1 across it. */
+    private fun Batch.part(
+        cx: Float, cy: Float, hx: Float, hy: Float, radius: Float, from: Color, fromAlpha: Float, to: Color, toAlpha: Float,
+        stroke: Float, soft: Float, angle: Float, add: Float, glow: Float, x0: Float, y0: Float, x1: Float, y1: Float,
     ) = add { d, i ->
         d[i] = cx
         d[i + 1] = cy
@@ -365,6 +436,10 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         d[i + 15] = toAlpha
         d[i + 16] = add
         d[i + 17] = glow
+        d[i + 18] = x0
+        d[i + 19] = y0
+        d[i + 20] = x1
+        d[i + 21] = y1
     }
 
     private fun Batch.dot(x: Float, y: Float, r: Float, color: Color, alpha: Float, glow: Float = 0f) = box(x, y, r, r, r, color, alpha, glow = glow)
@@ -373,33 +448,10 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private fun Batch.spark(x: Float, y: Float, reach: Float, color: Color, alpha: Float, glow: Float = 0f) = box(x, y, .4f, .4f, .4f, color, alpha, soft = reach, add = 1f, glow = glow)
 
     /** The stars, the shooting stars and a touch's ripples. */
-    private fun heavens(seconds: Float, full: Boolean) {
+    private fun heavens(seconds: Float, full: Boolean, now: Long) {
         val since = (clock - shownAt).toFloat()
-        val foot = foot(set.view)
         thrust += ((if (set.nodes.any { (it.node as? Rotor)?.max == true }) 1f else 0f) - thrust) * min(1f, seconds * .9f)
-        drift += seconds * (1.1 + 30 * thrust)
-        for ((x0, y, size, phase, rate) in stars) {
-            // The near ones, the larger, drift faster.
-            val x = (((x0 - drift * size) % WIDE + WIDE) % WIDE).toFloat()
-            val sy = y * foot / HIGH
-            // At Max they stretch into streaks, longest where they are nearest.
-            val streak = 9f * thrust * size * size
-            if (quiet.any { x + streak > it.left && x - streak < it.right && sy > it.top && sy < it.bottom }) continue
-            if (full) {
-                val dx = x - STAR_X
-                val dy = sy - starY
-                // None before the eclipse, and each lights as the front passes it.
-                val r = sqrt(dx * dx + dy * dy)
-                if (r < 150f || r > since * FRONT) continue
-            } else {
-                if (sy > horizon(x) - 14f) continue
-            }
-            val twinkle = .5f + .5f * sin(clock * rate + phase * 40).toFloat()
-            behind.box(
-                x + set.shiftX, sy + set.shiftY, .4f + streak, .4f, .4f,
-                if (phase > .7f) ICE else INK, (.22f + .55f * twinkle) * min(1f, size + .25f) * (1f - .55f * thrust), soft = (1.6f + size * 1.7f) * (1f - .4f * thrust), add = 1f, glow = if (size > 1f) .7f else 0f,
-            )
-        }
+        if (full) flight(seconds, since) else hostMillis(now)?.let { night(it, since) }
         while (true) {
             val light = stage.light(meteorToo = clock >= nextMeteor && since > IGNITION) ?: break
             if (light.meteor) {
@@ -425,8 +477,8 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             val ux = m.dx / length
             val uy = m.dy / length
             val light = m.strength * min(1f, t * 8f) * (1f - t * t)
-            behind.box(x - ux * tail / 2, y - uy * tail / 2, tail / 2, 1.1f, 1.1f, m.color, 0f, lerp(m.color, INK, .5f), light, angle = atan2(uy, ux), add = 1f, glow = 1.6f)
-            behind.spark(x, y, 11f, lerp(m.color, INK, .6f), light, glow = 1.8f)
+            behind.box(x - ux * tail / 2, y - uy * tail / 2, tail / 2, 1.1f, 1.1f, m.color, 0f, mix(m.color, INK, .5f), light, angle = atan2(uy, ux), add = 1f, glow = 1.6f)
+            behind.spark(x, y, 11f, mix(m.color, INK, .6f), light, glow = 1.8f)
         }
         ripples.removeAll { clock - it.born > RIPPLE_SECONDS }
         for (r in ripples) {
@@ -434,6 +486,385 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             val reach = 14f + 190f * eased(t)
             behind.box(r.x, r.y, reach, reach, reach, MINT, .30f * (1f - t) * (1f - t), stroke = 1.2f, soft = 16f, add = 1f, glow = .8f)
         }
+    }
+
+    /** The night over the PC as it stands at [millis]: its stars, its moon, and now and then a constellation drawn between them. */
+    private fun night(millis: Double, since: Float) {
+        val utc = (millis / 3_600_000.0) % 24.0
+        // The zone's hours from Greenwich, from what the clock shows there.
+        val offset = ((set.hour - utc + 36.0) % 24.0 - 12.0).toFloat()
+        firmament.turn(millis, offset)
+        val arrives = eased(since / 3f)
+        for (i in 0 until firmament.count) {
+            if (!firmament.star(i)) continue
+            val x = firmament.x
+            val y = firmament.y
+            if (x < 0f || x > WIDE || y < 0f) continue
+            val over = horizon(x) - y
+            if (over < 6f) continue
+            val shows = hush(x, y) * min(1f, (over - 6f) / 60f) * arrives
+            if (shows <= 0f) continue
+            val light = firmament.light[i]
+            // The air near the horizon makes them flicker the more.
+            val flicker = .72f + .28f * sin(clock * (.6 + (i % 7) * .23) + i * 2.39).toFloat() * (if (over < 160f) 1f else .6f)
+            val warmth = firmament.warmth[i]
+            val color = if (warmth < .35f) mix(ICE, INK, warmth / .35f) else mix(INK, EMBER, (warmth - .35f) / .65f)
+            val px = x + set.shiftX
+            val py = y + set.shiftY
+            behind.box(
+                px, py, .4f + .8f * light, .4f + .8f * light, 1.2f,
+                color, min(1f, .34f + 1.3f * light) * flicker * shows, soft = 1.8f + 2f * light + 7f * light * light, add = 1f, glow = if (light > .35f) 1.4f else 0f,
+            )
+            // The brightest carry a cross, as they do through a lens.
+            if (light < .72f) continue
+            val arm = 26f * (light - .6f) * flicker
+            behind.box(px, py, arm, .3f, .3f, color, .5f * shows, soft = 5f, add = 1f)
+            behind.box(px, py, .3f, arm, .3f, color, .5f * shows, soft = 5f, add = 1f)
+        }
+        moonY = -999f
+        // Its true hours and its true phase, on an arc that keeps it in the picture and over the clock, as the sun keeps to the horizon.
+        firmament.moonAlong?.let { along ->
+            moonX = 60f + 1160f * along
+            moonY = horizon(moonX) + 20f - 352f * sin(along * PI).toFloat()
+            val full = .5f - .5f * cos(firmament.phase * TAU)
+            behind.box(moonX, moonY, 6f, 6f, 6f, INK, .30f * full * arrives, soft = 78f, add = 1f, glow = .8f)
+        }
+        constellation(since)
+    }
+
+    /** Draws one constellation at a time: its lines run from star to star, its name comes up, and after a while it fades and another takes its turn. */
+    private fun constellation(since: Float) {
+        if (since < 4f) return
+        var shown = figure
+        if (shown == null || clock - figureAt > FIGURE_SECONDS + FIGURE_REST) {
+            // Any that stands whole over the horizon and mostly clear of the clock, never the same twice running.
+            val up = firmament.figures.filter { it !== shown && standing(it) }
+            shown = up.getOrNull(if (up.isEmpty()) 0 else random.nextInt(up.size))
+            figure = shown
+            figureAt = clock
+        }
+        if (shown == null) return
+        val age = (clock - figureAt).toFloat()
+        if (age > FIGURE_SECONDS) return
+        val fade = min(1f, (FIGURE_SECONDS - age) / 5f)
+        val drawn = age / 5f * shown.count
+        var left = WIDE
+        var right = 0f
+        var foot = 0f
+        var head = HIGH
+        for (i in 0 until shown.count) {
+            if (!firmament.end(shown, i, far = false)) continue
+            val x0 = firmament.x
+            val y0 = firmament.y
+            if (!firmament.end(shown, i, far = true)) continue
+            left = min(left, min(x0, firmament.x))
+            right = max(right, max(x0, firmament.x))
+            foot = max(foot, max(y0, firmament.y))
+            head = min(head, min(y0, firmament.y))
+            val part = (drawn - i).coerceIn(0f, 1f)
+            if (part <= 0f) continue
+            val dx = (firmament.x - x0) * part
+            val dy = (firmament.y - y0) * part
+            val length = sqrt(dx * dx + dy * dy)
+            // Each line stops short of its stars.
+            val half = length / 2 - min(5f, length * .18f)
+            val shows = min(hush(x0, y0), hush(x0 + dx, y0 + dy)).coerceAtLeast(.25f)
+            behind.box(x0 + dx * .5f + set.shiftX, y0 + dy * .5f + set.shiftY, half, .45f, .4f, CYAN, .34f * fade * shows, angle = atan2(dy, dx), add = 1f, glow = .5f)
+        }
+        val named = ((age - 4f) / 2f).coerceIn(0f, 1f) * fade
+        if (named <= 0f) return
+        val face = FIGURE_FACE
+        var x = (left + right) / 2 - atlas.width(face, shown.name, 0, shown.name.length) / 2
+        // Under the figure, or over it when the horizon is near.
+        val base = snapped(if (foot + 44f < horizon(((left + right) / 2).coerceIn(0f, WIDE))) foot + 24f else head - 16f, width / WIDE)
+        for (c in shown.name) {
+            val cell = atlas.advance(face, c)
+            letter(face, c, x, base, cell, CYAN, .62f * named, .4f)
+            x += cell
+        }
+    }
+
+    /** Whether [figure] stands whole over the horizon, on the screen and beside the clock rather than behind it. */
+    private fun standing(figure: Firmament.Figure): Boolean {
+        for (i in 0 until figure.count) for (far in booleanArrayOf(false, true)) {
+            if (!firmament.end(figure, i, far)) return false
+            if (firmament.x !in 24f..WIDE - 24f || firmament.y < 16f || firmament.y > horizon(firmament.x) - 34f) return false
+            if (firmament.x in 405f..875f && firmament.y in 100f..320f) return false
+        }
+        return figure.count > 0
+    }
+
+    /** How much of the sky's light shows at ([x], [y]): none where words stand, and all of it a little way off. */
+    private fun hush(x: Float, y: Float): Float =
+        hushed[(y / HUSH_CELL).toInt().coerceIn(0, HUSH_HIGH - 1) * HUSH_WIDE + (x / HUSH_CELL).toInt().coerceIn(0, HUSH_WIDE - 1)] / 100f
+
+    /**
+     * The stars ahead, flying by: each comes out of the distance round the eclipse and passes the
+     * screen's edge, slowly at rest. With the fans at Max it goes to warp, and each draws out into the way it came.
+     */
+    private fun flight(seconds: Float, since: Float) {
+        // Lighting up, the ship drops out of warp.
+        val arriving = (1f - since / 2.6f).coerceIn(0f, 1f).let { it * it }
+        val warp = max(thrust, arriving)
+        val pace = .011f + .30f * warp + .05f * beat
+        val shutter = .004f + .085f * warp
+        for (star in ahead) {
+            star.far -= pace * seconds
+            val sx = STAR_X + star.x / star.far * 640f
+            val sy = starY + star.y / star.far * 400f
+            if (star.far < .06f || sx < -30f || sx > WIDE + 30f || sy < -30f || sy > foot + 30f) {
+                // Gone past: another comes up far ahead.
+                star.x = random.nextFloat() * 2 - 1
+                star.y = random.nextFloat() * 1.5f - .75f
+                star.far = 1f
+                continue
+            }
+            val dx = sx - STAR_X
+            val dy = sy - starY
+            val r = max(1f, sqrt(dx * dx + dy * dy))
+            // None before the eclipse, and each lights as the front passes it.
+            if (r < 128f || r > since * FRONT || sy > foot) continue
+            val back = star.far / (star.far + shutter)
+            val long = min(r * (1f - back), 150f) / 2
+            val near = 1f - star.far
+            val twinkle = .5f + .5f * sin(clock * star.rate + star.phase * 40).toFloat()
+            val light = min(1f, near * 5f) * (.25f + .45f * near + .30f * twinkle * (1f - warp)) * (1f - .4f * warp) * min(1f, star.size + .3f) * min(1f, (r - 128f) / 60f) * hush(sx, sy) * hush(sx - dx / r * long * 2, sy - dy / r * long * 2)
+            if (light < .02f) continue
+            val color = if (star.phase > .7f) ICE else if (star.phase < .12f) EMBER else INK
+            val tail = mix(color, if (star.phase > .5f) VIOLET else CYAN, .75f * warp)
+            behind.box(
+                sx - dx / r * long + set.shiftX, sy - dy / r * long + set.shiftY, .5f + long, .4f + .5f * near * star.size, .8f,
+                tail, light * (1f - warp), color, light, soft = 1.4f + star.size * (.8f + 1.6f * near), angle = atan2(dy, dx), add = 1f, glow = if (star.size * near > .5f) .8f else 0f,
+            )
+        }
+    }
+
+    /** A finger resting on the open sky: where, for how long, and how far it has wound its well up, 0 to 1. */
+    private var holdX = 0f
+    private var holdY = 0f
+    private var heldFor = 0f
+
+    /**
+     * A finger that rests on the open sky opens a well there: the gas spirals into it and light
+     * gathers, the longer the more. Lifted, it lets go of all it drew in at once.
+     */
+    private fun hold(seconds: Float) {
+        val finger = stage.finger
+        if (finger != null && finger.y < foot) {
+            val moved = heldFor > 0f && abs(finger.x - holdX) + abs(finger.y - holdY) > 46f
+            holdX += (finger.x - holdX) * if (heldFor == 0f) 1f else min(1f, seconds * 12f)
+            holdY += (finger.y - holdY) * if (heldFor == 0f) 1f else min(1f, seconds * 12f)
+            heldFor = if (moved) .001f else heldFor + seconds
+        } else if (heldFor > 0f) {
+            val wound = wound()
+            if (wound > 0f) {
+                val x = holdX
+                val y = holdY
+                gas.tell {
+                    burst(x, y, 700f + 2_300f * wound, 90f + 190f * wound)
+                    push(x, y, 0f, 0f, 40f + 50f * wound, .9f * wound, .8f * wound, 1.2f * wound)
+                }
+                ripples += Ripple(x, y, clock)
+                novaAt = clock
+                novaX = x
+                novaY = y
+                nova = wound
+            }
+            heldFor = 0f
+        }
+        val wound = wound()
+        if (wound > 0f) {
+            val x = holdX
+            val y = holdY
+            gas.tell { well(x, y, seconds * (500f + 900f * wound), seconds * (700f + 1_500f * wound), 80f + 110f * wound) }
+            front.spark(x, y, 26f + 40f * wound, mix(CYAN, VIOLET, wound), .35f + .4f * wound, glow = 1.6f)
+            front.dot(x, y, 7f + 9f * wound, Color(0xFF02040A), wound)
+            front.box(x, y, 8f + 10f * wound, 8f + 10f * wound, 40f, mix(INK, ICE, .5f), .9f * wound, stroke = 1.4f, soft = 0f, glow = 1.6f)
+            for (i in 0 until 34) {
+                // Sparks fall in, faster the nearer they come.
+                val t = ((clock * (.45 + .35 * wound) + i * .618034) % 1.0).toFloat()
+                val r = 12f + (60f + 70f * wound) * (1f - t) * (1f - t * .35f)
+                val angle = (i * 2.399963 + clock * 1.6 + t * t * 5.5).toFloat()
+                front.box(x + cos(angle) * r, y + sin(angle) * r * .82f, 2f + 5f * t, .7f, .7f, mix(VIOLET, CYAN, t), 0f, INK, min(1f, t * 4f) * (1f - t * .5f) * wound, soft = 2f, angle = angle + TAU / 4 + .5f, add = 1f, glow = 1f)
+            }
+        }
+        val age = ((clock - novaAt) / 1.1).toFloat()
+        if (age < 1f) {
+            val left = (1f - age) * (1f - age) * nova
+            front.box(novaX, novaY, 90f * eased(age) + 10f, .5f, .5f, INK, .7f * left, soft = 12f, add = 1f, glow = 1.2f)
+            front.spark(novaX, novaY, 50f + 90f * eased(age) * nova, mix(INK, VIOLET, age), .8f * left, glow = 1.6f)
+        }
+    }
+
+    /** How far the well has wound up: a tap opens none. */
+    private fun wound(): Float = ((heldFor - .3f) / 2.2f).coerceIn(0f, 1f).let { if (it <= 0f) 0f else .15f + .85f * eased(it) }
+
+    private var nova = 0f
+    private var novaAt = -10.0
+    private var novaX = 0f
+    private var novaY = 0f
+
+    /** The last hour the clock struck, and when: a front of light runs out from the star, and over Standby a comet crosses. */
+    private var struck = -1
+    private var struckAt = -1_000.0
+
+    private fun strike() {
+        val hour = set.hour.toInt()
+        if (hour == struck) return
+        if (struck >= 0 && (hour - struck + 24) % 24 == 1 && clock - shownAt > IGNITION) {
+            struckAt = clock
+            if (set.view == View.FULL) {
+                val y = starY
+                gas.tell { burst(STAR_X, y, 1_300f, 420f) }
+                for (k in 0 until 3) flares += Flare(random.nextFloat() * TAU, loadColor(max(energy, .4f)), 1f, random.nextFloat() * 2 - 1, clock + k * .25)
+            }
+        }
+        struck = hour
+    }
+
+    /** The comet of the hour: it crosses Standby's sky in most of a minute, its two tails away from the sun. */
+    private fun comet(sun: Sun) {
+        val t = ((clock - struckAt) / COMET_SECONDS).toFloat()
+        if (t !in 0f..1f) return
+        val x = 1_330f - 1_400f * t
+        val y = 210f - 150f * sin(t * PI).toFloat() + 60f * t
+        var ux = x - sun.x
+        var uy = y - (horizon(sun.x) - sun.height)
+        val length = max(1f, sqrt(ux * ux + uy * uy))
+        ux /= length
+        uy /= length
+        val light = min(1f, min(t, 1f - t) * 8f)
+        behind.box(x + ux * 120f, y + uy * 120f, 120f, 1f, 1f, ICE, .75f * light, CYAN, 0f, soft = 7f, angle = atan2(uy, ux), add = 1f, glow = 1.2f)
+        // The dust lags behind the gas, and fans.
+        for (k in 0 until 5) {
+            val angle = atan2(uy, ux) - .10f - .055f * k
+            behind.box(x + cos(angle) * 70f, y + sin(angle) * 70f, 70f - 6f * k, 1.5f, 1.5f, EMBER, .26f * light, EMBER, 0f, soft = 9f, angle = angle, add = 1f, glow = .8f)
+        }
+        behind.spark(x, y, 26f, ICE, .9f * light, glow = 1.6f)
+        behind.dot(x, y, 1.8f, INK, light, glow = 1.6f)
+    }
+
+    /** Follows the music: each band rises at once and sinks slowly, and a drum's push is spent within half a second. */
+    private fun listen(seconds: Float) {
+        // A Link that breaks sends no silence, so a Pulse that is not followed by another ends by itself.
+        val latest = stage.pulse
+        if (latest !== lastPulse) {
+            lastPulse = latest
+            pulseAt = clock
+        }
+        val pulse = latest.takeIf { clock - pulseAt < PULSE_LASTS }
+        for (i in bands.indices) {
+            val to = pulse?.bands?.get(i) ?: 0f
+            bands[i] += (to - bands[i]) * min(1f, seconds * if (to > bands[i]) 16f else 5f)
+        }
+        beat *= exp(-seconds / .22f)
+        if (pulse != null && pulse !== heard) {
+            heard = pulse
+            if (pulse.kick > beat) beat += (pulse.kick - beat) * .6f
+            if (pulse.kick > .25f && set.view == View.FULL) {
+                val hard = pulse.kick
+                val y = starY
+                gas.tell { burst(STAR_X, y, 150f * hard, 190f) }
+            }
+        }
+    }
+
+    /** Follows the tablet's own tilt and any knock on the desk: the ocean swings level as water does, and a knock runs through the gas. */
+    private fun feel(seconds: Float) {
+        swing += (stage.tilt.coerceIn(-1.2f, 1.2f) - lean) * seconds * 42f
+        swing *= exp(-seconds * 2.4f)
+        lean += swing * seconds
+        val knock = stage.knocked()
+        if (knock <= 0f) return
+        slop = min(1f, slop + .55f * knock)
+        swing += knock * (random.nextFloat() - .5f) * 1.6f
+        val x = random.nextFloat() * WIDE
+        gas.tell { burst(x, 760f, 500f * knock, 420f) }
+    }
+
+    /** Tells the gas what moves through it this frame: the star's wind, the bytes, the fingers, the shooting stars, the song's world. */
+    private fun stir(seconds: Float, full: Boolean) {
+        val since = (clock - shownAt).toFloat()
+        val round = set.nodes.filter { it.node is Ocean || it.node is Giant }.map { it.at }
+        if (round != solid) {
+            solid = round
+            val circles = FloatArray(round.size * 3)
+            for ((i, at) in round.withIndex()) {
+                circles[i * 3] = at.center.x
+                circles[i * 3 + 1] = at.center.y
+                circles[i * 3 + 2] = worldOf(at) + 8f
+            }
+            gas.tell { bodies(circles) }
+        }
+        while (true) {
+            val stroke = stage.stroke() ?: break
+            val speed = 1f / stroke.seconds
+            val vx = ((stroke.x1 - stroke.x0) * speed).coerceIn(-2_600f, 2_600f)
+            val vy = ((stroke.y1 - stroke.y0) * speed).coerceIn(-2_600f, 2_600f)
+            val fast = min(1f, sqrt(vx * vx + vy * vy) / 900f)
+            // The finger's own light wanders from mint through cyan to violet.
+            val turn = (clock / 5.0 % 3.0).toFloat()
+            val light = if (turn < 1f) mix(MINT, CYAN, turn) else if (turn < 2f) mix(CYAN, VIOLET, turn - 1f) else mix(VIOLET, MINT, turn - 2f)
+            gas.tell { push(stroke.x1, stroke.y1, vx * .32f, vy * .32f, 46f, light.red * .30f * fast, light.green * .30f * fast, light.blue * .30f * fast) }
+        }
+        if (full) {
+            // The wind off each core, as hard and as bright as it is busy.
+            val n = coreCount.toInt()
+            val wind = FloatArray(n * 5)
+            for (i in 0 until n) {
+                val load = max(cores[i], energy * .5f)
+                val color = mix(loadColor(energy), loadColor(load), .4f)
+                val hard = seconds * (70f + 330f * load + 260f * beat)
+                val light = seconds * (.10f + .55f * load + .5f * beat) * power()
+                wind[i * 5] = (i + .5f) / n * TAU - TAU / 4
+                wind[i * 5 + 1] = hard
+                wind[i * 5 + 2] = color.red * light
+                wind[i * 5 + 3] = color.green * light
+                wind[i * 5 + 4] = color.blue * light
+            }
+            val y = starY
+            gas.tell {
+                for (i in 0 until n) {
+                    val dx = cos(wind[i * 5])
+                    val dy = sin(wind[i * 5])
+                    push(STAR_X + dx * WIND_FROM, y + dy * WIND_FROM, dx * wind[i * 5 + 1], dy * wind[i * 5 + 1], 28f, wind[i * 5 + 2], wind[i * 5 + 3], wind[i * 5 + 4])
+                }
+            }
+            // The view's first light blows the whole sky outward.
+            if (since < .5f) gas.tell { burst(STAR_X, y, 2_600f * seconds, 420f) }
+        }
+        for (placed in set.nodes) when (val node = placed.node) {
+            is Stream -> {
+                val rate = flow(node.rate.value)
+                if (rate <= 0f) continue
+                val side = if (node.fromLeft) -1f else 1f
+                val y = starY + if (node.inward) -38f else 30f
+                val push = seconds * 150f * rate * if (node.inward) -side else side
+                val light = seconds * .22f * rate
+                val color = node.color
+                gas.tell { for (k in 0..3) push(STAR_X + side * (190f + 90f * k), y, push, 0f, 34f, color.red * light, color.green * light, color.blue * light) }
+            }
+            is World -> {
+                // The song's colours rise off its world while it plays, on each drum the more.
+                if (!node.playback.playing || !node.playback.shown) continue
+                val at = placed.at.center
+                val a = if (frame % 2 == 0) song.a else song.c
+                val light = seconds * (.25f + 1.1f * bands[1] + 1.6f * beat)
+                val red = a[0] * light
+                val green = a[1] * light
+                val blue = a[2] * light
+                val rise = seconds * (60f + 420f * bands[0] + 300f * beat)
+                gas.tell { push(at.x, at.y - 40f, rise * .5f, -rise, 60f, red, green, blue) }
+            }
+            else -> Unit
+        }
+        for (m in meteors) {
+            val t = ((clock - m.born) / METEOR_SECONDS).toFloat()
+            val gone = t * t * (3 - 2 * t) * .35f + t * .65f
+            val light = seconds * 1.4f * m.strength * (1f - t)
+            gas.tell { push(m.x + m.dx * gone, m.y + m.dy * gone, m.dx * seconds * 2.2f, m.dy * seconds * 2.2f, 24f, m.color.red * light, m.color.green * light, m.color.blue * light) }
+        }
+        gas.turn(seconds)
     }
 
     private fun meteor(color: Color, strength: Float): Meteor {
@@ -479,17 +910,20 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         val near = node.disc + 12f
         val far = ring - 9f
         val n = coreCount.toInt()
-        val half = min(3.1f, .27f * TAU * near / n)
+        val half = min(1.7f, .15f * TAU * near / n)
         for (i in 0 until n) {
             val load = cores[i] * power
             val angle = (i + .5f) / n * TAU - TAU / 4
             val length = (far - near) * max(load, .02f)
             val middle = near + length / 2
             val color = loadColor(load)
+            val busy = min(1f, load * 4f)
+            // A needle of light: it leaves the limb faint and ends in a bright point at the core's load.
             front.box(
                 x + cos(angle) * middle, y + sin(angle) * middle, length / 2 + half, half, half,
-                color, .35f + .45f * min(1f, load * 4f), lerp(color, INK, .22f), .45f + .55f * min(1f, load * 4f), angle = angle, glow = .25f + .08f * load,
+                color, .12f, mix(color, INK, .35f), .40f + .60f * busy, angle = angle, glow = .5f,
             )
+            front.dot(x + cos(angle) * (near + length), y + sin(angle) * (near + length), half + .9f, mix(color, INK, .65f), .35f + .65f * busy, glow = .9f * busy)
         }
         val load = node.load.value.coerceIn(0f, 1f) * power
         arc(x, y, ring, 0f, load, 3.2f, loadColor(load), .50f, 1f)
@@ -512,10 +946,18 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             if (leap > LEAP && flares.size < MOST_FLARES && clock - shownAt > IGNITION) {
                 flares += Flare((i + .5f) / n * TAU - TAU / 4, loadColor(cores[i]), min(1f, leap * 1.3f), random.nextFloat() * 2 - 1, clock)
                 settled[i] = cores[i]
+                // The loop throws its plasma out into the sky.
+                val flare = flares.last()
+                val dx = cos(flare.angle)
+                val dy = sin(flare.angle)
+                val x = at.center.x + dx * 112f
+                val y = at.center.y + dy * 112f
+                gas.tell { push(x, y, dx * 520f * flare.strength, dy * 520f * flare.strength, 30f, flare.color.red * .8f, flare.color.green * .8f, flare.color.blue * .8f) }
             }
         }
         flares.removeAll { clock - it.born > FLARE_SECONDS }
         for (flare in flares) {
+            if (clock < flare.born) continue
             val t = ((clock - flare.born) / FLARE_SECONDS).toFloat()
             val height = (34f + 44f * flare.strength) * eased(t * 1.6f)
             val foot = .10f + .13f * flare.strength
@@ -530,7 +972,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 val slope = angle + TAU / 4 - (cos(along * PI) * height / (node.disc * foot * 2) * 1.2f).toFloat().coerceIn(-1.45f, 1.45f)
                 front.box(
                     at.center.x + cos(angle) * r, at.center.y + sin(angle) * r, 3.6f, .9f, .9f,
-                    flare.color, light, lerp(flare.color, INK, .55f), light, soft = 3f, angle = slope, add = 1f, glow = .4f,
+                    flare.color, light, mix(flare.color, INK, .55f), light, soft = 3f, angle = slope, add = 1f, glow = .4f,
                 )
             }
         }
@@ -610,11 +1052,12 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             val x = v * v * v * x0 + 3 * v * v * u * (x0 - side * 150f) + 3 * v * u * u * (x3 + side * 130f) + u * u * u * x3
             val y = (v * v * v + 3 * v * v * u) * y0 + (3 * v * u * u + u * u * u) * y3
             val long = (4f + 10f * full) * (.6f + .8f * ((i * .53f) % 1f))
-            if (quiet.any { x + long > it.left && x - long < it.right && y > it.top && y < it.bottom }) continue
+            val shows = min(hush(x - long, y), hush(x + long, y))
+            if (shows <= 0f) continue
             val dx = 3 * v * v * (-side * 150f) + 6 * v * u * (x3 + side * 130f - x0 + side * 150f) + 3 * u * u * (-side * 130f)
             val dy = 6 * v * u * (y3 - y0)
-            val alpha = min(1f, min(t, 1f - t) * 7f) * (.28f + .6f * full) * power * (.55f + .45f * ((i * .37f) % 1f))
-            behind.box(x, y, long, .55f + .25f * full, 1.2f, node.color, 0f, lerp(node.color, INK, .12f), alpha * .9f, angle = atan2(dy, dx) + if (node.inward) 0f else PI.toFloat(), add = 1f, glow = 1.1f)
+            val alpha = min(1f, min(t, 1f - t) * 7f) * (.28f + .6f * full) * power * (.55f + .45f * ((i * .37f) % 1f)) * shows
+            behind.box(x, y, long, .55f + .25f * full, 1.2f, node.color, 0f, mix(node.color, INK, .12f), alpha * .9f, angle = atan2(dy, dx) + if (node.inward) 0f else PI.toFloat(), add = 1f, glow = 1.1f)
         }
     }
 
@@ -662,6 +1105,27 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         song.lit += ((if (playing) 1f else .55f) - song.lit) * min(1f, seconds * 3f)
     }
 
+    /** The music round the song's world: a ray for each band, mirrored down both sides, the lowest at the foot. */
+    private fun chorus(at: Rect) {
+        if (bands.all { it < .02f }) return
+        val r = min(at.width, at.height) / 2 + 1f
+        val each = 5
+        val rays = bands.size * each
+        for (i in 0 until rays) {
+            val along = (i + .5f) / each - .5f
+            val k = floor(along).toInt()
+            val f = along - k
+            val loud = bands[k.coerceIn(0, bands.size - 1)] * (1 - f) + bands[(k + 1).coerceIn(0, bands.size - 1)] * f
+            // Each ray flickers a little on its own, so neighbours never move as one block.
+            val long = (.4f + 9f * loud * (.72f + .28f * sin(clock * 9 + i * 2.4).toFloat())) / 2
+            val color = Color(song.a[0], song.a[1], song.a[2]).let { a -> mix(a, Color(song.c[0], song.c[1], song.c[2]), i / (rays - 1f)) }
+            for (side in intArrayOf(-1, 1)) {
+                val angle = TAU / 4 + side * (i + .5f) / rays * TAU / 2
+                front.box(at.center.x + cos(angle) * (r + long), at.center.y + sin(angle) * (r + long), long + .8f, .9f, .9f, color, .5f * song.lit, mix(color, INK, .5f), (.35f + .65f * loud) * song.lit, angle = angle, glow = .5f)
+            }
+        }
+    }
+
     private fun bar(node: Bar, at: Rect, power: Float) {
         val h = at.height
         val r = h / 2
@@ -675,7 +1139,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         if (!node.head) return
         val speed = min(1f, abs(node.glide?.velocity ?: 0f) * 3f)
         val x = x0 + long - r
-        front.dot(x, at.center.y, r * .62f, lerp(node.color, INK, .75f), .95f * node.alpha, glow = .8f + speed)
+        front.dot(x, at.center.y, r * .62f, mix(node.color, INK, .75f), .95f * node.alpha, glow = .8f + speed)
         front.spark(x, at.center.y, 9f + 8f * speed, node.color, (.35f + .4f * speed) * node.alpha)
     }
 
@@ -688,7 +1152,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         front.box(at.center.x, y, at.width / 2, 1.6f, 1.6f, SLATE, .16f * u)
         val fraction = playback.fraction(now)
         val spots = telemetry.glow.spots()
-        val tint = if (spots.isEmpty()) MINT else lerp(Color(spots[0].color), INK, .35f)
+        val tint = if (spots.isEmpty()) MINT else mix(Color(spots[0].color), INK, .35f)
         if (fraction == null) {
             // A live stream has no length: the groove is lit, and a gleam runs along it while it plays.
             front.box(at.center.x, y, at.width / 2, 1.6f, 1.6f, Color(0xFF5AD7FF), .28f * dim, glow = .4f)
@@ -1014,15 +1478,16 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         // Counted from when the view came up, so a float keeps it fine; it starts over, with a jump, only after eight hours in one view.
         val t = ((clock - shownAt) % 28_800.0).toFloat()
         if (set.panes != mapped) {
-            fillMap(map, shade, width, height, set.panes)
+            fillMap(map, shade, width, height, set.panes, if (full) quiet else emptyList())
             mapped = set.panes
         }
         val light = loadColor(energy)
         val shine = if (full) (.40f + .75f * energy) * power else .12f
 
         GLES30.glDisable(GLES30.GL_BLEND)
-        nebula(power, t, sun)
-        for (placed in set.nodes) if (placed.node is Eclipse) corona(placed.node, placed.at, power, t)
+        if (wholeSky || !full || frame % 2 == 0) nebula(power, t, sun)
+        if (wholeSky || frame % 2 == 1) for (placed in set.nodes) if (placed.node is Eclipse) corona(placed.node, placed.at, power, t)
+        wholeSky = false
 
         // Everything that glows, small, then blurred down and back up its ladder.
         glow.begin()
@@ -1035,6 +1500,8 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
 
         // The light's front, running out from the star as the view comes up.
         val wave = if (since * FRONT > 2_400f) 99_999f else since * FRONT
+        // Each hour another front runs out, slower and over the glass that already stands.
+        val hourly = ((clock - struckAt) * FRONT * .6f).toFloat()
         val heart = if (full) starY else 420f
         under.begin()
         blend.use()
@@ -1045,7 +1512,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         blend.set("u_shift", set.shiftX / WIDE, set.shiftY / HIGH)
         blend.set("u_star", STAR_X, heart)
         blend.set("u_light", light.red * shine, light.green * shine, light.blue * shine)
-        blend.set("u_wave", wave)
+        blend.set("u_wave", if (wave > 9_999f && full && hourly < 1_600f) hourly else wave)
         square.draw()
 
         // The screen.
@@ -1068,15 +1535,11 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         scene(pass = 0f, power, since, t, sun)
     }
 
-    /** Draws the nebula small: all of it as a view comes up, then one half of it a frame. */
     private fun nebula(power: Float, t: Float, sun: Sun) {
-        sky.resume()
-        if (!wholeSky) {
-            GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
-            GLES30.glScissor(0, if (frame % 2 == 0) 0 else sky.height / 2, sky.width, sky.height / 2)
-        }
+        sky.begin()
         nebula.use()
         nebula.texture("u_noise", 0, noise)
+        gas.pour(nebula)
         nebula.set("u_t", t)
         nebula.set("u_energy", energy)
         nebula.set("u_gpu", gpu)
@@ -1088,9 +1551,12 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         nebula.set("u_sun", sun.x, horizon(sun.x) - sun.height, sun.height)
         nebula.set("u_core", cores)
         nebula.set("u_n", coreCount)
+        if (set.view == View.STANDBY) {
+            nebula.set("u_pole", firmament.pole[0], firmament.pole[1], firmament.pole[2])
+            nebula.set("u_heart", firmament.heart[0], firmament.heart[1], firmament.heart[2])
+            nebula.set("u_looks", Firmament.LOOKS_AT_X, Firmament.LOOKS_AT_Y, Firmament.SPREADS)
+        }
         square.draw()
-        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
-        wholeSky = false
     }
 
     /** Draws the corona at half size, and the dial once for each size it has. */
@@ -1111,11 +1577,11 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         corona.use()
         corona.texture("u_noise", 0, noise)
         corona.set("u_t", t)
-        corona.set("u_load", cpuLoad * power)
+        corona.set("u_load", cpuLoad * power + .30f * bands[0])
         corona.set("u_disc", node.disc)
         corona.set("u_outer", outer)
         corona.set("u_power", power)
-        corona.set("u_breath", .82f + .18f * breathe(6.0))
+        corona.set("u_breath", .82f + .18f * breathe(6.0) + .22f * beat)
         corona.set("u_wide", ECLIPSE_WIDE.toFloat())
         corona.set("u_core", cores)
         corona.set("u_n", coreCount)
@@ -1162,6 +1628,15 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             square.draw()
         }
         draw(boxes, behind, pass)
+        if (set.view == View.STANDBY && moonY > -100f) {
+            body(luna, moonX, moonY, LUNA_RADIUS * 2 + 4f, LUNA_RADIUS * 2 + 4f, pass)
+            luna.set("u_R", LUNA_RADIUS)
+            luna.set("u_phase", firmament.phase)
+            // Behind the clock it dims, so the time still reads.
+            luna.set("u_light", eased(since / 3f) * (if (moonX in 400f..880f && moonY in 90f..330f) .55f else 1f))
+            luna.set("u_horizon", horizon(moonX.coerceIn(0f, WIDE)) - moonY)
+            square.draw()
+        }
         for (placed in set.nodes) {
             val at = placed.at
             when (val node = placed.node) {
@@ -1172,6 +1647,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                     ocean.set("u_t", t)
                     ocean.set("u_level", ramLevel * power)
                     ocean.set("u_slop", max(slop, 1f - power))
+                    ocean.set("u_lean", lean)
                     ocean.set("u_star", energy)
                     ocean.set("u_power", min(1f, since * 1.6f))
                     ocean.set("u_tint", node.tint.red, node.tint.green, node.tint.blue)
@@ -1236,6 +1712,9 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 else -> Unit
             }
         }
+        ribbons.use()
+        ribbons.texture("u_noise", 0, noise)
+        ribbons.set("u_t", t)
         draw(ribbons, strips, pass)
         draw(boxes, front, pass)
         if (letters.count > 0) {
@@ -1263,6 +1742,28 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         const val FLARE_SECONDS = 2.4
         const val MOST_FLARES = 3
         const val FLARE_BEADS = 26
+
+        /** The moon's radius, larger than life so its face can be read. */
+        const val LUNA_RADIUS = 25f
+
+        /** How long a constellation shows and how long the sky then rests, in seconds, and the face of its name. */
+        const val FIGURE_SECONDS = 34f
+        const val FIGURE_REST = 12f
+        val FIGURE_FACE = Face(R.font.inter_medium, 11f, .34f)
+
+        /** How long after its last Pulse the music has stopped, and how long an alarm burns before it sinks to a reminder, in seconds. */
+        const val PULSE_LASTS = .4
+        const val COMET_SECONDS = 50.0
+        const val ALARM_SECONDS = 20.0
+
+        /** How far from the star's heart its wind sets out: at the dial's rim, so its light leaves the dial clear. */
+        const val WIND_FROM = 142f
+
+        /** How far from words the sky's light comes back, in design pixels. */
+        const val HUSH = 16f
+        const val HUSH_CELL = 5f
+        const val HUSH_WIDE = 256
+        const val HUSH_HIGH = 120
 
         /** One and a half refreshes: the middle of the second. */
         const val STANDBY_MILLIS = 25L

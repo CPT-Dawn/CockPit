@@ -93,7 +93,7 @@ private fun layered(seed: Long, cells: Int, ridged: Boolean): FloatArray {
  * red, its lit edge and the sheen under it in green, a grain that hides banding in blue, and the
  * shadow round it in alpha.
  */
-internal fun fillMap(texture: Int, shade: Int, width: Int, height: Int, panes: List<Rect>) {
+internal fun fillMap(texture: Int, shade: Int, width: Int, height: Int, panes: List<Rect>, words: List<Rect>) {
     val s = width / 1280f
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     bitmap.eraseColor(android.graphics.Color.BLACK)
@@ -148,11 +148,30 @@ internal fun fillMap(texture: Int, shade: Int, width: Int, height: Int, panes: L
         val cover = (c shr 16 and 0xFF) / 255f
         val shadow = (c and 0xFF) / 255f
         val i = (y * SHADE_WIDTH + x) * 4
-        small[i] = level(cover * .62f + (1f - cover) * (1f - shadow * .55f))
+        val px = (x + .5f) * 1280f / SHADE_WIDTH
+        val py = (y + .5f) * 800f / SHADE_HEIGHT
+        // Words on the open sky stand in a soft shade of their own, so no gas ever drowns them.
+        val away = words.minOfOrNull { r -> maxOf(r.left - px, px - r.right, r.top - py, py - r.bottom, 0f) } ?: 99f
+        val told = 1f - .42f * (1f - away / 30f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
+        small[i] = level((cover * .62f + (1f - cover) * (1f - shadow * .55f)) * told)
         small[i + 1] = level(cover)
+        // The glass is thick at its edge and bends what lies behind it: which way and how far, a half being not at all.
+        var bendX = 0f
+        var bendY = 0f
+        panes.firstOrNull { px >= it.left && px <= it.right && py >= it.top && py <= it.bottom }?.let { r ->
+            val near = floatArrayOf(px - r.left, r.right - px, py - r.top, r.bottom - py)
+            fun bend(d: Float) = (1f - d / GLASS_EDGE).coerceIn(0f, 1f).let { it * it }
+            bendX = bend(near[1]) - bend(near[0])
+            bendY = bend(near[3]) - bend(near[2])
+        }
+        small[i + 2] = level(.5f + .5f * bendX)
+        small[i + 3] = level(.5f + .5f * bendY)
     }
     pour(shade, SHADE_WIDTH, SHADE_HEIGHT, small)
 }
+
+/** How far in from its edge a pane's glass bends the light, in design pixels. */
+private const val GLASS_EDGE = 26f
 
 private const val SHADE_WIDTH = 320
 private const val SHADE_HEIGHT = 200

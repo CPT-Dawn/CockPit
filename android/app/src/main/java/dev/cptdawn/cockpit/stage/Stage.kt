@@ -6,6 +6,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -17,6 +18,7 @@ import dev.cptdawn.cockpit.AlbumGlow
 import dev.cptdawn.cockpit.Glide
 import dev.cptdawn.cockpit.History
 import dev.cptdawn.cockpit.Playback
+import dev.cptdawn.cockpit.Pulse
 import dev.cptdawn.cockpit.View
 
 /**
@@ -151,9 +153,30 @@ class Stage {
     private var hour = 0f
     private var alarm = false
     private val lights = ArrayDeque<Light>()
+    private val strokes = ArrayDeque<Stroke>()
+
+    /** The music as it was last heard; null before any. The drawing thread reads it each frame. */
+    @Volatile
+    internal var pulse: Pulse? = null
+        private set
+
+    /** Which way is down, as the tablet feels it: how far its picture is turned, in radians. */
+    @Volatile
+    internal var tilt = 0f
+        private set
+
+    /** Where the first finger rests on the glass, or null for none. */
+    @Volatile
+    var finger: Offset? = null
+
+    /** How hard the desk has been knocked since the drawing thread last looked. */
+    private var knock = 0f
 
     /** A light the sky shows once: a [meteor] in its colour, or without one a ripple from where a finger touched. */
     internal class Light(val color: Color, val meteor: Boolean, val x: Float = 0f, val y: Float = 0f)
+
+    /** A finger's way over the glass between two looks: from where to where, in how many seconds. */
+    internal class Stroke(val x0: Float, val y0: Float, val x1: Float, val y1: Float, val seconds: Float)
 
     /** The stage as the drawing thread sees it for a frame. */
     internal class Set(val version: Int, val nodes: List<Placed>, val view: View, val panes: List<Rect>, val shiftX: Int, val shiftY: Int, val hour: Float, val alarm: Boolean)
@@ -196,6 +219,25 @@ class Stage {
     /** A ripple of light from where a finger touched. */
     fun touched(x: Float, y: Float) = synchronized(this) { if (lights.size < MOST_LIGHTS) lights += Light(Color.White, meteor = false, x, y) }.let { }
 
+    /** A finger went from one place to another in [seconds]: it stirs the sky's gas. */
+    fun stroked(x0: Float, y0: Float, x1: Float, y1: Float, seconds: Float) = synchronized(this) { if (strokes.size < MOST_STROKES) strokes += Stroke(x0, y0, x1, y1, seconds) }.let { }
+
+    internal fun stroke(): Stroke? = synchronized(this) { strokes.removeFirstOrNull() }
+
+    /** The music sounds like [pulse] now. */
+    fun hear(pulse: Pulse) {
+        this.pulse = pulse
+    }
+
+    /** The tablet feels that down is [tilt] radians off its picture's own, and a knock of [knock], 0 for none. */
+    fun feel(tilt: Float, knock: Float) = synchronized(this) {
+        this.tilt = tilt
+        this.knock = maxOf(this.knock, knock)
+    }
+
+    /** The knock since the last look. */
+    internal fun knocked(): Float = synchronized(this) { knock.also { knock = 0f } }
+
     /** The stage now, or null when it is still at [seen]. */
     internal fun changed(seen: Int): Set? = synchronized(this) {
         if (version == seen) return null
@@ -213,6 +255,7 @@ class Stage {
 
     private companion object {
         const val MOST_LIGHTS = 8
+        const val MOST_STROKES = 40
     }
 }
 
