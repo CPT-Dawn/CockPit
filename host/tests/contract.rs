@@ -1213,7 +1213,23 @@ fn no_member_or_text_of_the_feed_has_room_for_a_holder_slot_owner_or_waiter() {
             assert_no_feed(&doc, &format!("{member} at {place:?}"));
         }
     }
+    let with_text = |place: &str, text: &str| {
+        full_feed_with(|doc| {
+            let (parent, member) = place.rsplit_once('/').unwrap();
+            let object = doc.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+            object.insert(member.to_string(), text.into());
+            if member == "error" {
+                object.insert("stale_since".to_string(), "2026-12-07T17:50:00.000Z".into());
+            }
+        })
+    };
     for place in &texts {
+        // A text of its form passes there, so each refusal below is the text's own.
+        let good = full
+            .pointer(place)
+            .and_then(Value::as_str)
+            .unwrap_or("daemon down");
+        assert_feed(&with_text(place, good), &format!("{good:?} at {place}"));
         for named in [
             "lead-a",
             "Lead A",
@@ -1231,13 +1247,7 @@ fn no_member_or_text_of_the_feed_has_room_for_a_holder_slot_owner_or_waiter() {
             "6.2 GiB codex",
             "codex",
         ] {
-            let doc = full_feed_with(|doc| {
-                let (parent, member) = place.rsplit_once('/').unwrap();
-                let object = doc.pointer_mut(parent).unwrap().as_object_mut().unwrap();
-                object.insert(member.to_string(), named.into());
-                object.insert("stale_since".to_string(), "2026-12-07T17:50:00.000Z".into());
-            });
-            assert_no_feed(&doc, &format!("{named:?} at {place}"));
+            assert_no_feed(&with_text(place, named), &format!("{named:?} at {place}"));
         }
     }
 }
