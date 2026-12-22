@@ -43,24 +43,24 @@ fun PlaybackBar(playback: Playback, track: Track?, modifier: Modifier = Modifier
     val template = timeSlot(length?.let { playTime(it.toDouble()) } ?: elapsed)
     val color = if (playing) Palette.dim else Palette.muted
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Time(elapsed, template, color, end = true, playing) { playTime(playback.positionMs(System.nanoTime())) }
+        Time(elapsed, template, color, end = true, playing, length) { playTime(playback.positionMs(System.nanoTime())) }
         Spacer(Modifier.width(10.dp))
         Spacer(Modifier.weight(1f).fillMaxHeight().staged(remember(playback) { Progress(playback) }))
         Spacer(Modifier.width(10.dp))
         if (length == null) {
             LiveBadge()
         } else {
-            Time(timeLeft(position, length), "\u2212" + template, color, end = false, playing) { timeLeft(playback.positionMs(System.nanoTime()), length) }
+            Time(timeLeft(position, length), "\u2212" + template, color, end = false, playing, length) { timeLeft(playback.positionMs(System.nanoTime()), length) }
         }
     }
 }
 
-/** A time that runs: [now] while it plays, [shown] (which a test's audit reads) in the room [template] needs. */
+/** A time that runs: [now] while it plays, [shown] (which a test's audit reads) in the room [template] needs. [now] counts from the track's [length], so another length is another time. */
 @Composable
-private fun Time(shown: String, template: String, color: Color, end: Boolean, playing: Boolean, now: () -> String) {
+private fun Time(shown: String, template: String, color: Color, end: Boolean, playing: Boolean, length: Long?, now: () -> String) {
     val glyphs = rememberGlyphs(Type.small)
     val density = LocalDensity.current
-    val figure = remember(shown, template, color, playing, density) {
+    val figure = remember(shown, template, color, playing, length, density) {
         Figure(now, Type.small.face(), glyphs.baseline / density.density, color, if (end) TextAlign.End else TextAlign.Start, moving = { playing })
     }
     Spacer(with(density) { Modifier.size(glyphs.width(template).toDp(), glyphs.height.toDp()) }.then(auditedText(shown, overflows = glyphs.width(shown) > glyphs.width(template) + 1)).staged(figure))

@@ -77,7 +77,7 @@ fun FanBay(name: String, rpm: Int?, fans: Fans, accent: Color) {
         Modifier.fillMaxWidth().height(FAN_BAY).testTag("fan-bay:$name").semantics { stateDescription = shown }.then(touch).staged(Quiet),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.size(ROTOR).staged(remember(rpm, mode, accent) { Rotor(name, rotorDegreesPerSecond(rpm), max = mode == FanMode.MAX, accent) }))
+        Spacer(Modifier.size(ROTOR).staged(remember(name, rpm, mode, accent) { Rotor(name, rotorDegreesPerSecond(rpm), max = mode == FanMode.MAX, accent) }))
         Spacer(Modifier.width(10.dp))
         Column {
             Txt("FAN", Type.label.copy(color = Palette.muted))

@@ -72,6 +72,17 @@ class PlaybackBarTest {
     }
 
     @Test
+    fun theTimeLeftFollowsTheNextTracksOwnLength() {
+        start()
+        // One ends, and the bar runs back from there for the next: both read no time left as the track changes.
+        show(song.copy(playing = false, positionMs = 180_000, lengthMs = 180_000))
+        show(Track("Song B", listOf("Artist Two"), "Album B", playing = false, positionMs = 0, lengthMs = 240_000))
+        val at = bars().single().at
+        val left = stage.nodes().filter { it.node is Figure && it.at.center.y in at.top..at.bottom && it.at.left > at.right }.map { it.node as Figure }.first()
+        assertEquals("\u22124:00", left.text().toString())
+    }
+
+    @Test
     fun aPausedTracksTimesHoldStill() {
         start()
         show(song)
