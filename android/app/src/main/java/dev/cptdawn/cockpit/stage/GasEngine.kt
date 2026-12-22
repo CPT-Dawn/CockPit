@@ -38,8 +38,8 @@ internal class GasEngine {
         }
     }
 
-    /** Tells the gas to do [act] before its next step. */
-    fun tell(act: Gas.() -> Unit) = synchronized(lock) { if (told.size < MOST_TOLD) told += act }.let { }
+    /** Tells the gas to do [act] before its next step; false when so much waits already that this is dropped. */
+    fun tell(act: Gas.() -> Unit): Boolean = synchronized(lock) { told.size < MOST_TOLD && told.add(act) }
 
     /** Lets [seconds] pass; [slow] halves how often the gas steps. */
     fun turn(seconds: Float, slow: Boolean) = synchronized(lock) {

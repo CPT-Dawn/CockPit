@@ -50,14 +50,13 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
         val since = frame.since
         val round = frame.set.nodes.filter { it.node is Ocean || it.node is Giant }.map { it.at }
         if (round != solid) {
-            solid = round
             val circles = FloatArray(round.size * 3)
             for ((i, at) in round.withIndex()) {
                 circles[i * 3] = at.center.x
                 circles[i * 3 + 1] = at.center.y
                 circles[i * 3 + 2] = worldOf(at) + 8f
             }
-            gas.tell { bodies(circles) }
+            if (gas.tell { bodies(circles) }) solid = round
         }
         while (true) {
             val stroke = stage.stroke() ?: break
