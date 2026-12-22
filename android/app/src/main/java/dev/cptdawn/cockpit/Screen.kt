@@ -211,8 +211,8 @@ data class Alert(val tone: Tone, val text: String, val source: String = text)
 /** The alerts in the order every view shows them: the critical ones first, each tone in its own order. */
 fun List<Alert>.criticalFirst(): List<Alert> = sortedBy { if (it.tone == Tone.CRITICAL) 0 else 1 }
 
-/** The tablet's battery as its icon shows it: [tone] by its battery Alerts (OK when it has none), [charging] only while it charges, not once full. */
-data class TabletBattery(val tone: Tone, val charging: Boolean)
+/** The tablet's battery as its icon shows it: [tone] by its battery Alerts (OK when it has none), [charging] only while it charges, not once full, and its [level] in percent, null when Android gave none. */
+data class TabletBattery(val tone: Tone, val charging: Boolean, val level: Int? = null)
 
 /** The screen with the tablet's own [alerts] and [battery] in place of the ones it had: only readings show them. */
 fun Screen.withTablet(alerts: List<Alert>, battery: TabletBattery? = null): Screen = if (this is Screen.Readings) copy(tabletAlerts = alerts, tabletBattery = battery) else this

@@ -1,13 +1,10 @@
 package dev.cptdawn.cockpit
 
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.test.junit4.createComposeRule
 import dev.cptdawn.cockpit.panel.LayoutAudit
 import dev.cptdawn.cockpit.panel.LocalAudit
-import dev.cptdawn.cockpit.panel.STANDBY_FPS
 import dev.cptdawn.cockpit.panel.StandbyView
-import dev.cptdawn.cockpit.panel.rememberMotion
 import java.io.File
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
@@ -103,24 +100,6 @@ class StandbyViewTest {
         val texts = shown(readings("v1/standby.json").copy(feed = null, alerts = emptyList()))
         assertTrue("23:30" in texts)
         assertTrue("ALL CLEAR" in texts)
-    }
-
-    @Test
-    fun standbyMotionStepsAtMostThirtyTimesASecond() {
-        val telemetry = Telemetry()
-        var frames = 0
-        compose.mainClock.autoAdvance = false
-        compose.setContent {
-            val motion = rememberMotion(telemetry, maxFps = STANDBY_FPS)
-            // Reading the frame time here recomposes on each step of the loop.
-            motion.frame()
-            SideEffect { frames++ }
-        }
-        compose.mainClock.advanceTimeBy(100)
-        val before = frames
-        compose.mainClock.advanceTimeBy(1_000)
-        assertEquals(30, STANDBY_FPS)
-        assertTrue("drew ${frames - before} frames in a second", frames - before in 25..31)
     }
 
     @Test

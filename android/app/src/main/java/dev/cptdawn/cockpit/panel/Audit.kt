@@ -4,29 +4,28 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 
 /**
  * Checks that every text is shown whole: not cut short, and inside its panel and the screen.
@@ -169,8 +168,7 @@ fun Txt(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, 
         onLayout = { placed.cutShort = it.hasVisualOverflow }
     }
     val autoSize = if (shrink && lines == 1) TextAutoSize.StepBased(minFontSize = style.fontSize * 0.8f, maxFontSize = style.fontSize, stepSize = 0.25.sp) else null
-    val hidden = if (LocalPass.current == Pass.LIVE) Modifier.drawWithContent { } else Modifier
-    BasicText(text, modifier.then(audited).then(hidden), style = style, maxLines = lines, softWrap = lines > 1, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
+    BasicText(text, modifier.then(audited), style = style, maxLines = lines, softWrap = lines > 1, overflow = TextOverflow.Ellipsis, onTextLayout = onLayout, autoSize = autoSize)
 }
 
 /**
@@ -209,9 +207,8 @@ internal fun fitted(name: String, room: Int, width: (String) -> Int): String {
 }
 
 /**
- * Text that changes with the Snapshots (a rate, a temperature), drawn in the live pass so the
- * still layer need not re-render each second. It takes the room [template] needs, so the layout
- * never moves; a test's audit flags a text wider than that room.
+ * Text that changes now and then (a countdown, a volume) in the room [template] needs, so the
+ * layout never moves; a test's audit flags a text wider than that room.
  */
 @Composable
 fun LiveText(text: String, style: TextStyle, template: String, modifier: Modifier = Modifier, end: Boolean = false) =
@@ -227,6 +224,6 @@ fun LiveText(text: AnnotatedString, style: TextStyle, template: AnnotatedString,
     Spacer(
         with(density) { modifier.size(width.toDp(), room.size.height.toDp()) }
             .then(auditedText(text.text, overflows = layout.size.width > width + 1))
-            .then(if (LocalPass.current == Pass.STILL) Modifier else Modifier.drawWithCache { onDrawBehind { drawText(layout, topLeft = Offset(if (end) size.width - layout.size.width else 0f, 0f)) } }),
+            .drawBehind { drawText(layout, topLeft = Offset(if (end) size.width - layout.size.width else 0f, 0f)) },
     )
 }

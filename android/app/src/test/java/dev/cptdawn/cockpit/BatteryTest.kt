@@ -45,6 +45,20 @@ class BatteryTest {
     }
 
     @Test
+    fun aBatteryRunningLowWarnsThenTurnsCriticalWhateverTheCableDoes() {
+        fun at(level: Int) = Battery().alerts(tenthsCelsius = 300, health = BatteryManager.BATTERY_HEALTH_GOOD, level = level).map { it.tone to it.text }
+        assertEquals(emptyList<Pair<Tone, String>>(), at(100))
+        assertEquals(emptyList<Pair<Tone, String>>(), at(21))
+        assertEquals(listOf(Tone.WARN to "Tablet battery 20%"), at(20))
+        assertEquals(listOf(Tone.CRITICAL to "Tablet battery 10%"), at(10))
+        assertEquals(listOf(Tone.CRITICAL to "Tablet battery 0%"), at(0))
+        // An empty battery was once drawn green and full: the icon carries the level, and its tone follows it.
+        val good = BatteryManager.BATTERY_HEALTH_GOOD
+        assertEquals(TabletBattery(Tone.CRITICAL, charging = true, level = 3), Battery().icon(300, good, BatteryManager.BATTERY_STATUS_CHARGING, 3))
+        assertEquals(TabletBattery(Tone.OK, charging = false, level = 64), Battery().icon(300, good, BatteryManager.BATTERY_STATUS_DISCHARGING, 64))
+    }
+
+    @Test
     fun aBatteryThatReportsNothingCallsOutNothing() {
         assertEquals(emptyList<Alert>(), Battery().alerts(tenthsCelsius = null, health = null))
     }

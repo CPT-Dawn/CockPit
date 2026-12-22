@@ -18,7 +18,7 @@ The PC sends one line of JSON every two seconds, and the tablet does all the dra
 
 [What's on it](#whats-on-the-glass) · [How it works](#how-it-works) · [Setup](docs/setup.md) · [Contract](contract/README.md) · [Glossary](GLOSSARY.md)
 
-<img src="assets/layout.svg" width="100%" alt="A sketch of the CockPit's full view: CPU, GPU and memory gauges along the top, network and disk graphs, then the Docket, harness quotas, factory and CI panels, and the clock and sound deck at the foot">
+<img src="assets/layout.svg" width="100%" alt="A sketch of the CockPit's full view: the CPU as an eclipse, with memory's ocean and the GPU's ringed planet beside it and network and disk streams at the edges, then the Docket, harness quotas, factory and CI panels, and the clock and sound deck at the foot">
 
 <sub>The full view's 1280×800 layout, drawn from the app's own grid. The numbers are made up, and so is the music.</sub>
 
@@ -29,11 +29,11 @@ The PC sends one line of JSON every two seconds, and the tablet does all the dra
 
 ## What's on the glass
 
-- **The PC.** CPU load per core and temperature, GPU, memory, network and disks, with graphs that glide between samples. When a reading crosses a threshold, the panel it belongs to glows in the warning colour.
-- **The factory.** The harnesses' quota windows, lab leases, any repo whose CI isn't green, and the Docket. The Docket counts every open issue and PR across my repos as mine to triage, build or review, as agents' work, or as parked.
-- **The desk.** A clock, Now Playing with a glow taken from the album art, and a sound deck.
+- **The PC.** The top of the screen is a windshield onto deep space. The CPU is a total eclipse whose corona grows with each core's load, memory is a planet filled with as much ocean as you have RAM in use, and the GPU is a ringed giant that storms when it works. Network and disk traffic streams into the star and out of it. When a reading crosses a threshold, the panel it belongs to glows in the warning colour.
+- **The factory.** The harnesses' quota windows, lab leases, any repo whose CI isn't green, and the Docket. The Docket counts every open issue and PR across my repos as mine to triage, build or review, as agents' work, or as parked. Closing one sends a shooting star across the windshield.
+- **The desk.** A clock, a sound deck, and Now Playing, where every song gets a planet of its own in its album's colours. The planet's moon goes round once per song.
 - **Controls.** Tap the fan rotors to switch between Auto and Max, drag the volume, flip the mic and camera, skip a track. A Control shows as pending until the PC reports back, so the tablet never shows a switch the PC didn't flip.
-- **Standby.** When the PC goes idle or locks, the CockPit dims to a clock, a few glances and any alerts. When the PC sleeps, the screen goes black.
+- **Standby.** When the PC goes idle or locks, the CockPit dims to a clock, a few glances and any alerts over a planet's edge, where the sun rises and sets with the time of day. When the PC sleeps, the screen goes black.
 
 ## Why it's built this way
 
@@ -52,7 +52,7 @@ flowchart LR
         factory["Factory daemon<br/><sub>cockpit feed</sub>"] --> host
     end
     subgraph tablet [Tablet]
-        app["CockPit app<br/><sub>Kotlin · Compose · Canvas</sub>"]
+        app["CockPit app<br/><sub>Kotlin · Compose · OpenGL ES</sub>"]
     end
     host -- "Snapshots, one JSON line each<br/>dialled through adb" --> app
     app -. "Commands<br/>(fans, volume, mic, camera, playback)" .-> host
@@ -61,7 +61,7 @@ flowchart LR
 | Part | Built with | Lives in |
 | --- | --- | --- |
 | Host | Rust, as a systemd user service | [`host/`](host) |
-| App | Kotlin and Jetpack Compose for Android 8.1 (API 27) | [`android/`](android) |
+| App | Kotlin, Jetpack Compose and OpenGL ES 3.0 for Android 8.1 (API 27) | [`android/`](android) |
 | Contract | JSON Schema 2020-12, with examples both sides check | [`contract/`](contract) |
 | Scripts | Bun: deploy, provision, install the Host | [`scripts/`](scripts) |
 

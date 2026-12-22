@@ -5,19 +5,25 @@ import android.os.BatteryManager
 /** Above this many tenths of a degree the tablet's battery runs hot; the spec sets 45 °C. */
 private const val HOT_TENTHS = 450
 
+/** At or under these percentages the tablet's battery runs low, and is about to go dark. */
+private const val LOW_PERCENT = 20
+private const val EMPTY_PERCENT = 10
+
 /**
  * The tablet's own battery, as Android's sticky ACTION_BATTERY_CHANGED reports it. It calls
- * out a battery above 45 °C as a warning, and one in poor health as critical. The tablet is
- * charged all day and night, so both are worth a glance from across the desk. The heat alert
+ * out a battery above 45 °C as a warning, one in poor health as critical, and one running low as
+ * a warning, then as critical. The tablet is on its cable all day and night, so each is worth a
+ * glance from across the desk: a cable can give less than the screen draws, and Android still says
+ * it charges while the level falls, so a low level calls out whatever the cable does. The heat alert
  * clears as soon as the battery is back at 45 °C: a battery warms and cools slowly, and Android
  * reports it only on change, so it does not flicker at the line.
  */
 class Battery {
     /**
      * The battery's alerts, critical first, from its temperature in [tenthsCelsius] (453 is
-     * 45.3 °C) and its BatteryManager [health]; null where Android reported none.
+     * 45.3 °C), its BatteryManager [health] and its [level] in percent; null where Android reported none.
      */
-    fun alerts(tenthsCelsius: Int?, health: Int?): List<Alert> {
+    fun alerts(tenthsCelsius: Int?, health: Int?, level: Int? = null): List<Alert> {
         val hot = tenthsCelsius != null && tenthsCelsius > HOT_TENTHS
         val poor = when (health) {
             BatteryManager.BATTERY_HEALTH_OVERHEAT -> "overheating"
@@ -30,22 +36,23 @@ class Battery {
         }
         return listOfNotNull(
             poor?.let { Alert(Tone.CRITICAL, "Tablet battery $it", "tablet:battery-health") },
+            level?.takeIf { it <= LOW_PERCENT }?.let { Alert(if (it <= EMPTY_PERCENT) Tone.CRITICAL else Tone.WARN, "Tablet battery $it%", "tablet:battery-level") },
             tenthsCelsius?.takeIf { hot }?.let { Alert(Tone.WARN, "Tablet battery ${it / 10}.${it % 10} °C", "tablet:battery-heat") },
         )
     }
 
     /**
      * The battery's icon, from the same readings as [alerts] and the BatteryManager [status]: in the
-     * tone of its worst Alert, OK with none, and charging only while Android says it charges. Full,
+     * tone of its worst Alert, OK with none, as full as its [level], and charging only while Android says it charges. Full,
      * or on a cable that does not charge it (Android's "not charging"), no mark.
      */
-    fun icon(tenthsCelsius: Int?, health: Int?, status: Int?): TabletBattery {
-        val alerts = alerts(tenthsCelsius, health)
+    fun icon(tenthsCelsius: Int?, health: Int?, status: Int?, level: Int? = null): TabletBattery {
+        val alerts = alerts(tenthsCelsius, health, level)
         val tone = when {
             alerts.any { it.tone == Tone.CRITICAL } -> Tone.CRITICAL
             alerts.isNotEmpty() -> Tone.WARN
             else -> Tone.OK
         }
-        return TabletBattery(tone, charging = status == BatteryManager.BATTERY_STATUS_CHARGING)
+        return TabletBattery(tone, charging = status == BatteryManager.BATTERY_STATUS_CHARGING, level)
     }
 }

@@ -13,20 +13,22 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.Choreographer
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
-import androidx.activity.ComponentActivity
 import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.ComposeView
-import dev.cptdawn.cockpit.panel.LocalPass
-import dev.cptdawn.cockpit.panel.Pass
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import dev.cptdawn.cockpit.panel.DESIGN_HEIGHT
+import dev.cptdawn.cockpit.panel.DESIGN_WIDTH
+import dev.cptdawn.cockpit.stage.LocalStage
+import dev.cptdawn.cockpit.stage.Stage
+import dev.cptdawn.cockpit.stage.StageView
 import java.time.ZoneId
 
 /**
@@ -43,50 +45,44 @@ class MainActivity : ComponentActivity() {
             change.show(value)
         }
 
-    /** What the live pass shows; every change reaches the still pass a frame later (see [stillScreen]). */
+    /** What the window shows. */
     private var shown by mutableStateOf<Screen>(Screen.LinkLost)
 
-    /** Black over the whole window, over both passes: it hides each change of view (see [ViewChange]). */
-    private val veil by lazy { View(this).apply { setBackgroundColor(Color.BLACK) } }
+    /** What the drawing thread draws under the window: the views hand it their light and motion. */
+    private val stage = Stage()
 
-    /** The veil rises once the still pass shows what the live one does, so no frame mixes two views. */
-    private var riseDue = false
+    private val surface by lazy { StageView(this, stage, telemetry) }
+
+    /** The window's text and touch, over the stage. */
+    private val panel by lazy { ComposeView(this) }
+
+    /** Black over the whole window and the stage under it: it hides each change of view (see [ViewChange]). */
+    private val veil by lazy { View(this).apply { setBackgroundColor(Color.BLACK) } }
 
     private val change = ViewChange(
         present = ::present,
         fall = { down ->
             veil.animate().cancel()
-            riseDue = false
             veil.animate().alpha(1f).setStartDelay(0).setDuration(((1f - veil.alpha) * FALL_MILLIS).toLong())
                 .setInterpolator(AccelerateInterpolator()).withEndAction(down).start()
         },
         drop = {
             veil.animate().cancel()
-            riseDue = false
             veil.alpha = 1f
         },
-        rise = { riseDue = true },
+        rise = ::rise,
     )
 
     /**
-     * What the still pass shows: [screen], a frame later. A Snapshot recomposes and re-records
-     * both passes; on the tablet that is more than a frame's work, so the live pass takes it in
-     * one frame and the still pass in the next, and neither frame runs long enough to stutter.
+     * Lifts the veil off the new view. The stage lights up first, from the star outward; the words
+     * come up in its light. A few frames' wait lets Compose lay the view out behind the veil.
      */
-    private var stillScreen by mutableStateOf<Screen>(Screen.LinkLost)
-    private var stillDue = false
-    private val stillCatchUp = Choreographer.FrameCallback {
-        // Posted from a frame callback, this runs in the frame after the live pass's.
-        Choreographer.getInstance().postFrameCallback {
-            stillDue = false
-            stillScreen = shown
-            if (riseDue) {
-                riseDue = false
-                // One frame more, so the still pass has drawn what it just took in.
-                veil.animate().alpha(0f).setStartDelay(FRAME_MILLIS).setDuration(RISE_MILLIS)
-                    .setInterpolator(DecelerateInterpolator()).start()
-            }
-        }
+    private fun rise() {
+        surface.show(shown.view)
+        panel.animate().cancel()
+        panel.alpha = 0f
+        veil.animate().alpha(0f).setStartDelay(LAYOUT_MILLIS).setDuration(RISE_MILLIS).setInterpolator(DecelerateInterpolator()).start()
+        panel.animate().alpha(1f).setStartDelay(WORDS_MILLIS).setDuration(RISE_MILLIS).setInterpolator(DecelerateInterpolator()).withLayer().start()
     }
 
     /** The Host's time: the tablet's own clock may never have been set, so it is never read. */
@@ -102,15 +98,13 @@ class MainActivity : ComponentActivity() {
     private var scrim by mutableStateOf(0f)
 
     /**
-     * Shows [next] on both passes: at the PC's backlight when its Snapshot carries one, else at
+     * Shows [next]: at the PC's backlight when its Snapshot carries one, else at
      * the tablet's own; dimmed for Standby, and to the minimum when black.
      */
     private fun present(next: Screen) {
         shown = next
-        if (!stillDue) {
-            stillDue = true
-            Choreographer.getInstance().postFrameCallback(stillCatchUp)
-        }
+        // A view with no sky of its own has nothing for the stage to draw.
+        if (next.view != dev.cptdawn.cockpit.View.FULL && next.view != dev.cptdawn.cockpit.View.STANDBY) surface.show(next.view)
         val own = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_BRIGHTNESS)
         val wanted = next.brightness(own)
         scrim = next.scrim(own)
@@ -131,8 +125,10 @@ class MainActivity : ComponentActivity() {
             val tenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
             val health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, -1).takeIf { it != -1 }
             val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1).takeIf { it != -1 }
-            tabletAlerts = battery.alerts(tenths, health)
-            tabletBattery = battery.icon(tenths, health, status)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1).takeIf { it >= 0 }?.let { it * 100 / scale }
+            tabletAlerts = battery.alerts(tenths, health, level)
+            tabletBattery = battery.icon(tenths, health, status, level)
             screen = screen.withTablet(tabletAlerts, tabletBattery)
         }
     }
@@ -175,28 +171,23 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        // Every screen paints all of its own pixels, so the theme's window background would be one
-        // more full-screen fill a frame that nothing ever shows: on the tablet's GPU that is not free.
+        // The stage lies under the window and shows through wherever the window draws nothing.
         window.setBackgroundDrawable(null)
         change.show(screen)
         window.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
             if (visibility and View.SYSTEM_UI_FLAG_FULLSCREEN == 0) kiosk.systemBarsShown()
         }
-        // The still view keeps its pixels in a hardware layer; the live view on top draws what moves.
-        // One layer is enough: the Compose view's own, inside the ComposeView. Layers around it would
-        // copy the same 1280x800 pixels again each time a Snapshot changes them.
-        val still = ComposeView(this).apply {
-            setContent { CompositionLocalProvider(LocalPass provides Pass.STILL) { CockPit(stillScreen, telemetry, controls = controls) } }
-        }
-        val live = ComposeView(this).apply {
-            setContent { CompositionLocalProvider(LocalPass provides Pass.LIVE) { CockPit(shown, telemetry, scrim, controls) } }
-        }
+        panel.setContent { CompositionLocalProvider(LocalStage provides stage) { CockPit(shown, telemetry, scrim, controls) } }
         setContentView(FrameLayout(this).apply {
-            addView(still)
-            addView(live)
+            addView(surface)
+            addView(panel)
             addView(veil)
         })
-        still.post { (still.getChildAt(0) as? View)?.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
+    }
+
+    override fun onPause() {
+        surface.onPause()
+        super.onPause()
     }
 
     override fun onStart() {
@@ -209,6 +200,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        surface.onResume()
         kiosk.resumed()
     }
 
@@ -230,8 +222,12 @@ class MainActivity : ComponentActivity() {
 
     // Only the full view's Controls take touch; every other touch, swipe and key ends here, unhandled.
     // A view still behind the veil, or rising out of it, takes no touch either.
-    override fun dispatchTouchEvent(event: MotionEvent) =
-        if (shown.view == dev.cptdawn.cockpit.View.FULL && !change.falling && veil.alpha == 0f) super.dispatchTouchEvent(event) else true
+    // A touch anywhere on the full view sends a ripple out over the stage, whether or not a Control takes it.
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (shown.view != dev.cptdawn.cockpit.View.FULL || change.falling || veil.alpha != 0f) return true
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) stage.touched(event.x * DESIGN_WIDTH / panel.width, event.y * DESIGN_HEIGHT / panel.height)
+        return super.dispatchTouchEvent(event)
+    }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent) = true
 
@@ -251,7 +247,8 @@ class MainActivity : ComponentActivity() {
         const val FALL_MILLIS = 220L
         const val RISE_MILLIS = 480L
 
-        /** About one frame at 60 Hz. */
-        const val FRAME_MILLIS = 16L
+        /** The wait for a new view's first layout, and for the stage to light before its words show. */
+        const val LAYOUT_MILLIS = 80L
+        const val WORDS_MILLIS = 520L
     }
 }

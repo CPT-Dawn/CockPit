@@ -42,8 +42,6 @@ class FullViewTest {
     private fun laidOut(readings: Screen.Readings): LayoutAudit {
         val audit = LayoutAudit()
         val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
-        // The panel's frame loop never ends, so the test clock moves only when told.
-        compose.mainClock.autoAdvance = false
         compose.setContent {
             CompositionLocalProvider(LocalAudit provides audit) { FullView(readings, telemetry, zone = ZoneOffset.UTC) }
         }
@@ -58,7 +56,6 @@ class FullViewTest {
         val audit = LayoutAudit()
         val telemetry = Telemetry().apply { heard(shown.first(), nanos = 0) }
         val now = mutableStateOf(shown.first())
-        compose.mainClock.autoAdvance = false
         compose.setContent {
             CompositionLocalProvider(LocalAudit provides audit) { FullView(now.value, telemetry, zone = ZoneOffset.UTC) }
         }
@@ -79,7 +76,6 @@ class FullViewTest {
         val audit = LayoutAudit()
         val telemetry = Telemetry().apply { heard(readings, nanos = 0) }
         val now = mutableStateOf(readings)
-        compose.mainClock.autoAdvance = false
         compose.setContent {
             CompositionLocalProvider(LocalAudit provides audit) { FullView(now.value, telemetry, zone = ZoneOffset.UTC) }
         }
@@ -93,13 +89,13 @@ class FullViewTest {
         }
     }
 
-    /** Layout E's panels, as spec #52 gives them in the 1280x800 design space. */
-    private object E {
-        val cpu = Area(14f, 14f, 336f, 340f)
-        val gpu = Area(360f, 14f, 270f, 340f)
-        val memory = Area(640f, 14f, 260f, 340f)
-        val network = Area(910f, 14f, 356f, 165f)
-        val disks = Area(910f, 189f, 356f, 165f)
+    /** The windshield over the console, in the 1280x800 design space: the CPU's eclipse in the middle, a world and a stream on either side. */
+    private object Layout {
+        val network = Area(14f, 14f, 206f, 340f)
+        val memory = Area(230f, 14f, 232f, 340f)
+        val cpu = Area(472f, 14f, 336f, 340f)
+        val gpu = Area(818f, 14f, 232f, 340f)
+        val disks = Area(1060f, 14f, 206f, 340f)
         val docket = Area(14f, 364f, 470f, 284f)
         val harnesses = Area(494f, 364f, 250f, 284f)
         val factory = Area(754f, 364f, 250f, 284f)
@@ -165,27 +161,27 @@ class FullViewTest {
     }
 
     @Test
-    fun eachPanelSitsOnLayoutEsGrid() {
+    fun eachPanelSitsInItsPlace() {
         val audit = laidOut(readings("v1/full.json"))
-        assertIn(audit, "4 CORES", E.cpu)
-        assertIn(audit, "52 °C", E.gpu)
-        assertIn(audit, "31.1 GIB TOTAL", E.memory)
-        assertIn(audit, "NETWORK", E.network)
-        assertIn(audit, "DISKS", E.disks)
-        assertIn(audit, "YOURS", E.docket)
-        assertIn(audit, "HARNESSES", E.harnesses)
-        assertIn(audit, "QUEUE", E.factory)
-        assertIn(audit, "CI", E.ci)
-        assertIn(audit, "23:30", E.clock)
-        assertIn(audit, "NOW PLAYING", E.deck)
+        assertIn(audit, "4 CORES", Layout.cpu)
+        assertIn(audit, "52 °C", Layout.gpu)
+        assertIn(audit, "31.1 GIB TOTAL", Layout.memory)
+        assertIn(audit, "NETWORK", Layout.network)
+        assertIn(audit, "DISKS", Layout.disks)
+        assertIn(audit, "YOURS", Layout.docket)
+        assertIn(audit, "HARNESSES", Layout.harnesses)
+        assertIn(audit, "QUEUE", Layout.factory)
+        assertIn(audit, "CI", Layout.ci)
+        assertIn(audit, "23:30", Layout.clock)
+        assertIn(audit, "NOW PLAYING", Layout.deck)
     }
 
     @Test
     fun theFactoryPanelStacksQueueLabAndSystemsAndTheHarnessesAndCiHaveTheirOwn() {
         val audit = laidOut(readings("v1/full.json"))
-        for (title in listOf("QUEUE", "LAB", "SYSTEMS")) assertIn(audit, title, E.factory)
-        assertIn(audit, "HARNESSES", E.harnesses)
-        assertIn(audit, "CI", E.ci)
+        for (title in listOf("QUEUE", "LAB", "SYSTEMS")) assertIn(audit, title, Layout.factory)
+        assertIn(audit, "HARNESSES", Layout.harnesses)
+        assertIn(audit, "CI", Layout.ci)
         val tops = listOf("QUEUE", "LAB", "SYSTEMS").map { audit.bounds(it)!!.top }
         assertEquals(tops.sorted(), tops)
     }
@@ -278,11 +274,11 @@ class FullViewTest {
             full.copy(track = null),
             full.copy(track = track, sound = Sound(Output(longest, volume = 1.0, muted = true), Mic(muted = false, recording = true), Camera(on = true, inUse = true))),
         ) { audit ->
-            val texts = audit.shown().filter { shown -> shown.bounds?.let { E.deck.holds(it) } == true }.map { it.text }
+            val texts = audit.shown().filter { shown -> shown.bounds?.let { Layout.deck.holds(it) } == true }.map { it.text }
             val speaker = audit.marks().filter { it.startsWith("speaker:") }
-            assertTrue("the speaker icon lies in the deck", speaker.all { mark -> audit.markBounds(mark)?.let { E.deck.holds(it) } == true })
+            assertTrue("the speaker icon lies in the deck", speaker.all { mark -> audit.markBounds(mark)?.let { Layout.deck.holds(it) } == true })
             val camera = audit.marks().filter { it.startsWith("camera:") }
-            assertEquals("one camera switch, in the deck", 1, camera.count { mark -> audit.markBounds(mark)?.let { E.deck.holds(it) } == true })
+            assertEquals("one camera switch, in the deck", 1, camera.count { mark -> audit.markBounds(mark)?.let { Layout.deck.holds(it) } == true })
             Triple(texts, speaker, audit)
         }
 
@@ -327,7 +323,7 @@ class FullViewTest {
             full.copy(track = track, sound = Sound(Output(longest, volume = 1.0, muted = true), Mic(muted = false, recording = true))),
             full.copy(sound = full.sound!!.copy(mic = null, camera = null)),
         ) { audit ->
-            val inDeck = audit.shown().filter { it.bounds?.let { b -> E.deck.holds(b) } == true }.map { it.text }
+            val inDeck = audit.shown().filter { it.bounds?.let { b -> Layout.deck.holds(b) } == true }.map { it.text }
             val marks = audit.marks().filter { it.startsWith("mic:") }
             Triple(inDeck, marks, marks.map { audit.markBounds(it) })
         }
@@ -337,9 +333,9 @@ class FullViewTest {
             assertTrue("state $i reads $wanted whole in the deck: $texts", wanted in texts)
             assertEquals(listOf(looks[i]), marks)
             val icon = bounds.single()!!
-            assertTrue("the switch lies in the deck: $icon", E.deck.holds(icon))
+            assertTrue("the switch lies in the deck: $icon", Layout.deck.holds(icon))
             // At the deck's end, right of the slider's readout.
-            assertTrue("the switch sits at the deck's end: $icon", icon.left > E.deck.right - 90f)
+            assertTrue("the switch sits at the deck's end: $icon", icon.left > Layout.deck.right - 90f)
         }
         val (none, noMarks, _) = shown[5]
         assertTrue("a PC without a mic gets no switch: $none", listOf("LIVE", "ON", "OFF").none { it in none } && noMarks.isEmpty())
@@ -397,12 +393,12 @@ class FullViewTest {
     }
 
     /** Every text the Docket's panel shows, with where it sits and its colour. */
-    private fun docketTexts(audit: LayoutAudit): List<LayoutAudit.Shown> = audit.shown().filter { shown -> shown.bounds?.let { E.docket.holds(it) } == true }
+    private fun docketTexts(audit: LayoutAudit): List<LayoutAudit.Shown> = audit.shown().filter { shown -> shown.bounds?.let { Layout.docket.holds(it) } == true }
 
     @Test
     fun withoutAFeedTheDocketWaitsForTheFactory() {
         val audit = laidOut(readings("v1/full.json").copy(feed = null))
-        assertIn(audit, "Waiting for the factory", E.docket)
+        assertIn(audit, "Waiting for the factory", Layout.docket)
         assertEquals(emptyList<String>(), audit.texts().filter { it == "YOURS" })
     }
 
@@ -413,14 +409,14 @@ class FullViewTest {
             assertEquals(emptyList<String>(), texts.filterNot { text -> shown.any { it.text == text && it.bounds?.let { b -> area.holds(b) } == true } })
         // The Docket: Yours and Agents' totals, their parts, today's counts, the busiest repos by name, and the Parked count.
         assertShownIn(
-            E.docket,
+            Layout.docket,
             listOf(
                 "DOCKET", "3 PARKED", "YOURS", "9", "4 triage", "2 build", "3 review", "2 opened · 5 closed", "TODAY",
                 "AGENTS'", "6", "6 waiting", "3 opened · 4 closed", "REPO", "OTHER-REPO", "THIRD-REPO",
             ),
         )
         // CI: only its red and unknown repos, then the green ones as one quiet line.
-        assertShownIn(E.ci, listOf("CI", "OWNER/REPO", "red", "OWNER/OTHER-REPO", "unknown", "31 others green"))
+        assertShownIn(Layout.ci, listOf("CI", "OWNER/REPO", "red", "OWNER/OTHER-REPO", "unknown", "31 others green"))
         assertEquals(emptyList<String>(), shown.map { it.text }.filter { it == "Waiting for the factory" || it == "green" })
     }
 
@@ -447,7 +443,7 @@ class FullViewTest {
         val audit = laidOut(readings("v1/full.json"))
         // Yours' triage, build and review, then Agents' waiting.
         assertTrue(audit.marks().toString(), "docket:bar:4,2,3:6" in audit.marks())
-        assertTrue("the split bar sits in the Docket", E.docket.holds(audit.markBounds("docket:bar:4,2,3:6")!!))
+        assertTrue("the split bar sits in the Docket", Layout.docket.holds(audit.markBounds("docket:bar:4,2,3:6")!!))
     }
 
     @Test
@@ -456,11 +452,11 @@ class FullViewTest {
         val tiles = listOf("docket:repo:OWNER/REPO:4:5", "docket:repo:OWNER/OTHER-REPO:3:2", "docket:repo:OWNER/THIRD-REPO:2:1").map { audit.markBounds(it) ?: error("no $it in ${audit.marks()}") }
         // Each as wide as the panel inside its padding, one under another, the last at the panel's foot.
         for (tile in tiles) {
-            assertTrue("$tile in the Docket", E.docket.holds(tile))
-            assertEquals(E.docket.width - 2 * 14f, tile.width, 1f)
+            assertTrue("$tile in the Docket", Layout.docket.holds(tile))
+            assertEquals(Layout.docket.width - 2 * 14f, tile.width, 1f)
         }
         assertTrue("one under another: $tiles", tiles.zipWithNext().all { (a, b) -> b.top >= a.bottom })
-        assertEquals("the tiles reach the panel's foot", E.docket.bottom - 10f, tiles.last().bottom, 4f)
+        assertEquals("the tiles reach the panel's foot", Layout.docket.bottom - 10f, tiles.last().bottom, 4f)
         // The split bar stands over them, and their counts in two columns.
         assertTrue(audit.markBounds("docket:bar:4,2,3:6")!!.bottom <= tiles.first().top)
         val counts = docketTexts(audit).filter { shown -> tiles.any { it.contains(shown.bounds!!.center) } && shown.text.all(Char::isDigit) }
@@ -516,7 +512,7 @@ class FullViewTest {
     }
 
     /** Every text CI's panel shows, with where it sits and its colour. */
-    private fun ciTexts(audit: LayoutAudit): List<LayoutAudit.Shown> = audit.shown().filter { shown -> shown.bounds?.let { E.ci.holds(it) } == true }
+    private fun ciTexts(audit: LayoutAudit): List<LayoutAudit.Shown> = audit.shown().filter { shown -> shown.bounds?.let { Layout.ci.holds(it) } == true }
 
     @Test
     fun ciShowsItsRunnersAsSlotsAndItsJobsAsFiguresAboveItsRows() {
@@ -527,7 +523,7 @@ class FullViewTest {
         // Two busy, one idle, one away.
         assertTrue(audit.marks().toString(), "ci:slots:2:1:1" in audit.marks())
         val slots = audit.markBounds("ci:slots:2:1:1")!!
-        assertTrue("the slots sit in CI", E.ci.holds(slots))
+        assertTrue("the slots sit in CI", Layout.ci.holds(slots))
         // Under the section's notes, over its rows.
         fun top(text: String) = ciTexts(audit).first { it.text == text }.bounds!!.top
         assertTrue(top("stale since 23:20") < top("RUNNERS") && top("RUNNERS") < slots.top && slots.top < top("QUEUED") && top("QUEUED") < top("OWNER/REPO"))
@@ -573,7 +569,7 @@ class FullViewTest {
         val steps = tops(tall, listOf("claude 5h", "claude weekly", "codex 5h", "codex weekly", "agy 5h", "agy weekly")).zipWithNext { a, b -> b - a }
         assertEquals(List(5) { 34f }, steps.map { Math.round(it).toFloat() })
         // The value still stands at its row's end, in the Harnesses panel.
-        assertTrue(E.harnesses.holds(tall.first { it.text == "81%" }.bounds!!))
+        assertTrue(Layout.harnesses.holds(tall.first { it.text == "81%" }.bounds!!))
         assertEquals(List(13) { 17f }, tops(close, List(14) { "harness $it" }).zipWithNext { a, b -> Math.round(b - a).toFloat() })
         assertEquals(emptyList<String>(), close.map { it.text }.filter { it == "1/2" })
     }
@@ -735,7 +731,7 @@ class FullViewTest {
         }
         assertEquals(listOf(listOf("battery:warn:charging"), listOf("battery:ok"), listOf("battery:critical"), emptyList()), seen.map { it.first })
         val (_, icon, clock) = seen.first()
-        assertTrue("the icon at $icon is in the clock's panel", E.clock.holds(icon!!))
+        assertTrue("the icon at $icon is in the clock's panel", Layout.clock.holds(icon!!))
         assertTrue("the icon at $icon is beside the clock at $clock", icon.left >= clock!!.right && icon.top < clock.bottom && icon.bottom > clock.top)
     }
 
@@ -771,7 +767,6 @@ class FullViewTest {
         val audit = LayoutAudit()
         val telemetry = Telemetry().apply { heard(base, nanos = 0) }
         val now = mutableStateOf(base)
-        compose.mainClock.autoAdvance = false
         compose.setContent {
             CompositionLocalProvider(LocalAudit provides audit) { FullView(now.value, telemetry, zone = ZoneOffset.UTC) }
         }
@@ -781,7 +776,8 @@ class FullViewTest {
             val next = base.copy(time = at, generatedAt = at, cpuLoadPercent = load.toDouble())
             telemetry.heard(next, nanos = compose.mainClock.currentTime * 1_000_000)
             now.value = next
-            compose.mainClock.advanceTimeBy(3_000)
+            // The stage steps the glides a frame at a time; here the test does.
+            repeat(180) { telemetry.step(1 / 60f) }
             compose.waitForIdle()
             assertEquals("the load drawn at $load %", load.toFloat(), telemetry.cpu.glide.value * 100, 0.5f)
             // Inside the free circle within the temperature arc: clear of the arc, the load arc and the core dots.

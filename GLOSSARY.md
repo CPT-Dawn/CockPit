@@ -25,8 +25,16 @@ The one connection between the Host and the app, which carries Snapshots down an
 _Avoid_: tunnel, socket
 
 **Alert**:
-A reading the CockPit calls out in its tone colour: on the full view as a glow on the thing it is about, on Standby in words. It is a critical bar-feed item, a Host threshold crossed, or the tablet's own battery running hot or unhealthy.
+A reading the CockPit calls out in its tone colour: on the full view as a glow on the thing it is about, on Standby in words. It is a critical bar-feed item, a Host threshold crossed, or the tablet's own battery running low, hot or unhealthy.
 _Avoid_: warning, notification, alarm
+
+**Windshield**:
+The top band of the full view, open sky with no glass over it: the eclipse (the CPU) in the middle, Memory's ocean and the GPU's giant beside it, and the network's and disks' streams at the edges. The glass panels under it are the **console**.
+_Avoid_: header, top bar, hero section
+
+**Stage**:
+What draws the light, the motion and every figure that counts, with OpenGL ES on a thread of its own, under the window that holds the words and takes the touch.
+_Avoid_: canvas, renderer (one class in it), background
 
 **Standby**:
 The dim view the CockPit shows while the PC is idle or locked: clock, glances and alerts only. It takes no touch.
