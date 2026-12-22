@@ -1,7 +1,7 @@
 //! The contract's own checks: every v1 Snapshot example is valid, every example from a later
 //! version is not, so a v1 reader must show "update the app" for it; every example of the cockpit
 //! feed passes its schema, which leaves no place to name a holder, slot owner or waiter; and every
-//! Command example passes the Command's schema.
+//! Command example passes the Command's schema, as every Pulse example does the Pulse's.
 
 mod support;
 
@@ -1365,6 +1365,41 @@ fn the_command_schema_takes_each_value_only_in_its_range() {
         serde_json::json!(["next"]),
     ] {
         assert!(!validator.is_valid(&wrong), "{wrong}");
+    }
+}
+
+// The Pulse, version 1: what the Host sends beside the Snapshots while music plays (ADR 0005).
+
+fn pulse_schema() -> jsonschema::Validator {
+    let path = contract_dir().join("pulse.v1.schema.json");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let schema: Value = serde_json::from_str(&text).unwrap();
+    jsonschema::options().build(&schema).unwrap()
+}
+
+#[test]
+fn every_pulse_v1_example_is_a_valid_pulse_and_no_snapshot() {
+    let found = examples("pulse-v1");
+    assert!(!found.is_empty(), "expected Pulse examples");
+    let (pulse, snapshot) = (pulse_schema(), schema());
+    for (path, doc) in &found {
+        assert!(pulse.is_valid(doc), "{} must pass", path.display());
+        assert!(
+            !snapshot.is_valid(doc),
+            "{} must not pass as a Snapshot",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn every_refused_pulse_example_fails_the_pulse_schema_for_one_fault() {
+    let found = examples("pulse-refused");
+    assert!(!found.is_empty(), "expected refused Pulse examples");
+    let validator = pulse_schema();
+    for (path, doc) in &found {
+        let errors: Vec<String> = validator.iter_errors(doc).map(|e| e.to_string()).collect();
+        assert_eq!(errors.len(), 1, "{}: {errors:?}", path.display());
     }
 }
 
