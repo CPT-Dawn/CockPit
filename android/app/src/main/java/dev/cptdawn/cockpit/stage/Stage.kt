@@ -159,6 +159,7 @@ class Stage {
     @Volatile
     internal var pulse: Pulse? = null
         private set
+    private var kick = 0f
 
     /** Which way is down, as the tablet feels it: how far its picture is turned, in radians. */
     @Volatile
@@ -229,9 +230,14 @@ class Stage {
     internal fun stroke(): Stroke? = synchronized(this) { strokes.removeFirstOrNull() }
 
     /** The music sounds like [pulse] now. */
-    fun hear(pulse: Pulse) {
+    fun hear(pulse: Pulse) = synchronized(this) {
         this.pulse = pulse
+        // Two may come between two frames, so the harder kick waits for the next.
+        kick = maxOf(kick, pulse.kick)
     }
+
+    /** The hardest kick since the last look, 0 for none. */
+    internal fun kicked(): Float = synchronized(this) { kick.also { kick = 0f } }
 
     /** The tablet feels that down is [tilt] radians off its picture's own, and a knock of [knock], 0 for none. */
     fun feel(tilt: Float, knock: Float) = synchronized(this) {

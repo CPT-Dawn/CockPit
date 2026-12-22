@@ -351,6 +351,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         corona.set("u_outer", outer)
         corona.set("u_power", power)
         corona.set("u_breath", .82f + .18f * frame.breathe(6.0) + .22f * music.beat)
+        corona.set("u_ring", music.ring, music.ringAt)
         corona.set("u_wide", ECLIPSE_WIDE.toFloat())
         corona.set("u_core", worlds.cores)
         corona.set("u_n", worlds.coreCount)

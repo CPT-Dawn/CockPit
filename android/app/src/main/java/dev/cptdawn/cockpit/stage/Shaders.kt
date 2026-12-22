@@ -231,6 +231,7 @@ internal const val CORONA = HEAD + RAMP + CORES + """
 in vec2 v;
 uniform sampler2D u_noise;
 uniform float u_t, u_load, u_disc, u_outer, u_power, u_breath, u_wide;
+uniform vec2 u_ring;
 out vec4 o;
 void main() {
   vec2 p = (v - .5) * u_wide;
@@ -252,6 +253,8 @@ void main() {
   col *= 1.6 / (1. + 3.1 * max(col.r, max(col.g, col.b)));
   col += mix(vec3(.74, 1., .93), hot, .30) * exp(-h / 4.2) * (.62 + .30 * u_load + .35 * thread) * u_breath;
   col += hot * exp(-h / 15.) * (.20 + .12 * u_load) * u_breath;
+  // A drum's ring runs out along the threads: u_ring is how hard it hit and how far it has come.
+  col += cool * u_ring.x * exp(-abs(h - u_ring.y) * .10) * (.04 + .62 * thread * fold);
   o = vec4(col * u_power * smoothstep(min(u_outer + 26., u_wide * .5 - 2.), u_outer - 30., r) * step(u_disc - 3., r), 1.);
 }
 """

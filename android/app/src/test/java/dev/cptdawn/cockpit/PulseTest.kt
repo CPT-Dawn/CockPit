@@ -28,6 +28,15 @@ class PulseTest {
     }
 
     @Test
+    fun aKickIsKeptUntilAFrameTakesItWhateverComesAfter() {
+        val stage = dev.cptdawn.cockpit.stage.Stage()
+        stage.hear(Pulse(FloatArray(8), .9f))
+        stage.hear(Pulse(FloatArray(8), 0f))
+        assertEquals(.9f, stage.kicked(), 0f)
+        assertEquals("and only once", 0f, stage.kicked(), 0f)
+    }
+
+    @Test
     fun aSnapshotIsNoPulse() {
         val line = File(contract, "examples/v1/full.json").readText()
         assertFalse(Pulse.marks(line))
