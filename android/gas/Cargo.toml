@@ -1,0 +1,25 @@
+[package]
+name = "cockpit-gas"
+version = "1.0.0"
+edition = "2024"
+description = "The CockPit's sky: a flow of gas and the motes in it, solved on one of the tablet's cores"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "cockpit_gas"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The tests solve seconds of flow, which takes minutes without this.
+[profile.dev]
+opt-level = 2

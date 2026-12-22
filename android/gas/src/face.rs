@@ -1,0 +1,251 @@
+//! The face the app's Kotlin sees: one function for each of `NativeGas` in `stage/Gas.kt`.
+//!
+//! A gas is handed over as a number, the place it lies at. The Kotlin side makes one, uses it from one
+//! thread at a time and frees it once, after its last use.
+
+use crate::{Gas, Spray};
+use jni::errors::{Result, ThrowRuntimeExAndDefault};
+use jni::objects::{JByteArray, JByteBuffer, JFloatArray, JObject};
+use jni::sys::{jfloat, jint, jlong};
+use jni::{Env, EnvUnowned};
+
+/// The gas that lies at `gas`.
+fn at<'a>(gas: jlong) -> &'a mut Gas {
+    // SAFETY: the number came from `make`, `free` has not had it yet, and only one thread uses it, as the Kotlin side promises.
+    unsafe { &mut *(gas as *mut Gas) }
+}
+
+/// A count from Kotlin, which has no unsigned ones.
+fn count(asked: jint) -> usize {
+    usize::try_from(asked).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_make(
+    _: EnvUnowned,
+    _: JObject,
+    wide: jint,
+    high: jint,
+    broad: jint,
+) -> jlong {
+    Box::into_raw(Box::new(Gas::new(count(wide), count(high), count(broad)))) as jlong
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_free(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+) {
+    // SAFETY: as in `at`, and nothing uses it after this.
+    drop(unsafe { Box::from_raw(gas as *mut Gas) });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_wide(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+) -> jint {
+    at(gas).light_size().0 as jint
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_high(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+) -> jint {
+    at(gas).light_size().1 as jint
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_push(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+    x: jfloat,
+    y: jfloat,
+    vx: jfloat,
+    vy: jfloat,
+    reach: jfloat,
+    red: jfloat,
+    green: jfloat,
+    blue: jfloat,
+) {
+    at(gas).push(x, y, vx, vy, reach, [red, green, blue]);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_burst(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+    x: jfloat,
+    y: jfloat,
+    speed: jfloat,
+    reach: jfloat,
+) {
+    at(gas).burst(x, y, speed, reach);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_well(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+    x: jfloat,
+    y: jfloat,
+    pull: jfloat,
+    spin: jfloat,
+    reach: jfloat,
+) {
+    at(gas).well(x, y, pull, spin, reach);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_ring(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+    x: jfloat,
+    y: jfloat,
+    radius: jfloat,
+    width: jfloat,
+    speed: jfloat,
+    red: jfloat,
+    green: jfloat,
+    blue: jfloat,
+) {
+    at(gas).ring(x, y, radius, width, speed, [red, green, blue]);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_temper(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+    ink: jfloat,
+    speed: jfloat,
+    swirl: jfloat,
+    lift: jfloat,
+) {
+    at(gas).temper(ink, speed, swirl, lift);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_bodies<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JObject<'a>,
+    gas: jlong,
+    circles: JFloatArray<'a>,
+) {
+    env.with_env(|env| -> Result<()> {
+        let mut floats = vec![0.0; circles.len(env)?];
+        circles.get_region(env, 0, &mut floats)?;
+        at(gas).bodies(&floats);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_spray(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+    x: jfloat,
+    y: jfloat,
+    vx: jfloat,
+    vy: jfloat,
+    spread: jfloat,
+    motes: jint,
+    life: jfloat,
+    size: jfloat,
+    red: jfloat,
+    green: jfloat,
+    blue: jfloat,
+) {
+    at(gas).spray(&Spray {
+        x,
+        y,
+        vx,
+        vy,
+        spread,
+        count: count(motes),
+        life,
+        size,
+        color: [red, green, blue],
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_dust(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+    motes: jint,
+) {
+    at(gas).dust(count(motes));
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_shade<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JObject<'a>,
+    gas: jlong,
+    percent: JByteArray<'a>,
+    wide: jint,
+    high: jint,
+    cell: jfloat,
+    floor: jfloat,
+) {
+    env.with_env(|env| -> Result<()> {
+        let mut bytes = vec![0; percent.len(env)?];
+        percent.get_region(env, 0, &mut bytes)?;
+        let percent = bytes
+            .into_iter()
+            .map(|byte| byte.clamp(0, 100) as u8)
+            .collect();
+        at(gas).shade(percent, count(wide), count(high), cell, floor);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_step(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+    seconds: jfloat,
+) {
+    at(gas).step(seconds);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_pack<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JObject<'a>,
+    gas: jlong,
+    drift: JByteBuffer<'a>,
+    ink: JByteBuffer<'a>,
+    motes: JByteBuffer<'a>,
+) -> jint {
+    env.with_env(|env| -> Result<jint> {
+        let (drift, ink, motes) = (words(env, &drift)?, words(env, &ink)?, words(env, &motes)?);
+        Ok(at(gas).pack(drift, ink, motes) as jint)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// A direct buffer's memory, as the whole words in it.
+fn words<'a>(env: &Env, buffer: &JByteBuffer<'a>) -> Result<&'a mut [u32]> {
+    let start = env.get_direct_buffer_address(buffer)?;
+    let bytes = env.get_direct_buffer_capacity(buffer)?;
+    // SAFETY: the buffer lives as long as the call that brought it, and the Kotlin side hands over three that are
+    // its own and that no other thread touches meanwhile. Any bits make a word.
+    let (_, words, _) =
+        unsafe { std::slice::from_raw_parts_mut(start, bytes).align_to_mut::<u32>() };
+    Ok(words)
+}

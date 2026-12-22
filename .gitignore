@@ -1,5 +1,6 @@
 # Rust
 /host/target/
+/android/gas/target/
 
 # Bun
 node_modules/
