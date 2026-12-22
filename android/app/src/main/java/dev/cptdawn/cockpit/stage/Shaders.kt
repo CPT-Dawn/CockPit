@@ -249,7 +249,7 @@ void main() {
   vec3 cool = mix(hot, vec3(.42, .36, 1.), smoothstep(14., 82., h) * .62);
   vec3 col = cool * (streams * (.62 + .55 * near) + threads * (.40 + .7 * near));
   // The busier, the brighter, but never so bright that its colour burns out and hides the petals.
-  col *= 1.75 / (1. + 2.9 * max(col.r, max(col.g, col.b)));
+  col *= 1.6 / (1. + 3.1 * max(col.r, max(col.g, col.b)));
   col += mix(vec3(.74, 1., .93), hot, .30) * exp(-h / 4.2) * (.62 + .30 * u_load + .35 * thread) * u_breath;
   col += hot * exp(-h / 15.) * (.20 + .12 * u_load) * u_breath;
   o = vec4(col * u_power * smoothstep(min(u_outer + 26., u_wide * .5 - 2.), u_outer - 30., r) * step(u_disc - 3., r), 1.);

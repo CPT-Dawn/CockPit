@@ -662,7 +662,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 val y = holdY
                 gas.tell {
                     burst(x, y, 700f + 2_300f * wound, 90f + 190f * wound)
-                    push(x, y, 0f, 0f, 40f + 50f * wound, .9f * wound, .8f * wound, 1.2f * wound)
+                    push(x, y, 0f, 0f, 40f + 50f * wound, .45f * wound, .40f * wound, .80f * wound)
                 }
                 ripples += Ripple(x, y, clock)
                 novaAt = clock
@@ -680,11 +680,11 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
             front.spark(x, y, 26f + 40f * wound, mix(CYAN, VIOLET, wound), .35f + .4f * wound, glow = 1.6f)
             front.dot(x, y, 7f + 9f * wound, Color(0xFF02040A), wound)
             front.box(x, y, 8f + 10f * wound, 8f + 10f * wound, 40f, mix(INK, ICE, .5f), .9f * wound, stroke = 1.4f, soft = 0f, glow = 1.6f)
-            for (i in 0 until 34) {
+            for (i in 0 until 42) {
                 // Sparks fall in, faster the nearer they come.
                 val t = ((clock * (.45 + .35 * wound) + i * .618034) % 1.0).toFloat()
                 val r = 12f + (60f + 70f * wound) * (1f - t) * (1f - t * .35f)
-                val angle = (i * 2.399963 + clock * 1.6 + t * t * 5.5).toFloat()
+                val angle = ((i % 3) * TAU / 3 + clock * 1.9 + t * t * 5.0).toFloat()
                 front.box(x + cos(angle) * r, y + sin(angle) * r * .82f, 2f + 5f * t, .7f, .7f, mix(VIOLET, CYAN, t), 0f, INK, min(1f, t * 4f) * (1f - t * .5f) * wound, soft = 2f, angle = angle + TAU / 4 + .5f, add = 1f, glow = 1f)
             }
         }
@@ -692,7 +692,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         if (age < 1f) {
             val left = (1f - age) * (1f - age) * nova
             front.box(novaX, novaY, 90f * eased(age) + 10f, .5f, .5f, INK, .7f * left, soft = 12f, add = 1f, glow = 1.2f)
-            front.spark(novaX, novaY, 50f + 90f * eased(age) * nova, mix(INK, VIOLET, age), .8f * left, glow = 1.6f)
+            front.spark(novaX, novaY, 50f + 90f * eased(age) * nova, mix(ICE, VIOLET, min(1f, age * 2.5f)), .5f * left, glow = 1.1f)
         }
     }
 
@@ -815,7 +815,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                 val load = max(cores[i], energy * .5f)
                 val color = mix(loadColor(energy), loadColor(load), .4f)
                 val hard = seconds * (70f + 330f * load + 260f * beat)
-                val light = seconds * (.10f + .55f * load + .5f * beat) * power()
+                val light = seconds * (.12f + .36f * load + .4f * beat) * power()
                 wind[i * 5] = (i + .5f) / n * TAU - TAU / 4
                 wind[i * 5 + 1] = hard
                 wind[i * 5 + 2] = color.red * light
