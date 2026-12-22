@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/pulse.v1.schema.json",
+  "title": "CockPit Pulse, version 1",
+  "description": "One line the Host sends down the Link beside the Snapshots while music plays (ADR 0005): UTF-8 JSON ended by \\n, about 30 a second, with its members in this order and no spaces. It carries how loud the PC's own output is and nothing else of the sound: the schema leaves no place for more. It has no version member: a line that has the member pulse is a Pulse, and a changed form takes another name.",
+  "type": "object",
+  "required": [
+    "pulse"
+  ],
+  "properties": {
+    "pulse": {
+      "type": "object",
+      "required": [
+        "bands",
+        "kick"
+      ],
+      "properties": {
+        "bands": {
+          "description": "How loud each of eight bands is now, lowest first, each about an octave wide, from 40 Hz to 12 kHz: 255 is as loud as the loudest band of late, 0 is silence or 36 dB below that.",
+          "type": "array",
+          "minItems": 8,
+          "maxItems": 8,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          }
+        },
+        "kick": {
+          "description": "How hard a drum-like onset in the two lowest bands hits in this very line; 0 when none does.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

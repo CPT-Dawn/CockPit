@@ -20,8 +20,12 @@ _Avoid_: server, agent, daemon, backend
 One message from the Host: the state the CockPit shows, complete in itself, so a missed one costs nothing.
 _Avoid_: update, event, payload, frame
 
+**Pulse**:
+One line of nine numbers from the Host, about 30 a second while music plays: how loud the PC's own output is in eight bands, and how hard a drum hits. The tablet's picture moves with it. It holds nothing else of the sound, and a missed one costs nothing.
+_Avoid_: beat (the Host's cadence), spectrum, audio stream, visualiser data
+
 **Link**:
-The one connection between the Host and the app, which carries Snapshots down and Commands up. The Host dials it through adb to the app, which listens on the tablet's loopback; the PC listens on no port for it.
+The one connection between the Host and the app, which carries Snapshots and Pulses down and Commands up. The Host dials it through adb to the app, which listens on the tablet's loopback; the PC listens on no port for it.
 _Avoid_: tunnel, socket
 
 **Alert**:

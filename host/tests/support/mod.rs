@@ -123,6 +123,7 @@ impl Rig {
         fs::create_dir_all(rig.sound_dir()).unwrap();
         fs::copy(support.join("fake-wpctl"), rig.bin().join("wpctl")).unwrap();
         fs::copy(support.join("fake-pactl"), rig.bin().join("pactl")).unwrap();
+        fs::copy(support.join("fake-parec"), rig.bin().join("parec")).unwrap();
         rig.set_devices(&[]);
         rig.write_config(&rig.base_config());
         rig
@@ -260,6 +261,41 @@ impl Rig {
             streams.first().map_or(0, |s| s.0)
         )
         .unwrap();
+    }
+
+    /// Makes the node `name` the default output, as choosing another output on the PC does.
+    pub fn choose_output(&self, name: &str) {
+        fs::write(self.sound_dir().join("node"), name).unwrap();
+        let mut events = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(self.sound_dir().join("events"))
+            .unwrap();
+        writeln!(events, "Event 'change' on server").unwrap();
+    }
+
+    /// Sets the tenth of a second of sound (s16le, mono, 48 kHz) every output's monitor repeats.
+    pub fn write_music(&self, pcm: &[u8]) {
+        fs::write(self.sound_dir().join("music"), pcm).unwrap();
+    }
+
+    /// Every `parec` start so far, as its arguments.
+    pub fn parec_calls(&self) -> Vec<String> {
+        fs::read_to_string(self.sound_dir().join("parec-calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// The `parec` processes that are there now, a killed one nobody has reaped included.
+    pub fn parecs(&self) -> Vec<u32> {
+        fs::read_to_string(self.sound_dir().join("parec-pids"))
+            .unwrap_or_default()
+            .lines()
+            .map(|pid| pid.parse().unwrap())
+            .filter(|pid| Path::new(&format!("/proc/{pid}")).exists())
+            .collect()
     }
 
     /// Every `pactl` call so far but its probes and subscribers, as its arguments.
