@@ -16,7 +16,7 @@ pub struct Air {
     /// How the broad currents pull on each column.
     currents: Vec<f32>,
     /// The cells gas leaves the sky by, and the share of what each holds that does so in a second.
-    pub sinks: Vec<(usize, f32)>,
+    pub drained: Vec<(usize, f32)>,
     time: f64,
 }
 
@@ -30,7 +30,7 @@ impl Air {
             pressure: Pressure::new(wide, high),
             bodied: vec![false; high],
             currents: vec![0.0; wide],
-            sinks: Vec::new(),
+            drained: Vec::new(),
             time: 0.0,
         }
     }
@@ -144,7 +144,7 @@ impl Air {
             }
         }
         // Where gas leaves, the flow has to crowd by as much: the pressure draws it there from all round.
-        for (cell, leaves) in &self.sinks {
+        for (cell, leaves) in &self.drained {
             crowding[*cell] += leaves;
         }
         self.pressure.solve(CYCLES);

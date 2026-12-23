@@ -192,7 +192,7 @@ impl Gas {
         self.circles = circles.to_vec();
         self.grid.bodies(circles);
         self.air.meet(&self.grid);
-        self.lay_sinks();
+        self.lay_drains();
     }
 
     /// Makes round drains, each four floats (x, y, reach, speed), in place of the ones before: the gas goes in over the rim
@@ -200,13 +200,13 @@ impl Gas {
     pub fn drains(&mut self, drains: &[f32]) {
         let (drains, _) = drains.as_chunks::<4>();
         self.drains = drains.iter().copied().map(Drain::new).collect();
-        self.lay_sinks();
+        self.lay_drains();
     }
 
-    fn lay_sinks(&mut self) {
-        self.air.sinks.clear();
+    fn lay_drains(&mut self) {
+        self.air.drained.clear();
         for drain in &self.drains {
-            drain.sink(&self.grid, &mut self.air.sinks);
+            drain.lay(&self.grid, &mut self.air.drained);
         }
     }
 

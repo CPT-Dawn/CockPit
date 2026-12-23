@@ -34,8 +34,8 @@ impl Drain {
         }
     }
 
-    /// Adds each cell of the `grid` it draws from to `sinks`, with the share of the cell's gas that has to leave in a second.
-    pub fn sink(&self, grid: &Grid, sinks: &mut Vec<(usize, f32)>) {
+    /// Adds each cell of the `grid` it draws from to `drained`, with the share of the cell's gas that has to leave in a second.
+    pub fn lay(&self, grid: &Grid, drained: &mut Vec<(usize, f32)>) {
         if self.speed == 0.0 {
             return;
         }
@@ -48,7 +48,7 @@ impl Drain {
         let mut room = Room::new(grid.size.wide);
         grid.bell(all, &mut room, [self.x, self.y, self.reach], |piece| {
             let cells = piece.shares.iter().enumerate();
-            sinks.extend(cells.map(|(i, share)| (piece.at + i, most * share)));
+            drained.extend(cells.map(|(i, share)| (piece.at + i, most * share)));
         });
     }
 

@@ -17,6 +17,18 @@ class VentsTest {
     }
 
     @Test
+    fun theSameLightIsTheSameGasFromEveryVent() {
+        for (vent in Vent.entries) assertEquals("$vent", 400f, vent.each(1f) * vent.places * vent.reach * vent.reach * vent.lingers, .01f)
+    }
+
+    @Test
+    fun aProcessorIsAsWarmAsItsLoadWhereNoTemperatureIsRead() {
+        assertEquals(1f, warmth(1f, null, hot = 90f), 0f)
+        assertEquals("cool and idle", 0f, warmth(0f, 30f, hot = 90f), 0f)
+        assertTrue("a hot one is warm at half its load", warmth(.5f, 90f, hot = 90f) > .7f)
+    }
+
+    @Test
     fun aPcAtRestSharesOutNothing() = assertArrayEquals(FloatArray(5), shares(FloatArray(5)), 0f)
 
     @Test
