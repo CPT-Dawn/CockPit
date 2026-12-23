@@ -178,6 +178,49 @@ extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_bodies<'a>(
 }
 
 #[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_drains<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JObject<'a>,
+    gas: jlong,
+    drains: JFloatArray<'a>,
+) {
+    env.with_env(|env| -> Result<()> {
+        let mut floats = vec![0.0; drains.len(env)?];
+        drains.get_region(env, 0, &mut floats)?;
+        at(gas).drains(&floats);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Fills `to` with what each drain swallowed, three floats each, and nothing for the rest of it.
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_drunk<'a>(
+    mut env: EnvUnowned<'a>,
+    _: JObject<'a>,
+    gas: jlong,
+    to: JFloatArray<'a>,
+) {
+    env.with_env(|env| -> Result<()> {
+        let mut floats: Vec<f32> = at(gas).drunk().flatten().collect();
+        floats.resize(to.len(env)?, 0.0);
+        to.set_region(env, 0, &floats)?;
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_cool(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+    often: jfloat,
+) {
+    at(gas).cool(often);
+}
+
+#[unsafe(no_mangle)]
 extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_spray(
     _: EnvUnowned,
     _: JObject,

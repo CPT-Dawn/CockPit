@@ -4,6 +4,7 @@ use crate::air::Air;
 use crate::carry::{Light, Limits, Stream};
 use crate::crew::{Rows, crew, hire};
 use crate::dark::Dark;
+use crate::drain::Drain;
 use crate::fine::FINER;
 use crate::grid::{Grid, Piece, Room, Size};
 use crate::lanes::{Four, Half, One, fused, inverse_root};
@@ -45,7 +46,10 @@ pub struct Gas {
     /// How much thicker they light each of the flow's cells, as shares of the thickest.
     laid: Vec<f32>,
     circles: Vec<f32>,
+    drains: Vec<Drain>,
     temper: Temper,
+    /// How often in a second the gas's colour cools to a third of the way it has to go.
+    cools: f32,
     motes: Motes,
 }
 
@@ -108,6 +112,8 @@ impl Gas {
             told: Vec::new(),
             laid: vec![0.0; cells],
             circles: Vec::new(),
+            drains: Vec::new(),
+            cools: 0.0,
             temper: Temper {
                 ink: INK_LASTS,
                 speed: SPEED_LASTS,
@@ -186,6 +192,37 @@ impl Gas {
         self.circles = circles.to_vec();
         self.grid.bodies(circles);
         self.air.meet(&self.grid);
+        self.lay_sinks();
+    }
+
+    /// Makes round drains, each four floats (x, y, reach, speed), in place of the ones before: the gas goes in over the rim
+    /// of each at its speed, in pixels a second, comes after from all over the sky, and its light and motes are gone there.
+    pub fn drains(&mut self, drains: &[f32]) {
+        let (drains, _) = drains.as_chunks::<4>();
+        self.drains = drains.iter().copied().map(Drain::new).collect();
+        self.lay_sinks();
+    }
+
+    fn lay_sinks(&mut self) {
+        self.air.sinks.clear();
+        for drain in &self.drains {
+            drain.sink(&self.grid, &mut self.air.sinks);
+        }
+    }
+
+    /// The light of each colour that each drain swallowed in the last step: over a pixel of it, a second.
+    pub fn drunk(&self) -> impl Iterator<Item = [f32; 3]> {
+        self.drains.iter().map(|drain| drain.drunk)
+    }
+
+    /// From now on the gas's colour cools as it ages, `often` in a second to a third of the way (never for 0): what is
+    /// yellow turns red, and all of it violet. It stays as bright.
+    pub fn cool(&mut self, often: f32) {
+        self.cools = if often.is_finite() {
+            often.clamp(0.0, 20.0)
+        } else {
+            0.0
+        };
     }
 
     /// Sets the star at (`x`, `y`), whose light the folds of the gas catch.
@@ -240,6 +277,7 @@ impl Gas {
         let Size { wide, high } = self.grid.size;
         let (grid, told) = (&self.grid, &self.told);
         let lift = -self.temper.lift / grid.cell * dt;
+        let cooled = 1.0 - (-dt * self.cools).exp();
         let bands = Rows::shared(high)
             .zip(Rows::split(high, wide, &mut self.air.flow.u))
             .zip(Rows::split(high, wide, &mut self.air.flow.v))
@@ -274,6 +312,11 @@ impl Gas {
                     Shape::Ring(ring) => grid.ring(rows, &mut room, ring, lay),
                 }
             }
+            if cooled > 0.0 {
+                for ink in ink.iter_mut() {
+                    *ink = cooler(ink.four(), cooled).into();
+                }
+            }
             if lift != 0.0 {
                 for (v, ink) in v.iter_mut().zip(&*ink) {
                     let [red, green, blue, _] = ink.four().floats();
@@ -305,7 +348,8 @@ impl Gas {
             || {
                 self.air
                     .go_on(&self.grid, &self.temper, dt, &mut self.coming);
-                self.motes.step(dt, &self.grid, &self.air.flow.held);
+                self.motes
+                    .step(dt, &self.grid, &self.air.flow.held, &self.drains);
             },
             || {
                 self.thick.carry(&stream, limits(1.0));
@@ -313,6 +357,9 @@ impl Gas {
             },
         );
         std::mem::swap(&mut self.steady, &mut self.coming);
+        for drain in &mut self.drains {
+            drain.drink(dt, self.grid.cell, &mut self.ink, &mut self.thick);
+        }
         self.mend_foot();
         self.dark.look(&self.thick.held);
     }
@@ -421,6 +468,20 @@ fn shine(ink: &mut [Half], laid: &mut [f32], piece: &Piece, color: Four) {
         *ink = ink.four().and(color, Four::all(*share)).into();
         *laid = fused(thick, *share, *laid);
     }
+}
+
+/// A colour gone `share` of the way to violet, as bright as it was. Green goes twice as fast as red, so gold turns to rose on the way.
+#[inline(always)]
+fn cooler(color: Four, share: f32) -> Four {
+    let [red, green, blue, _] = color.floats();
+    let from_green = (green - 0.15 * blue) * share;
+    let from_red = (red - 0.25 * blue) * 0.6 * share;
+    Four::new([
+        red + 0.2 * from_green - from_red,
+        green - from_green,
+        blue + 0.8 * from_green + from_red,
+        0.0,
+    ])
 }
 
 /// A push's speed, kept to what a float can add up a whole step long.

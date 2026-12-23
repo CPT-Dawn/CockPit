@@ -588,6 +588,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
                     rotor.set("u_blur", spun.speed / 360f / 60f * 1.6f)
                     rotor.set("u_max", spun.max)
                     rotor.set("u_tint", node.tint.red, node.tint.green, node.tint.blue)
+                    rotor.set("u_fed", spun.fed[0], spun.fed[1], spun.fed[2])
                     square.draw()
                 }
                 else -> Unit

@@ -38,9 +38,12 @@ internal class Dance(private val frame: Frame, private val music: Music, private
         val play = music.playing
         val full = music.intensity
         val y = frame.starY
+        val lasts = Gas.INK_LASTS + 2.6f * worlds.draught()
         tell {
-            // While music plays the light fades sooner and swirls tighter, or the sky turns to a pale mush.
-            temper(ink = 3.4f - 2.35f * play, speed = 3.2f - 1.7f * play, swirl = 5f + (2f + 5f * full) * play, lift = 60f * play * (.4f + .6f * full))
+            // The fans clear the sky, so the light may last until it gets to them, and cools on the way.
+            // While music plays it keeps its dyes, fades sooner and swirls tighter, or the sky turns to a pale mush.
+            temper(ink = lasts + (1.05f - lasts) * play, speed = 3.2f - 1.7f * play, swirl = 5f + (2f + 5f * full) * play, lift = 60f * play * (.4f + .6f * full))
+            cool(.28f * (1f - play))
         }
         if (!frame.full) return
         tsunami.move()

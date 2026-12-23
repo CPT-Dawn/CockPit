@@ -50,8 +50,16 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
 
     /** A fan's rotor: how far round it is and how fast it turns, in turns and in degrees a second, and how far it has gone over to Max. */
     class Spun(var speed: Float) {
+        /** How hard it turns: 1 for a fan at about its most. */
+        val hard: Float get() = speed / 1_300f
+
         var angle = 0f
         var max = 0f
+
+        /** The light of the gas it swallows, how much it has had since it last hiccuped, and when that was. */
+        val fed = FloatArray(3)
+        var fill = 0f
+        var hiccup = -99.0
     }
 
     private val rotors = HashMap<String, Spun>()
@@ -77,6 +85,9 @@ internal class Worlds(private val frame: Frame, private val music: Music, privat
         gpu += (telemetry.gpu.glide.value - gpu) * min(1f, seconds * 1.6f)
         spin = (spin + seconds * (.012f + .10f * gpu)) % 1f
     }
+
+    /** How hard the fans clear the sky: 0 with none turning, 1 with one at full speed. */
+    fun draught(): Float = if (frame.full) (rotors.values.maxOfOrNull { it.hard } ?: 0f).coerceIn(0f, 1f) else 0f
 
     /** How the fan of that name turns, or null before it was first seen. */
     fun rotor(fan: String): Spun? = rotors[fan]

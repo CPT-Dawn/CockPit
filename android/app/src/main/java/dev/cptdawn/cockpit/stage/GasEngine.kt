@@ -46,6 +46,9 @@ internal class GasEngine(wide: Int = 320, high: Int = 200) : AutoCloseable {
     val moteCount: Int get() = read.moteCount
     val state: Long get() = read.number
 
+    /** The light each drain swallowed on the way to that state (see [Gas.drunk]). */
+    val drunk: FloatArray get() = read.drunk
+
     init {
         Thread(::run, "cockpit-gas").apply {
             isDaemon = true
@@ -97,6 +100,7 @@ internal class GasEngine(wide: Int = 320, high: Int = 200) : AutoCloseable {
             gas.step(seconds)
             val page = written
             page.moteCount = gas.pack(page.drift, page.speed, page.ink, page.folds, page.motes)
+            gas.drunk(page.drunk)
             page.made = now
             page.number = ++number
             page.fresh = true
@@ -164,6 +168,9 @@ internal class GasEngine(wide: Int = 320, high: Int = 200) : AutoCloseable {
         val motes = bytes(Gas.MOST_MOTES * Gas.MOTE_BYTES)
         var moteCount = 0
 
+        /** What each drain swallowed, three colours each. */
+        val drunk = FloatArray(MOST_DRAINS * 3)
+
         /** When it was made, by the time that had passed, which state it is, and whether the drawing has yet to see it. */
         var made = 0.0
         var number = 0L
@@ -174,6 +181,9 @@ internal class GasEngine(wide: Int = 320, high: Int = 200) : AutoCloseable {
     }
 
     private companion object {
+        /** As many drains as there are fans to be one. */
+        const val MOST_DRAINS = 2
+
         /** So a stalled gas never hoards pushes. */
         const val MOST_TOLD = 256
 

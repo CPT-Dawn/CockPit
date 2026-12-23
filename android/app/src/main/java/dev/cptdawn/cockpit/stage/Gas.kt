@@ -47,6 +47,18 @@ internal class Gas(wide: Int, high: Int) : AutoCloseable {
     /** Sets the star at ([x], [y]), whose light the folds of the gas catch. */
     fun star(x: Float, y: Float) = NativeGas.star(gas, x, y)
 
+    /**
+     * Makes round drains, each four floats (x, y, reach, speed), in place of the ones before: the gas goes in over
+     * the rim of each at its speed, in pixels a second, comes after from all over the sky, and is gone there.
+     */
+    fun drains(drains: FloatArray) = NativeGas.drains(gas, drains)
+
+    /** Fills [to] with the light each drain swallowed in the last step, three colours each: over a pixel of it, a second. */
+    fun drunk(to: FloatArray) = NativeGas.drunk(gas, to)
+
+    /** From now on the gas's colour cools as it ages, [often] in a second to a third of the way (never for 0): gold turns to rose, and all of it to violet. It stays as bright. */
+    fun cool(often: Float) = NativeGas.cool(gas, often)
+
     /** Makes round bodies solid, each three floats (x, y, radius), in place of the ones before: the gas parts round them. */
     fun bodies(circles: FloatArray) = NativeGas.bodies(gas, circles)
 
@@ -117,6 +129,9 @@ private object NativeGas {
     external fun ring(gas: Long, x: Float, y: Float, radius: Float, width: Float, speed: Float, red: Float, green: Float, blue: Float)
     external fun temper(gas: Long, ink: Float, speed: Float, swirl: Float, lift: Float)
     external fun bodies(gas: Long, circles: FloatArray)
+    external fun drains(gas: Long, drains: FloatArray)
+    external fun drunk(gas: Long, to: FloatArray)
+    external fun cool(gas: Long, often: Float)
     external fun spray(gas: Long, x: Float, y: Float, vx: Float, vy: Float, spread: Float, motes: Int, life: Float, size: Float, red: Float, green: Float, blue: Float)
     external fun wander(gas: Long, motes: Int)
     external fun shade(gas: Long, percent: ByteArray, wide: Int, high: Int, cell: Float, floor: Float)
