@@ -139,15 +139,15 @@ private const val STANDBY_DEEPEST_SHADE = 0.5f
 private fun standby(own: Int): Int = if (own <= 1) own else maxOf((own * STANDBY_SHARE).roundToInt(), minOf(STANDBY_FLOOR, own - 1))
 
 /** The tablet's darkest backlight while it follows the PC's: where the PC's 0 % puts it. */
-private const val FOLLOWED_FLOOR = 0.2f
+private const val FOLLOWED_FLOOR = 0.15f
 
 /**
- * The tablet's brightness for the PC's backlight [pc], 0 to 1: 20 % + 80 % of it, linear and
- * unrounded, so the PC's 0 % gives 20 %, its 1 % 20.8 %, its 50 % 60 % and its 100 % 100 %.
+ * The tablet's brightness for the PC's backlight [pc], 0 to 1: 15 % + 85 % of it, linear and
+ * unrounded, so the PC's 0 % gives 15 %, its 1 % 15.85 %, its 50 % 57.5 % and its 100 % 100 %.
  */
 private fun followed(pc: Double): Float = FOLLOWED_FLOOR + (1 - FOLLOWED_FLOOR) * pc.coerceIn(0.0, 1.0).toFloat()
 
-/** Standby's backlight while the tablet follows the PC at [level]: a third of it, but never below 20 %. */
+/** Standby's backlight while the tablet follows the PC at [level]: a third of it, but never below 15 %. */
 private fun standbyFollowed(level: Float): Float = maxOf(level * STANDBY_SHARE, FOLLOWED_FLOOR)
 
 /**
@@ -155,7 +155,7 @@ private fun standbyFollowed(level: Float): Float = maxOf(level * STANDBY_SHARE, 
  * tablet's own setting (Android's BRIGHTNESS_OVERRIDE_NONE). [own] is that setting, 0 to 255:
  * Standby takes a third of it, so it always dims, however the owner set the tablet. With the
  * PC's backlight [pc] (0 to 1) the tablet follows the PC instead (see [followed]), never below
- * 20 %: Standby's backlight takes a third of that level down to 20 %, and its shade the rest (see [scrim]).
+ * 15 %: Standby's backlight takes a third of that level down to 15 %, and its shade the rest (see [scrim]).
  */
 fun View.brightness(own: Int, pc: Double? = null): Float {
     val level = pc?.let(::followed)
@@ -169,7 +169,7 @@ fun View.brightness(own: Int, pc: Double? = null): Float {
 
 /**
  * How opaque a black shade over this view is, from 0 to 1: Standby's makes up the dimming its
- * backlight cannot give on the tablet's lowest settings, or below the 20 % it keeps while it
+ * backlight cannot give on the tablet's lowest settings, or below the 15 % it keeps while it
  * follows the PC's backlight [pc], down to a third of the full view's light but taking off at
  * most half. [own] is the tablet's setting, 0 to 255.
  */
