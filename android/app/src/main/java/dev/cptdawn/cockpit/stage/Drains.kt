@@ -10,7 +10,7 @@ import kotlin.math.sin
 
 /**
  * The fans as the sky's drains: each draws the gas in from all round, as hard as the real fan turns, swallows it
- * and lights up in its colour. One that has had its fill hiccups, and puffs a small heart towards the star.
+ * and lights up in its colour. One that has had its fill hiccups, and puffs a small heart over itself.
  */
 internal class Drains(private val frame: Frame, private val music: Music, private val worlds: Worlds, private val gas: GasEngine) {
     /** What the gas last heard: four floats for each drain. */
