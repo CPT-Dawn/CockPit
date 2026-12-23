@@ -445,7 +445,7 @@ fn light(color: [f32; 3]) -> Option<Four> {
 }
 
 /// The longest step, in seconds: a stall is let go rather than made up for.
-pub const LONGEST_STEP: f32 = 0.07;
+pub const LONGEST_STEP: f32 = 0.11;
 
 /// How much of the small swirls comes back.
 const SWIRL: f32 = 5.0;

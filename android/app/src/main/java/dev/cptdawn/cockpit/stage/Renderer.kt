@@ -84,8 +84,11 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     /** The state of the gas that [dyed] shows. */
     private var dyedOf = -1L
 
-    /** How many rows of [dyed] the windshield takes: down to just under the top of the glass, none on Standby. */
+    /** How many rows of [dyed] the windshield takes: down to just under the top of the glass, or where no glass stands, as far as the gas has fine light. */
     private var sill = 0
+
+    /** Whether a pane hides where the windshield ends. Where none does, its light fades into the one below. */
+    private var sillHidden = false
 
     /** The view the motes' shade was last made for. */
     private var shaded: View? = null
@@ -298,7 +301,9 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         // Counted from when the view came up, so a float keeps it fine; it starts over, with a jump, only after eight hours in one view.
         val t = ((frame.clock - frame.shownAt) % 28_800.0).toFloat()
         glass.keep(width, height, frame.set.panes, if (full) frame.hush.words else emptyList())
-        sill = if (full) frame.set.panes.minOfOrNull { sillOver(it) } ?: 0 else 0
+        val glassTop = if (full) frame.set.panes.minOfOrNull { sillOver(it) } else null
+        sill = glassTop ?: (DYE_HIGH / 2)
+        sillHidden = glassTop != null
         val light = loadColor(frame.energy)
         val shine = if (full) (.40f + .75f * frame.energy) * power else .12f
 
@@ -309,7 +314,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         // The nebula is made anew only every fourth frame, and glides along with the gas meanwhile.
         if (wholeSky || !full || frame.count % 4 == 0) nebula(power, t, sun)
         if (odd) for (placed in frame.set.nodes) if (placed.node is Eclipse) corona(placed.node, placed.at, power, t)
-        if (sill > 0 && (wholeSky || dyedOf != gas.state)) dye()
+        if (wholeSky || dyedOf != gas.state) dye()
         wholeSky = false
 
         // Everything that glows, small, then blurred down and back up its ladder.
@@ -334,7 +339,8 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         blend.texture("u_shade", 2, glass.shade)
         blend.texture("u_near", 3, glow.texture)
         gas.ink(blend, 4)
-        blend.set("u_sill", sill / DYE_HIGH.toFloat())
+        val end = sill / DYE_HIGH.toFloat()
+        blend.set("u_fade", end - if (sillHidden) .0001f else SILL_FADE, end)
         blend.set("u_shift", frame.set.shiftX / WIDE, frame.set.shiftY / HIGH)
         blend.set("u_light", light.red * shine, light.green * shine, light.blue * shine)
         blend.set("u_wave", if (wave > 9_999f && full && hourly < 1_600f) hourly else wave)
@@ -448,6 +454,9 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         gas.ink(dye, 2)
         dyedOf = gas.state
         dye.set("u_shift", frame.set.shiftX / WIDE, frame.set.shiftY / HIGH)
+        // Behind a pane it goes on past the end, so the last row has its like to blend into.
+        val end = if (sillHidden) 2f else sill / DYE_HIGH.toFloat()
+        dye.set("u_fade", end - SILL_FADE, end)
         bent(dye)
         GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
     }
@@ -458,7 +467,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         program.set("u_since", (frame.clock - skyAt).toFloat().coerceIn(0f, .1f), gas.since)
         program.set("u_front", music.fronts)
         program.set("u_thump", music.thump)
-        program.set("u_star", STAR_X, if (frame.full) frame.starY else 420f)
+        program.set("u_star", STAR_X, frame.heartY)
         square.strips(BENT_WIDE, BENT_HIGH)
     }
 
@@ -605,6 +614,9 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     }
 
     private companion object {
+        /** Over how much of the screen's height the fine light fades where no pane hides its end. */
+        const val SILL_FADE = .12f
+
         /** How many motes wander the open sky whatever plays, and how far down they are seen, in design pixels: to the console's glass. */
         const val WANDERING = 1_100
         const val MOTES_FLOOR = 346f

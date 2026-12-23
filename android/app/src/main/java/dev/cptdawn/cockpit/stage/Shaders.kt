@@ -216,6 +216,10 @@ vec3 dyes(vec3 ink, float thick) { return max(ink * 1.75 - thick * .25, 0.); }
 float clouds(vec3 sky) { return .55 + min(5. * (sky.r + sky.g + sky.b), 1.6); }
 /** How much of it is let show, r pixels from the star: the star's own dial stays clear of it, and it keeps further off words than the clouds do, so the shade counts twice for it. */
 float shown(float r, vec4 shade) { return smoothstep(96., 215., r) * shade.r * (1.6 - .5 * shade.g); }
+/** Where, from 0 to 1 down the screen, the finely drawn light goes over into the one drawn small. */
+uniform highp vec2 u_fade;
+/** How much of the light at y is drawn small. */
+float coarse(highp float y) { return clamp((y - u_fade.x) / (u_fade.y - u_fade.x), 0., 1.); }
 """
 
 /**
@@ -239,7 +243,7 @@ void main() {
   hue *= .27 + .73 * hue;
   float most = max(hue.r, max(hue.g, hue.b));
   vec3 sky = texture(u_nebula, v_sky - lens).rgb;
-  o = vec4(sqrt(min(hue / (most + .004) * shown(length(v_off), shade) * shade.r, 1.)), min(most * clouds(sky * sky) * (1. / 6.), 1.));
+  o = vec4(sqrt(min(hue / (most + .004) * shown(length(v_off), shade) * shade.r * (1. - coarse(v.y)), 1.)), min(most * clouds(sky * sky) * (1. / 6.), 1.));
 }
 """
 
@@ -256,8 +260,7 @@ in highp vec2 v, v_sky, v_gas, v_off;
 uniform sampler2D u_nebula, u_glow, u_shade, u_near, u_ink;
 uniform highp vec2 u_shift;
 uniform vec3 u_light;
-/** How far down the windshield reaches, from 0 to 1. */
-uniform highp float u_wave, u_sill;
+uniform highp float u_wave;
 out vec4 o;
 void main() {
   vec4 shade = texture(u_shade, v - u_shift);
@@ -266,15 +269,16 @@ void main() {
   vec3 sky = texture(u_nebula, v_sky - lens).rgb;
   sky *= sky;
   // Where the gas is lit it covers the sky behind it. Its light over the windshield is a layer of its own
-  // (see [DYE]); below, the glass leaves none of its threads to see, so it is laid on here.
+  // (see [DYE]); below, glass or the planet leaves little of its threads to see, so it is laid on here.
   vec3 ink = texture(u_ink, v_gas - lens).rgb;
   float thick = ink.r + ink.g + ink.b;
   float cloud = clouds(sky);
   sky *= 1. - .6 * min(thick, 1.);
-  if (v.y >= u_sill) {
+  float rest = coarse(v.y);
+  if (rest > 0.) {
     ink = dyes(ink, thick);
     ink *= (.16 + ink * 1.1) * cloud;
-    sky += ink * shown(r, shade) / (1. + .95 * max(ink.r, max(ink.g, ink.b)));
+    sky += ink * rest * shown(r, shade) / (1. + .95 * max(ink.r, max(ink.g, ink.b)));
   }
   float lit = 1. / (1. + r * r * .0000062);
   float wave = exp(-abs(r - u_wave) * .022) * step(r, u_wave + 40.);

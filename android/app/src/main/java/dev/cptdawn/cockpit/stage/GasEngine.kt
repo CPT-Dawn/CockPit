@@ -57,7 +57,7 @@ internal class GasEngine(wide: Int = 320, high: Int = 200) : AutoCloseable {
     fun tell(act: Gas.() -> Unit): Boolean = synchronized(lock) { !closed && told.size < MOST_TOLD && told.add(act) }
 
     /**
-     * Lets [seconds] pass, with [rate] steps in each: 30 or 15. It also takes the newest state there
+     * Lets [seconds] pass, with [rate] steps in each: 30 or 10. It also takes the newest state there
      * is, for the whole frame. Call it once a frame, before anything of the gas is drawn.
      */
     fun turn(seconds: Float, rate: Int) {

@@ -52,7 +52,7 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
             }
             if (gas.tell { bodies(circles) }) solid = round
         }
-        val heart = frame.starY
+        val heart = frame.heartY
         if (heart != starred && gas.tell { star(STAR_X, heart) }) starred = heart
         while (true) {
             val stroke = stage.stroke() ?: break
@@ -123,7 +123,7 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
             val light = seconds * 1.4f * m.strength * (1f - t)
             gas.tell { push(m.x + m.dx * gone, m.y + m.dy * gone, m.dx * seconds * 2.2f, m.dy * seconds * 2.2f, 24f, m.color.red * light, m.color.green * light, m.color.blue * light) }
         }
-        gas.turn(seconds, if (stage.saving) 15 else 30)
+        gas.turn(seconds, if (stage.saving) 10 else 30)
     }
 
     private companion object {
