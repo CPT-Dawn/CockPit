@@ -3,7 +3,9 @@ package dev.cptdawn.cockpit.stage
 import android.content.res.Resources
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import android.os.Process
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import dev.cptdawn.cockpit.Telemetry
 import dev.cptdawn.cockpit.View
 import dev.cptdawn.cockpit.panel.edgeGlow
@@ -13,21 +15,28 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.floor
 import kotlin.math.min
 
+/** The target of the colour of the gas's light over the windshield: one texel for each of the gas's cells. */
+private const val DYE_WIDE = 320
+private const val DYE_HIGH = 200
+
 /** The square the corona and its dial are drawn in. */
 private const val ECLIPSE_WIDE = 320
 
 /**
  * Draws the stage, on the surface's own thread and at its own pace: it alone steps the Telemetry,
  * so a Snapshot that keeps the UI thread busy never holds up a needle. Each frame it has every part
- * of the picture gather what it shows, then paints it: it draws the nebula small, everything that
- * glows small and blurs that into the bloom, then the ground (nebula, glass and bloom in one pass)
+ * of the picture gather what it shows, then paints it: it draws the nebula small, the colour of the
+ * gas's light over the windshield small, everything that glows small and blurs that into the bloom, then the
+ * ground (nebula, glass, bloom and the gas's light in one pass)
  * and over it the worlds, the charts, the bars and the figures.
  */
 internal class Renderer(private val stage: Stage, private val telemetry: Telemetry, private val resources: Resources) : GLSurfaceView.Renderer, AutoCloseable {
     private lateinit var square: Square
     private lateinit var nebula: Program
+    private lateinit var dye: Program
     private lateinit var blend: Program
     private lateinit var ground: Program
+    private lateinit var openGround: Program
     private lateinit var waking: Program
     private lateinit var down: Program
     private lateinit var up: Program
@@ -50,6 +59,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private lateinit var glowHalf: Target
     private lateinit var glowQuarter: Target
     private lateinit var glowBack: Target
+    private lateinit var dyed: Target
     private lateinit var under: Target
     private lateinit var coronaLight: Target
     private lateinit var dialFace: Target
@@ -67,6 +77,18 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private var atlas: Atlas? = null
     private var width = 1280
     private var height = 800
+
+    /** When the nebula was last made, by the frame's clock. */
+    private var skyAt = 0.0
+
+    /** The state of the gas that [dyed] shows. */
+    private var dyedOf = -1L
+
+    /** How many rows of [dyed] the windshield takes: down to just under the top of the glass, or where no glass stands, as far as the gas has fine light. */
+    private var sill = 0
+
+    /** Whether a pane hides where the windshield ends. Where none does, its light fades into the one below. */
+    private var sillHidden = false
 
     /** The view the motes' shade was last made for. */
     private var shaded: View? = null
@@ -93,11 +115,15 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     private val console = Console(frame)
 
     override fun onSurfaceCreated(unused: GL10?, config: EGLConfig?) {
+        // The gas works on all four cores, and the picture must not wait for one.
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
         square = Square()
         nebula = Program("nebula", TARGET_VERTEX, NEBULA)
-        blend = Program("blend", TARGET_VERTEX, BLEND)
+        dye = Program("dye", BENT_VERTEX, DYE)
+        blend = Program("blend", BENT_VERTEX, BLEND)
         ground = Program("ground", SCREEN_VERTEX, GROUND)
-        waking = Program("waking", SCREEN_VERTEX, WAKING)
+        openGround = Program("open ground", BENT_SCREEN_VERTEX, OPEN_GROUND)
+        waking = Program("waking", BENT_SCREEN_VERTEX, WAKING)
         down = Program("bloom down", TARGET_VERTEX, BLOOM_DOWN)
         up = Program("bloom up", TARGET_VERTEX, BLOOM_UP)
         corona = Program("corona", TARGET_VERTEX, CORONA)
@@ -122,6 +148,7 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         glowHalf = Target(160, 100)
         glowQuarter = Target(80, 50)
         glowBack = Target(160, 100)
+        dyed = Target(DYE_WIDE, DYE_HIGH, alpha = true)
         under = Target(320, 200, alpha = true)
         coronaLight = Target(ECLIPSE_WIDE / 2, ECLIPSE_WIDE / 2)
         dialFace = Target(ECLIPSE_WIDE, ECLIPSE_WIDE)
@@ -274,12 +301,20 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         // Counted from when the view came up, so a float keeps it fine; it starts over, with a jump, only after eight hours in one view.
         val t = ((frame.clock - frame.shownAt) % 28_800.0).toFloat()
         glass.keep(width, height, frame.set.panes, if (full) frame.hush.words else emptyList())
+        val glassTop = if (full) frame.set.panes.minOfOrNull { sillOver(it) } else null
+        sill = glassTop ?: (DYE_HIGH / 2)
+        sillHidden = glassTop != null
         val light = loadColor(frame.energy)
         val shine = if (full) (.40f + .75f * frame.energy) * power else .12f
 
         GLES30.glDisable(GLES30.GL_BLEND)
-        if (wholeSky || !full || frame.count % 2 == 0) nebula(power, t, sun)
-        if (wholeSky || frame.count % 2 == 1) for (placed in frame.set.nodes) if (placed.node is Eclipse) corona(placed.node, placed.at, power, t)
+        // What drifts slowly or is all blur is drawn every other frame, by turns, so no frame has it all to do.
+        val even = wholeSky || !full || frame.count % 2 == 0
+        val odd = wholeSky || frame.count % 2 == 1
+        // The nebula is made anew only every fourth frame, and glides along with the gas meanwhile.
+        if (wholeSky || !full || frame.count % 4 == 0) nebula(power, t, sun)
+        if (odd) for (placed in frame.set.nodes) if (placed.node is Eclipse) corona(placed.node, placed.at, power, t)
+        if (wholeSky || dyedOf != gas.state) dye()
         wholeSky = false
 
         // Everything that glows, small, then blurred down and back up its ladder.
@@ -287,15 +322,16 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         GLES30.glEnable(GLES30.GL_BLEND)
         scene(pass = 1f, power, since, t, sun)
         GLES30.glDisable(GLES30.GL_BLEND)
-        step(glow, glowHalf)
-        step(glowHalf, glowQuarter)
-        climb(glowQuarter, glowHalf, glowBack, wide = .95f, keep = .75f)
+        if (even) {
+            step(glow, glowHalf)
+            step(glowHalf, glowQuarter)
+            climb(glowQuarter, glowHalf, glowBack, wide = .95f, keep = .75f)
+        }
 
         // The light's front, running out from the star as the view comes up.
         val wave = if (since * FRONT > 2_400f) 99_999f else since * FRONT
         // Each hour another front runs out, slower and over the glass that already stands.
         val hourly = ((frame.clock - windshield.struckAt) * FRONT * .6f).toFloat()
-        val heart = if (full) frame.starY else 420f
         under.begin()
         blend.use()
         blend.texture("u_nebula", 0, sky.texture)
@@ -303,36 +339,58 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         blend.texture("u_shade", 2, glass.shade)
         blend.texture("u_near", 3, glow.texture)
         gas.ink(blend, 4)
-        blend.set("u_front", music.fronts)
-        blend.set("u_thump", music.thump)
+        val end = sill / DYE_HIGH.toFloat()
+        blend.set("u_fade", end - if (sillHidden) .0001f else SILL_FADE, end)
         blend.set("u_shift", frame.set.shiftX / WIDE, frame.set.shiftY / HIGH)
-        blend.set("u_star", STAR_X, heart)
         blend.set("u_light", light.red * shine, light.green * shine, light.blue * shine)
         blend.set("u_wave", if (wave > 9_999f && full && hourly < 1_600f) hourly else wave)
-        square.draw()
+        bent(blend)
 
         // The screen.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, width, height)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-        val base = if (wave > 9_999f) ground else waking
-        base.use()
-        base.texture("u_under", 0, under.texture)
-        base.texture("u_map", 1, glass.texture)
-        base.set("u_shift", frame.set.shiftX / WIDE, frame.set.shiftY / HIGH)
-        // The alpha it is multiplied by was stored at three fifths.
-        base.set("u_light", light.red * shine / .6f, light.green * shine / .6f, light.blue * shine / .6f)
-        if (base === waking) {
-            base.set("u_star", STAR_X, heart)
-            base.set("u_wave", wave)
+        val rows = height * sill / DYE_HIGH
+        if (wave > 9_999f) {
+            GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+            GLES30.glScissor(0, height - rows, width, rows)
+            ground(openGround, light, shine, wave)
+            GLES30.glScissor(0, 0, width, height - rows)
+            ground(ground, light, shine, wave)
+            GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        } else {
+            ground(waking, light, shine, wave)
         }
-        square.draw()
         GLES30.glEnable(GLES30.GL_BLEND)
         scene(pass = 0f, power, since, t, sun)
     }
 
+    /** The row of [dyed] just under the top edge of the glass [pane], where the pane hides the seam. It is even, so it falls between two rows of [under] too. */
+    private fun sillOver(pane: Rect): Int = (((pane.top + frame.set.shiftY + 8f) / HIGH * DYE_HIGH / 2).toInt() * 2).coerceIn(0, DYE_HIGH)
+
+    /** Lays the ground [base] on the screen: the star's [light] at its [shine], and the front that has come [wave] far. */
+    private fun ground(base: Program, light: Color, shine: Float, wave: Float) {
+        base.use()
+        base.texture("u_under", 0, under.texture)
+        base.texture("u_map", 1, glass.texture)
+        base.texture("u_dye", 2, dyed.texture)
+        base.set("u_shift", frame.set.shiftX / WIDE, frame.set.shiftY / HIGH)
+        // The alpha it is multiplied by was stored at three fifths.
+        base.set("u_light", light.red * shine / .6f, light.green * shine / .6f, light.blue * shine / .6f)
+        if (base === waking) {
+            base.set("u_wave", wave)
+        }
+        if (base === ground) {
+            square.draw()
+        } else {
+            gas.folds(base, 3)
+            bent(base)
+        }
+    }
+
     private fun nebula(power: Float, t: Float, sun: Sun) {
         sky.begin()
+        skyAt = frame.clock
         nebula.use()
         nebula.texture("u_noise", 0, noise)
         gas.drift(nebula, 1)
@@ -383,6 +441,34 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
         corona.set("u_core", worlds.cores)
         corona.set("u_n", worlds.coreCount)
         square.draw()
+    }
+
+    /** Draws the colour of the light the gas carries over the windshield, and a row more for the last one to blend into. */
+    private fun dye() {
+        dyed.begin()
+        GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+        GLES30.glScissor(0, 0, DYE_WIDE, sill + 1)
+        dye.use()
+        dye.texture("u_nebula", 0, sky.texture)
+        dye.texture("u_shade", 1, glass.shade)
+        gas.ink(dye, 2)
+        dyedOf = gas.state
+        dye.set("u_shift", frame.set.shiftX / WIDE, frame.set.shiftY / HIGH)
+        // Behind a pane it goes on past the end, so the last row has its like to blend into.
+        val end = if (sillHidden) 2f else sill / DYE_HIGH.toFloat()
+        dye.set("u_fade", end - SILL_FADE, end)
+        bent(dye)
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+    }
+
+    /** Draws the whole target with [program], bent as the drums bend the sky. */
+    private fun bent(program: Program) {
+        gas.speed(program, 7)
+        program.set("u_since", (frame.clock - skyAt).toFloat().coerceIn(0f, .1f), gas.since)
+        program.set("u_front", music.fronts)
+        program.set("u_thump", music.thump)
+        program.set("u_star", STAR_X, frame.heartY)
+        square.strips(BENT_WIDE, BENT_HIGH)
     }
 
     private fun step(from: Target, to: Target) {
@@ -528,6 +614,9 @@ internal class Renderer(private val stage: Stage, private val telemetry: Telemet
     }
 
     private companion object {
+        /** Over how much of the screen's height the fine light fades where no pane hides its end. */
+        const val SILL_FADE = .12f
+
         /** How many motes wander the open sky whatever plays, and how far down they are seen, in design pixels: to the console's glass. */
         const val WANDERING = 1_100
         const val MOTES_FLOOR = 346f

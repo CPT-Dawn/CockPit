@@ -118,6 +118,12 @@ internal class Square {
         GLES30.glBindVertexArray(vao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
     }
+
+    /** Draws [high] strips of [wide] squares each, whose corners the program places by their numbers. */
+    fun strips(wide: Int, high: Int) {
+        GLES30.glBindVertexArray(vao)
+        GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLE_STRIP, 0, 2 * (wide + 1), high)
+    }
 }
 
 private fun floats(values: FloatArray): FloatBuffer =

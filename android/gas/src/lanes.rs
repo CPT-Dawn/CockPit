@@ -1,4 +1,4 @@
-//! Four floats worked on as one, which is what the tablet's cores do best.
+//! Four floats worked on as one, or eight whole numbers, which is what the tablet's cores do best.
 //!
 //! Its cores run instructions strictly in turn, so a loop is fast only when the next four floats are
 //! started while the last four are still under way. The compiler does not see to that by itself in
@@ -122,16 +122,6 @@ impl Four {
         return Four(self.0.map(inverse_root));
     }
 
-    /// The eight of this and `other` by turns: one of this, one of that.
-    #[inline(always)]
-    pub fn zip(self, other: Four) -> (Four, Four) {
-        let (a, b) = (self.floats(), other.floats());
-        (
-            Four::new([a[0], b[0], a[1], b[1]]),
-            Four::new([a[2], b[2], a[3], b[3]]),
-        )
-    }
-
     /// Each with what is past the point cut off, as a float still: none is below zero.
     #[inline(always)]
     pub fn floor(self) -> Four {
@@ -215,6 +205,299 @@ fn whole_float(half: u16) -> f32 {
         (size << 13) + (112 << 23)
     };
     f32::from_bits(seen | u32::from(half & 0x8000) << 16)
+}
+
+/// A share from 0 to 1 as a whole number, 16,383 being all of it: how thick the light lies in a cell.
+///
+/// Eight of these go through an instruction where only four floats do, and they need no unpacking.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(transparent)]
+pub struct One(i16);
+
+impl One {
+    pub const NONE: One = One(0);
+    pub const ALL: One = One(16_383);
+
+    pub fn float(self) -> f32 {
+        f32::from(self.0) * (1.0 / 16_383.0)
+    }
+
+    pub const fn whole(self) -> i16 {
+        self.0
+    }
+}
+
+impl From<f32> for One {
+    fn from(share: f32) -> One {
+        One((share.clamp(0.0, 1.0) * 16_383.0 + 0.5) as i16)
+    }
+}
+
+/// Eight whole numbers of 16 bits, neighbours in a row. A sum too large for one stays at the largest there is.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Eight(Wholes);
+
+#[cfg(target_arch = "aarch64")]
+type Wholes = neon::int16x8_t;
+
+#[cfg(not(target_arch = "aarch64"))]
+type Wholes = [i16; 8];
+
+/// As `lanes`, for eight whole numbers.
+macro_rules! wholes {
+    ($(#[$doc:meta])* $name:ident, $neon:ident, $plain:expr) => {
+        $(#[$doc])*
+        #[inline(always)]
+        pub fn $name(self, other: Eight) -> Eight {
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: every 64 bit ARM core has NEON.
+            return Eight(unsafe { neon::$neon(self.0, other.0) });
+            #[cfg(not(target_arch = "aarch64"))]
+            return Eight(std::array::from_fn(|i| $plain(self.0[i], other.0[i])));
+        }
+    };
+}
+
+impl Eight {
+    wholes!(
+        /// The sum of each two.
+        plus,
+        vqaddq_s16,
+        i16::saturating_add
+    );
+    wholes!(
+        /// What is left of each when the other is taken off.
+        less,
+        vqsubq_s16,
+        i16::saturating_sub
+    );
+    wholes!(
+        /// The smaller of each two.
+        least,
+        vminq_s16,
+        i16::min
+    );
+    wholes!(
+        /// The larger of each two.
+        most,
+        vmaxq_s16,
+        i16::max
+    );
+    wholes!(
+        /// The product of each two over 32,768, to the nearest.
+        part,
+        vqrdmulhq_s16,
+        |a: i16, b: i16| { ((i32::from(a) * i32::from(b) + (1 << 14)) >> 15).min(32_767) as i16 }
+    );
+    wholes!(
+        /// The product of each two over 32,768, rounded down.
+        under,
+        vqdmulhq_s16,
+        |a: i16, b: i16| { ((i32::from(a) * i32::from(b)) >> 15).min(32_767) as i16 }
+    );
+
+    #[inline(always)]
+    pub fn all(whole: i16) -> Eight {
+        Eight::new([whole; 8])
+    }
+
+    #[inline(always)]
+    pub fn new(wholes: [i16; 8]) -> Eight {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: every 64 bit ARM core has NEON, and there are eight to read.
+        return Eight(unsafe { neon::vld1q_s16(wholes.as_ptr()) });
+        #[cfg(not(target_arch = "aarch64"))]
+        return Eight(wholes);
+    }
+
+    #[inline(always)]
+    pub fn wholes(self) -> [i16; 8] {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: it is eight whole numbers either way.
+        return unsafe { std::mem::transmute::<Wholes, [i16; 8]>(self.0) };
+        #[cfg(not(target_arch = "aarch64"))]
+        return self.0;
+    }
+
+    /// The eight of `from` that start at `i`.
+    #[inline(always)]
+    pub fn load(from: &[One], i: usize) -> Eight {
+        let eight: &[One; 8] = from[i..i + 8].try_into().expect("eight of them");
+        Eight::new(eight.map(|one| one.0))
+    }
+
+    #[inline(always)]
+    pub fn store(self, to: &mut [One], i: usize) {
+        let to: &mut [One; 8] = (&mut to[i..i + 8]).try_into().expect("eight of them");
+        *to = self.wholes().map(One);
+    }
+
+    /// The four of `from` that start at `i`, and the four that start at `j`.
+    ///
+    /// # Safety
+    /// All eight must be within `from`.
+    #[inline(always)]
+    pub unsafe fn fours(from: &[One], i: usize, j: usize) -> Eight {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: the caller vouches for the places, and every 64 bit ARM core has NEON.
+        return unsafe {
+            let from = from.as_ptr().cast::<i16>();
+            Eight(neon::vcombine_s16(
+                neon::vld1_s16(from.add(i)),
+                neon::vld1_s16(from.add(j)),
+            ))
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        return Eight(std::array::from_fn(|k| {
+            from[if k < 4 { i + k } else { j + k - 4 }].0
+        }));
+    }
+
+    /// What lies at each of eight `places` of `from`, and what lies next to it.
+    ///
+    /// # Safety
+    /// Each place and the one after it must be within `from`.
+    #[inline(always)]
+    pub unsafe fn pairs(from: &[One], places: [[i32; 4]; 2]) -> (Eight, Eight) {
+        #[cfg(target_arch = "aarch64")]
+        // Two side by side are one word, so each pair is fetched at once.
+        // SAFETY: the caller vouches for the places, a word need not lie even, and every 64 bit ARM core has NEON.
+        return unsafe {
+            let from = from.as_ptr();
+            let word = |place: i32| from.add(place as usize).cast::<u32>();
+            let [first, second] = places.map(|[a, b, c, d]| {
+                let words = neon::vld1q_dup_u32(word(a));
+                let words = neon::vld1q_lane_u32::<1>(word(b), words);
+                let words = neon::vld1q_lane_u32::<2>(word(c), words);
+                let words = neon::vld1q_lane_u32::<3>(word(d), words);
+                neon::vreinterpretq_s16_u32(words)
+            });
+            (
+                Eight(neon::vuzp1q_s16(first, second)),
+                Eight(neon::vuzp2q_s16(first, second)),
+            )
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let at = |on: usize| {
+                Eight(std::array::from_fn(|k| {
+                    from[places[k / 4][k % 4] as usize + on].0
+                }))
+            };
+            (at(0), at(1))
+        }
+    }
+
+    /// Twice each.
+    #[inline(always)]
+    pub fn twice(self) -> Eight {
+        self.plus(self)
+    }
+
+    /// Eight times each.
+    #[inline(always)]
+    pub fn eightfold(self) -> Eight {
+        self.twice().twice().twice()
+    }
+
+    /// The way from this to `other`, a `share` of it gone, of which 16,384 is all.
+    #[inline(always)]
+    pub fn toward(self, other: Eight, share: Eight) -> Eight {
+        self.plus(other.less(self).twice().part(share))
+    }
+
+    /// The eight as two times four floats.
+    #[inline(always)]
+    pub fn times(self, other: Eight) -> [Four; 2] {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: every 64 bit ARM core has NEON.
+        return unsafe {
+            [
+                Four(neon::vcvtq_f32_s32(neon::vmull_s16(
+                    neon::vget_low_s16(self.0),
+                    neon::vget_low_s16(other.0),
+                ))),
+                Four(neon::vcvtq_f32_s32(neon::vmull_high_s16(self.0, other.0))),
+            ]
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        return [0, 4].map(|at| {
+            Four(std::array::from_fn(|k| {
+                (i32::from(self.0[at + k]) * i32::from(other.0[at + k])) as f32
+            }))
+        });
+    }
+
+    /// Four floats, each rounded to the nearest whole number and laid four times side by side: the first two, and the last two.
+    #[inline(always)]
+    pub fn spread(four: Four) -> [Eight; 2] {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: every 64 bit ARM core has NEON.
+        return unsafe {
+            let once = neon::vqmovn_s32(neon::vcvtnq_s32_f32(four.0));
+            let once = neon::vcombine_s16(once, once);
+            let twice = neon::vzip1q_s16(once, once);
+            [
+                Eight(neon::vzip1q_s16(twice, twice)),
+                Eight(neon::vzip2q_s16(twice, twice)),
+            ]
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let once = four.0.map(|x| x.round_ties_even() as i16);
+            [0, 2].map(|at| Eight(std::array::from_fn(|k| once[at + k / 4])))
+        }
+    }
+}
+
+impl Four {
+    /// These and `other` as whole numbers, rounded to the nearest.
+    #[inline(always)]
+    pub fn eight(self, other: Four) -> Eight {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: every 64 bit ARM core has NEON.
+        return unsafe {
+            Eight(neon::vcombine_s16(
+                neon::vqmovn_s32(neon::vcvtnq_s32_f32(self.0)),
+                neon::vqmovn_s32(neon::vcvtnq_s32_f32(other.0)),
+            ))
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        return Eight(std::array::from_fn(|k| {
+            (if k < 4 { self.0[k] } else { other.0[k - 4] }).round_ties_even() as i16
+        }));
+    }
+
+    /// The square root of each, good to two figures and a half, for more than 0.
+    #[inline(always)]
+    pub fn rough_root(self) -> Four {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: every 64 bit ARM core has NEON.
+        return Four(unsafe { neon::vmulq_f32(self.0, neon::vrsqrteq_f32(self.0)) });
+        #[cfg(not(target_arch = "aarch64"))]
+        return Four(self.0.map(f32::sqrt));
+    }
+
+    /// How far each lies from 0.
+    #[inline(always)]
+    pub fn abs(self) -> Four {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: every 64 bit ARM core has NEON.
+        return Four(unsafe { neon::vabsq_f32(self.0) });
+        #[cfg(not(target_arch = "aarch64"))]
+        return Four(self.0.map(f32::abs));
+    }
+
+    /// The largest whole number up to each.
+    #[inline(always)]
+    pub fn down(self) -> Four {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: every 64 bit ARM core has NEON.
+        return Four(unsafe { neon::vrndmq_f32(self.0) });
+        #[cfg(not(target_arch = "aarch64"))]
+        return Four(self.0.map(f32::floor));
+    }
 }
 
 impl Default for Four {

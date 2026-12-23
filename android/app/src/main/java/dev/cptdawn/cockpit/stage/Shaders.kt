@@ -24,10 +24,10 @@ vec3 ramp(float f) {
 private const val CORES = """
 uniform vec4 u_core[16];
 uniform float u_n;
-float core(float i) { int k = int(mod(i, u_n)); return u_core[k >> 2][k & 3]; }
+float core(highp float i) { highp int k = int(mod(i, u_n)); return u_core[k >> 2][k & 3]; }
 /** The load at a turn, blended from each core to the next. */
-float around(float turn) {
-  float s = turn * u_n - .5, i = floor(s);
+float around(highp float turn) {
+  highp float s = turn * u_n - .5, i = floor(s);
   return mix(core(i), core(i + 1.), smoothstep(0., 1., s - i));
 }
 """
@@ -64,18 +64,20 @@ void main() {
  * star gives way to the dawn and the Milky Way. It keeps the square root of each colour, so the darks
  * keep their steps.
  */
-internal const val NEBULA = HEAD + RAMP + CORES + """
-in vec2 v;
-uniform sampler2D u_noise, u_drift;
-uniform float u_t, u_energy, u_gpu, u_warm, u_alert, u_standby, u_power;
-uniform vec2 u_star;
-uniform vec3 u_sun, u_pole, u_heart, u_looks;
+internal const val NEBULA = HEAD + "precision mediump float;\n" + RAMP + CORES + """
+in highp vec2 v;
+uniform sampler2D u_noise;
+uniform highp sampler2D u_drift;
+uniform highp float u_t;
+uniform float u_energy, u_gpu, u_warm, u_alert, u_standby, u_power;
+uniform highp vec2 u_star;
+uniform highp vec3 u_sun, u_pole, u_heart, u_looks;
 out vec4 o;
 void main() {
-  vec2 px = v * vec2(1280., 800.);
+  highp vec2 px = v * vec2(1280., 800.);
   // The clouds are read from where the gas dragged them here from, so they swirl as it does.
-  vec2 p = (px + texture(u_drift, v).rg) / 800.;
-  vec2 q = texture(u_noise, p * .33 + vec2(u_t * .0023, -u_t * .0015)).rg - .5;
+  highp vec2 p = (px + texture(u_drift, v).rg) / 800.;
+  highp vec2 q = texture(u_noise, p * .33 + vec2(u_t * .0023, -u_t * .0015)).rg - .5;
   float cloud = texture(u_noise, p * .52 + q * .42 + vec2(-u_t * .0019, u_t * .0012)).r;
   float veil = texture(u_noise, p * .95 + q * .75 + vec2(u_t * .0016, u_t * .0007)).b;
   float mass = texture(u_noise, p * .24 - q * .30 + .31).g;
@@ -90,8 +92,8 @@ void main() {
   float rise0 = smoothstep(-60., 10., u_sun.z);
   if (u_standby < .5) {
     col *= 1.3;
-    vec2 d = px - u_star;
-    float r = length(d), turn = fract(atan(d.x, -d.y) / TAU);
+    highp vec2 d = px - u_star;
+    highp float r = length(d), turn = fract(atan(d.x, -d.y) / TAU);
     float load = around(turn);
     float ray = texture(u_noise, vec2(turn * 2., r * .0016 - u_t * .010)).r * texture(u_noise, vec2(turn * 5. + .2, r * .0024 - u_t * .022)).b;
     vec3 star = mix(ramp(u_energy), ramp(load), .4);
@@ -101,15 +103,15 @@ void main() {
     float low = exp(-abs(px.y - 352.) / 70.);
     col += vec3(.42, .17, .13) * low * u_warm * (.22 + .5 * cloud);
   } else {
-    vec2 d = (px - u_sun.xy) / vec2(1.7, 1.);
-    float r = length(d);
+    highp vec2 d = (px - u_sun.xy) / vec2(1.7, 1.);
+    highp float r = length(d);
     float rise = smoothstep(-90., 12., u_sun.z);
     col *= .55;
     // The Milky Way where it lies tonight: each pixel's direction, and how far that is from the galaxy's plane.
-    vec2 s = vec2(px.x - u_looks.x, u_looks.y - px.y) / u_looks.z;
-    float ss = dot(s, s);
-    vec3 way = vec3(2. * s, 1. - ss) / (1. + ss);
-    float off = dot(way, u_pole);
+    highp vec2 s = vec2(px.x - u_looks.x, u_looks.y - px.y) / u_looks.z;
+    highp float ss = dot(s, s);
+    highp vec3 way = vec3(2. * s, 1. - ss) / (1. + ss);
+    highp float off = dot(way, u_pole);
     float bright = .55 + .45 * dot(way, u_heart);
     float lane = texture(u_noise, p * .9 + q * .3 + .17).g;
     float dust = texture(u_noise, p * 2.3 + .4).b;
@@ -128,9 +130,10 @@ void main() {
 
 /** One step down the bloom's ladder: half the size, each pixel five taps of the one above. */
 internal const val BLOOM_DOWN = HEAD + """
-in vec2 v;
+precision mediump float;
+in highp vec2 v;
 uniform sampler2D u_from;
-uniform vec2 u_texel;
+uniform highp vec2 u_texel;
 out vec4 o;
 void main() {
   vec3 c = texture(u_from, v).rgb * 4.;
@@ -142,9 +145,10 @@ void main() {
 
 /** One step back up: the wide blur from below, softened, over this step's own. */
 internal const val BLOOM_UP = HEAD + """
-in vec2 v;
+precision mediump float;
+in highp vec2 v;
 uniform sampler2D u_from, u_own;
-uniform vec2 u_texel;
+uniform highp vec2 u_texel;
 uniform float u_wide, u_keep;
 out vec4 o;
 void main() {
@@ -156,55 +160,126 @@ void main() {
 }
 """
 
+/** How many squares the sky is cut into to bend it, across and down. */
+internal const val BENT_WIDE = 64
+internal const val BENT_HIGH = 40
+
+/**
+ * The sky as the drums bend it, for every pass that shows it, so its layers stay together. The bend is
+ * smooth, so it is worked out at the corners of [BENT_WIDE] by [BENT_HIGH] squares and not at each pixel.
+ * Drawn as that many strips, one a row, with no attributes.
+ */
+private const val BENT = """
+/** How fast the gas goes at the corners of the squares, in design pixels a second. */
+uniform highp sampler2D u_speed;
+/** How old the nebula and the gas's light are that this pass shows, in seconds. */
+uniform vec2 u_since;
+uniform vec2 u_star;
+uniform float u_thump;
+/** The fronts the drums sent out: where from, how far out, and how far they shift the sky, in design pixels. */
+uniform vec4 u_front[3];
+/** The place on the target, where on the nebula and on the gas's light it looks, all from 0 to 1, and how far it lies from the star. */
+out vec2 v, v_sky, v_gas, v_off;
+/** What a front lifts at a place r from its middle: a crest with a trough before and behind it. */
+vec2 lifted(vec4 front, vec2 px) {
+  vec2 d = px - front.xy;
+  float r = length(d) + 1., w = (r - front.z) * .019;
+  return d / r * front.w * w * exp(-w * w);
+}
+void main() {
+  v = vec2(gl_VertexID >> 1, gl_InstanceID + (gl_VertexID & 1)) / vec2($BENT_WIDE., $BENT_HIGH.);
+  vec2 px = v * vec2(1280., 800.);
+  v_off = px - u_star;
+  // The drums bend the whole sky: the fronts as they pass, and round the star the cone's own swing.
+  vec2 bend = lifted(u_front[0], px) + lifted(u_front[1], px) + lifted(u_front[2], px);
+  bend -= v_off * u_thump * exp(-length(v_off) * .0052) * .011;
+  // Both are a little old and are moved on along the gas's speed, so they glide from frame to frame however seldom they are made anew.
+  vec2 goes = texelFetch(u_speed, ivec2(gl_VertexID >> 1, gl_InstanceID + (gl_VertexID & 1)), 0).rg;
+  // What is very fast turns before it gets there.
+  goes /= 1. + length(goes) * .0012;
+  v_sky = (px + bend - goes * u_since.x) / vec2(1280., 800.);
+  v_gas = (px + bend - goes * u_since.y) / vec2(1280., 800.);
+"""
+
+internal const val BENT_VERTEX = HEAD + BENT + "  gl_Position = vec4(v * 2. - 1., 0., 1.);\n}\n"
+
+/** [BENT_VERTEX] on the screen, whose rows go up. */
+internal const val BENT_SCREEN_VERTEX = HEAD + BENT + "  gl_Position = vec4(v.x * 2. - 1., 1. - v.y * 2., 0., 1.);\n}\n"
+
+/** The glass's thick edge shows what lies further in, as a lens does: how far off, from what its shade holds. */
+private const val LENS = "const vec2 LENS = vec2(.050, .080);\n"
+
+/** What makes the colours of a light the gas carries differ, drawn out: dyes that mix go grey. thick is all three together. */
+private const val DYES = """
+vec3 dyes(vec3 ink, float thick) { return max(ink * 1.75 - thick * .25, 0.); }
+/** How much a dye shows of the clouds behind it, so a deep one is never flat. */
+float clouds(vec3 sky) { return .55 + min(5. * (sky.r + sky.g + sky.b), 1.6); }
+/** How much of it is let show, r pixels from the star: the star's own dial stays clear of it, and it keeps further off words than the clouds do, so the shade counts twice for it. */
+float shown(float r, vec4 shade) { return smoothstep(96., 215., r) * shade.r * (1.6 - .5 * shade.g); }
+/** Where, from 0 to 1 down the screen, the finely drawn light goes over into the one drawn small. */
+uniform highp vec2 u_fade;
+/** How much of the light at y is drawn small. */
+float coarse(highp float y) { return clamp((y - u_fade.x) / (u_fade.y - u_fade.x), 0., 1.); }
+"""
+
+/**
+ * The colour of the light the gas carries over the windshield. All of it that is smooth is worked out here, small; how thick
+ * the light lies and how it folds goes on top for each pixel of the screen (see [OPEN_GROUND]), since its threads are what the
+ * eye follows. In the alpha how bright the thickest light is there, a sixth of it; like the nebula it keeps the square root of each colour.
+ */
+internal const val DYE = HEAD + LENS + """
+precision mediump float;
+""" + DYES + """
+in highp vec2 v, v_sky, v_gas, v_off;
+uniform sampler2D u_nebula, u_shade, u_ink;
+uniform highp vec2 u_shift;
+out vec4 o;
+void main() {
+  vec4 shade = texture(u_shade, v - u_shift);
+  highp vec2 lens = (shade.ba - .502) * LENS;
+  vec3 ink = texture(u_ink, v_gas - lens).rgb;
+  float thick = ink.r + ink.g + ink.b;
+  vec3 hue = dyes(ink, thick) / (thick + .004);
+  hue *= .27 + .73 * hue;
+  float most = max(hue.r, max(hue.g, hue.b));
+  vec3 sky = texture(u_nebula, v_sky - lens).rgb;
+  o = vec4(sqrt(min(hue / (most + .004) * shown(length(v_off), shade) * shade.r * (1. - coarse(v.y)), 1.)), min(most * clouds(sky * sky) * (1. / 6.), 1.));
+}
+"""
+
 /**
  * What lies under the glass, drawn small: the nebula dimmed by the glass and its shadow, the bloom
  * of everything that glows (u_glow its wide blur, u_near its own light), and in the alpha how much of the star's light the glass's edges catch
  * there, with the front that crosses the screen as the view lights up. u_shade holds the
  * dimming, the glass's cover and which way its edge bends the nebula. Like the nebula it keeps the square root of each colour.
  */
-internal const val BLEND = HEAD + """
-in vec2 v;
+internal const val BLEND = HEAD + LENS + """
+precision mediump float;
+""" + DYES + """
+in highp vec2 v, v_sky, v_gas, v_off;
 uniform sampler2D u_nebula, u_glow, u_shade, u_near, u_ink;
-uniform vec2 u_shift, u_star;
+uniform highp vec2 u_shift;
 uniform vec3 u_light;
-uniform float u_wave, u_thump;
-/** The fronts the drums sent out: where from, how far out, and how far they shift the sky, in design pixels. */
-uniform vec4 u_front[3];
+uniform highp float u_wave;
 out vec4 o;
-/** What each front lifts at a place r from its middle: a crest with a trough before and behind it. */
-vec2 bent(vec4 front, vec2 px) {
-  vec2 d = px - front.xy;
-  float r = length(d) + 1., w = (r - front.z) * .019;
-  return d / r * front.w * w * exp(-w * w);
-}
 void main() {
-  vec2 px = v * vec2(1280., 800.);
   vec4 shade = texture(u_shade, v - u_shift);
-  vec2 d = px - u_star;
-  float r = length(d);
-  // The drums bend the whole sky: the fronts as they pass, and round the star the cone's own swing.
-  vec2 bend = bent(u_front[0], px) + bent(u_front[1], px) + bent(u_front[2], px);
-  bend -= d * u_thump * exp(-r * .0052) * .011;
-  // The glass's thick edge shows what lies further in, as a lens does.
-  vec2 at = v - (shade.ba - .502) * vec2(.050, .080) + bend / vec2(1280., 800.);
-  vec3 sky = texture(u_nebula, at).rgb;
+  highp float r = length(v_off);
+  highp vec2 lens = (shade.ba - .502) * LENS;
+  vec3 sky = texture(u_nebula, v_sky - lens).rgb;
   sky *= sky;
-  // The light the gas carries, as a liquid would show it: its folds catch the star's light on the side that faces it.
-  vec3 ink = texture(u_ink, at).rgb;
+  // Where the gas is lit it covers the sky behind it. Its light over the windshield is a layer of its own
+  // (see [DYE]); below, glass or the planet leaves little of its threads to see, so it is laid on here.
+  vec3 ink = texture(u_ink, v_gas - lens).rgb;
   float thick = ink.r + ink.g + ink.b;
-  vec3 beside = texture(u_ink, at + vec2(.0045, 0.)).rgb, under = texture(u_ink, at + vec2(0., .0072)).rgb;
-  vec2 slope = vec2(beside.r + beside.g + beside.b, under.r + under.g + under.b) - thick;
-  float gloss = dot(slope, d / (r + 40.)), fold = dot(slope, slope);
-  // Dyes that mix go grey: what makes them differ is drawn out again.
-  ink = max(ink * 1.75 - thick * .25, 0.);
-  // Clouds show through the dye, so a deep one is never flat, and its edges stand out dark or bright as they lie to the star.
-  float cloud = min(5. * (sky.r + sky.g + sky.b), 1.6);
-  ink *= (.16 + ink * 1.1) * (.55 + cloud) * clamp(1. - gloss * 4.6, .30, 2.8) * (1. + 4. * min(fold, .16));
-  // Bright, but it keeps its colour, and the star's own dial stays clear of it.
-  // It keeps further off words than the clouds do: the shade counts twice for it.
-  ink *= smoothstep(96., 215., r) * shade.r * (1.6 - .5 * shade.g) / (1. + .95 * max(ink.r, max(ink.g, ink.b)));
-  // Where the gas is lit it covers the sky behind it.
-  sky = sky * (1. - .6 * min(thick, 1.)) + ink;
+  float cloud = clouds(sky);
+  sky *= 1. - .6 * min(thick, 1.);
+  float rest = coarse(v.y);
+  if (rest > 0.) {
+    ink = dyes(ink, thick);
+    ink *= (.16 + ink * 1.1) * cloud;
+    sky += ink * rest * shown(r, shade) / (1. + .95 * max(ink.r, max(ink.g, ink.b)));
+  }
   float lit = 1. / (1. + r * r * .0000062);
   float wave = exp(-abs(r - u_wave) * .022) * step(r, u_wave + 40.);
   vec3 col = sky * shade.r + u_light * (lit * shade.g * .030 + wave * .05);
@@ -233,9 +308,29 @@ void main() {
 }
 """
 
+/** The ground of the windshield: [GROUND] with the gas's light, a layer of its own, over it. */
+internal const val OPEN_GROUND = HEAD + """
+precision mediump float;
+in highp vec2 v, v_gas;
+uniform sampler2D u_under, u_map, u_dye, u_folds;
+uniform highp vec2 u_shift;
+uniform vec3 u_light;
+out vec4 o;
+void main() {
+  vec4 under = texture(u_under, v);
+  vec4 map = texture(u_map, v - u_shift);
+  // How bright the gas's light looks here, up to 6, and what the tint makes of it: bright, but it keeps its colour.
+  vec4 dye = texture(u_dye, v);
+  float fold = texture(u_folds, vec2(v_gas.x, v_gas.y * 2.)).r;
+  float light = fold * fold * dye.a * 36.;
+  light /= 1. + .95 * light;
+  o = vec4(under.rgb * under.rgb + dye.rgb * dye.rgb * light + map.rgb - .00784 + u_light * (map.a * under.a), 1.);
+}
+"""
+
 internal const val WAKING = HEAD + """
-in vec2 v;
-uniform sampler2D u_under, u_map;
+in vec2 v, v_gas;
+uniform sampler2D u_under, u_map, u_dye, u_folds;
 uniform vec2 u_shift, u_star;
 uniform vec3 u_light;
 uniform float u_wave;
@@ -244,7 +339,12 @@ void main() {
   vec4 under = texture(u_under, v);
   vec4 map = texture(u_map, v - u_shift);
   float there = smoothstep(0., 60., u_wave - length(v * vec2(1280., 800.) - u_star));
-  o = vec4(under.rgb * under.rgb + (map.rgb - .00784 + u_light * (map.a * under.a)) * there, 1.);
+  vec4 dye = texture(u_dye, v);
+  float fold = texture(u_folds, vec2(v_gas.x, v_gas.y * 2.)).r;
+  float light = fold * fold * dye.a * 36.;
+  light /= 1. + .95 * light;
+  // The tint reaches down to the sill, and nothing past it.
+  o = vec4(under.rgb * under.rgb + dye.rgb * dye.rgb * light + (map.rgb - .00784 + u_light * (map.a * under.a)) * there, 1.);
 }
 """
 
@@ -253,24 +353,25 @@ void main() {
  * broad streamers that drift and fold, and fine filaments through them, longest over the busy cores.
  * Its light cools from the load's colour to violet as it leaves.
  */
-internal const val CORONA = HEAD + RAMP + CORES + """
-in vec2 v;
+internal const val CORONA = HEAD + "precision mediump float;\n" + RAMP + CORES + """
+in highp vec2 v;
 uniform sampler2D u_noise;
-uniform float u_t, u_load, u_disc, u_outer, u_power, u_breath, u_wide;
-uniform vec2 u_ring;
+uniform highp float u_t, u_disc, u_outer, u_wide;
+uniform float u_load, u_power, u_breath;
+uniform highp vec2 u_ring;
 out vec4 o;
 void main() {
-  vec2 p = (v - .5) * u_wide;
-  float r = length(p);
-  float turn = fract(atan(p.x, -p.y) / TAU);
+  highp vec2 p = (v - .5) * u_wide;
+  highp float r = length(p);
+  highp float turn = fract(atan(p.x, -p.y) / TAU);
   float near = around(turn);
-  float h = max(r - u_disc, 0.);
+  highp float h = max(r - u_disc, 0.);
   float broad = textureLod(u_noise, vec2(turn + u_t * .0011, h * .0007 - u_t * .0042), 0.).r;
   float fold = textureLod(u_noise, vec2(turn * 3. - u_t * .0017, h * .0021 - u_t * .013), 0.).b;
   float thread = textureLod(u_noise, vec2(turn * 8. + broad * .22, h * .0042 - u_t * .031), 0.).r;
   float reach = 12. + 58. * broad * broad + 52. * near + 10. * u_load;
   float streams = exp(-h / reach) * (.16 + 1.5 * fold * (.35 + thread)) * smoothstep(.12, .75, broad + .5 * near);
-  float threads = exp(-h / (reach * 1.35)) * pow(thread, 3.) * fold * 2.6;
+  float threads = exp(-h / (reach * 1.35)) * thread * thread * thread * fold * 2.6;
   // The whole star has one temper, and each core tints its own stretch of it.
   vec3 hot = mix(ramp(u_load), ramp(near), .42);
   vec3 cool = mix(hot, vec3(.42, .36, 1.), smoothstep(14., 82., h) * .62);

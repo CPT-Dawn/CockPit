@@ -69,6 +69,9 @@ internal class Frame(val telemetry: Telemetry) {
     /** The star's height on the screen, from where Compose put the eclipse. */
     var starY = 168f
 
+    /** How far down the light comes from that the gas catches: the star, or on Standby the middle of the sky over the planet. */
+    val heartY: Float get() = if (full) starY else 420f
+
     val random = Random(11L)
     val hush = Hush()
 

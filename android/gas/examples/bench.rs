@@ -8,30 +8,26 @@ fn main() {
         .skip(1)
         .filter_map(|a| a.parse().ok())
         .collect();
-    for (wide, high, broad) in [
-        (192, 120, 1),
-        (224, 140, 1),
-        (256, 160, 1),
-        (192, 120, 2),
-        (224, 140, 2),
-        (256, 160, 2),
-        (320, 200, 2),
-    ] {
-        if !asked.is_empty() && !(asked.contains(&wide) && asked.contains(&broad)) {
+    for (wide, high) in [(192, 120), (224, 140), (256, 160), (288, 180), (320, 200)] {
+        if !asked.is_empty() && !asked.contains(&wide) {
             continue;
         }
-        let mut gas = Gas::new(wide, high, broad);
+        let mut gas = Gas::new(wide, high);
+        gas.star(640.0, 170.0);
+        let (finely, high_too) = gas.fine_size();
+        let mut folds = vec![0; finely * high_too];
         gas.bodies(&[330.0, 300.0, 78.0, 950.0, 300.0, 78.0]);
         gas.wander(1_800);
         let mut drift = vec![0; wide * high];
+        let mut speed = vec![0; 65 * 41];
         let mut ink = vec![0; wide * high];
         let mut motes = vec![0; MOST_MOTES * MOTE_WORDS];
         let mut parts = [const { Vec::new() }; 4];
         for step in 0..STEPS {
             let turn = step as f32 * 0.21;
             let start = Instant::now();
-            // About what a loud bar of music tells it in a frame.
-            for i in 0..16 {
+            // About what a loud bar of music tells it in the two frames a step takes.
+            for i in 0..32 {
                 let way = i as f32 * 0.393;
                 gas.push(
                     640.0 + way.cos() * 142.0,
@@ -42,9 +38,9 @@ fn main() {
                     [0.02, 0.03, 0.04],
                 );
             }
-            for i in 0..4 {
+            for i in 0..8 {
                 gas.push(
-                    200.0 + 250.0 * i as f32,
+                    200.0 + 125.0 * i as f32,
                     560.0,
                     turn.cos() * 90.0,
                     -120.0,
@@ -72,9 +68,9 @@ fn main() {
                 color: [1.0, 0.6, 0.3],
             });
             let told = Instant::now();
-            gas.step(1.0 / 60.0);
+            gas.step(1.0 / 30.0);
             let stepped = Instant::now();
-            let shown = gas.pack(&mut drift, &mut ink, &mut motes);
+            let shown = gas.pack(&mut drift, &mut speed, &mut ink, &mut folds, &mut motes);
             let packed = Instant::now();
             assert!(shown <= MOST_MOTES);
             for (part, took) in parts.iter_mut().zip([
@@ -92,7 +88,7 @@ fn main() {
             (times[times.len() / 2], times[times.len() * 95 / 100])
         });
         println!(
-            "{wide} x {high} over {broad}: {:.2} ms at the middle, {:.2} at 95 % (told {:.2}, step {:.2}, pack {:.2}), leak {:.4}",
+            "{wide} x {high}: {:.2} ms at the middle, {:.2} at 95 % (told {:.2}, step {:.2}, pack {:.2}), leak {:.4}",
             all.0,
             all.1,
             told.0,
