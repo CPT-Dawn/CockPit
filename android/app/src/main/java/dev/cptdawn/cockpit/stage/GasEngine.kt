@@ -6,16 +6,16 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Runs the [Gas] on a thread of its own, on a core the drawing leaves idle: the drawing thread
+ * Runs the [Gas] on a thread of its own, which shares each step among the cores the drawing leaves idle: the drawing thread
  * [turn]s it once a frame, after it has [tell]ed what pushes the gas, then points its programs at the
- * newest state's [drift] and [ink]. It steps only while frames come, so a resting stage rests it too.
+ * newest state's [drift], [speed], [ink] and [folds]. It steps only while frames come, so a resting stage rests it too.
  *
  * The state passes between the two threads as one of three [Page]s: the gas writes one, the drawing
  * reads another, and the third, the newest whole one, changes hands. So neither ever waits for the
- * other. The light lies on a grid of [wide] by [high] cells, the flow on one [broad] times coarser.
+ * other. The flow lies on a grid of [wide] by [high] cells, and how thick the light is on four times as many each way.
  */
-internal class GasEngine(wide: Int = 256, high: Int = 160, broad: Int = 2) : AutoCloseable {
-    private val gas = Gas(wide, high, broad)
+internal class GasEngine(wide: Int = 320, high: Int = 200) : AutoCloseable {
+    private val gas = Gas(wide, high)
     private val lock = Object()
 
     /** What pushes the gas next, in the order it was told. */
@@ -32,12 +32,10 @@ internal class GasEngine(wide: Int = 256, high: Int = 160, broad: Int = 2) : Aut
     private val newest = AtomicReference(Page(gas))
     private var read = Page(gas)
 
-    private var driftTexture = 0
-    private var inkTexture = 0
-
-    /** The number of the page each texture holds. */
-    private var driftPoured = NONE
-    private var inkPoured = NONE
+    private lateinit var drift: Pool
+    private lateinit var speed: Pool
+    private lateinit var ink: Pool
+    private lateinit var folds: Pool
 
     /** How long ago the state now shown was, in seconds: what draws a mote moves it on by this, so it does not halt between two steps. */
     var since = 0f
@@ -59,7 +57,7 @@ internal class GasEngine(wide: Int = 256, high: Int = 160, broad: Int = 2) : Aut
     fun tell(act: Gas.() -> Unit): Boolean = synchronized(lock) { !closed && told.size < MOST_TOLD && told.add(act) }
 
     /**
-     * Lets [seconds] pass, with [rate] steps in each: 60, 30 or 15. It also takes the newest state there
+     * Lets [seconds] pass, with [rate] steps in each: 30 or 15. It also takes the newest state there
      * is, for the whole frame. Call it once a frame, before anything of the gas is drawn.
      */
     fun turn(seconds: Float, rate: Int) {
@@ -98,7 +96,7 @@ internal class GasEngine(wide: Int = 256, high: Int = 160, broad: Int = 2) : Aut
             acts.clear()
             gas.step(seconds)
             val page = written
-            page.moteCount = gas.pack(page.drift, page.ink, page.motes)
+            page.moteCount = gas.pack(page.drift, page.speed, page.ink, page.folds, page.motes)
             page.made = now
             page.number = ++number
             page.fresh = true
@@ -116,34 +114,53 @@ internal class GasEngine(wide: Int = 256, high: Int = 160, broad: Int = 2) : Aut
 
     /** Makes the textures, in a new drawing context. */
     fun open() {
-        driftTexture = newTexture(GLES30.GL_LINEAR, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RG16F, gas.flowWide, gas.flowHigh)
-        inkTexture = newTexture(GLES30.GL_LINEAR, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGB10_A2, gas.wide, gas.high)
-        driftPoured = NONE
-        inkPoured = NONE
+        drift = Pool(gas.wide, gas.high, GLES30.GL_RG16F, GLES30.GL_RG, GLES30.GL_HALF_FLOAT)
+        speed = Pool(BENT_WIDE + 1, BENT_HIGH + 1, GLES30.GL_RG16F, GLES30.GL_RG, GLES30.GL_HALF_FLOAT)
+        ink = Pool(gas.wide, gas.high, GLES30.GL_RGB10_A2, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_INT_2_10_10_10_REV)
+        folds = Pool(gas.fineWide, gas.fineHigh, GLES30.GL_R8, GLES30.GL_RED, GLES30.GL_UNSIGNED_BYTE)
     }
 
     /** Points [program], which is in use, at the drift on texture [unit]. A new state goes to the GPU the first time a program asks for it. */
-    fun drift(program: Program, unit: Int) {
-        program.texture("u_drift", unit, driftTexture)
-        if (driftPoured == read.number) return
-        GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, gas.flowWide, gas.flowHigh, GLES30.GL_RG, GLES30.GL_HALF_FLOAT, read.drift)
-        driftPoured = read.number
-    }
+    fun drift(program: Program, unit: Int) = drift.show(program, "u_drift", unit, read.drift, read.number)
 
-    /** Points [program], which is in use, at the ink on texture [unit], as [drift] does. */
-    fun ink(program: Program, unit: Int) {
-        program.texture("u_ink", unit, inkTexture)
-        if (inkPoured == read.number) return
-        GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, gas.wide, gas.high, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_INT_2_10_10_10_REV, read.ink)
-        inkPoured = read.number
+    /** The same for how fast the gas goes. */
+    fun speed(program: Program, unit: Int) = speed.show(program, "u_speed", unit, read.speed, read.number)
+
+    /** The same for the light's colour. */
+    fun ink(program: Program, unit: Int) = ink.show(program, "u_ink", unit, read.ink, read.number)
+
+    /** The same for how bright the light looks with its folds, over the upper half of the design. */
+    fun folds(program: Program, unit: Int) = folds.show(program, "u_folds", unit, read.folds, read.number)
+
+    /** A texture of [wide] by [high] texels that a part of the state is poured into. */
+    private class Pool(private val wide: Int, private val high: Int, kept: Int, private val format: Int, private val type: Int) {
+        private val texture = newTexture(GLES30.GL_LINEAR, GLES30.GL_CLAMP_TO_EDGE)
+
+        /** The number of the page it holds. */
+        private var poured = NONE
+
+        init {
+            GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, kept, wide, high)
+        }
+
+        /** Points [name] of [program] at it on texture [unit], once it holds [part] of page [number]. */
+        fun show(program: Program, name: String, unit: Int, part: ByteBuffer, number: Long) {
+            program.texture(name, unit, texture)
+            if (poured == number) return
+            // A row of bytes need not come out at four.
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+            GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, wide, high, format, type, part)
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+            poured = number
+        }
     }
 
     /** One state of the gas, packed as the GPU keeps it. Only the thread that holds it touches it. */
     private class Page(gas: Gas) {
-        val drift = bytes(gas.flowWide * gas.flowHigh * 4)
+        val drift = bytes(gas.wide * gas.high * 4)
+        val speed = bytes((BENT_WIDE + 1) * (BENT_HIGH + 1) * 4)
         val ink = bytes(gas.wide * gas.high * 4)
+        val folds = bytes(gas.fineWide * gas.fineHigh)
         val motes = bytes(Gas.MOST_MOTES * Gas.MOTE_BYTES)
         var moteCount = 0
 

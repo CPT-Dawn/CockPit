@@ -5,12 +5,11 @@ use cockpit_gas::{DRIFT, Gas, INK, MOST_INK};
 /// The size the app runs, and a frame's step.
 const WIDE: usize = 256;
 const HIGH: usize = 160;
-const BROAD: usize = 2;
 const STEP: f32 = 1.0 / 60.0;
 const DARK: [f32; 3] = [0.0; 3];
 
 fn gas() -> Gas {
-    Gas::new(WIDE, HIGH, BROAD)
+    Gas::new(WIDE, HIGH)
 }
 
 fn run(gas: &mut Gas, seconds: f32) {
@@ -76,6 +75,7 @@ fn it_parts_round_a_body() {
 fn a_burst_blows_out_on_every_side() {
     let mut gas = gas();
     gas.burst(640.0, 400.0, 900.0, 120.0);
+    gas.lay(0.0);
     assert!(gas.at(720.0, 400.0, 0) > 0.0 && gas.at(560.0, 400.0, 0) < 0.0);
     assert!(gas.at(640.0, 480.0, 1) > 0.0 && gas.at(640.0, 320.0, 1) < 0.0);
 }
@@ -84,6 +84,7 @@ fn a_burst_blows_out_on_every_side() {
 fn a_well_draws_in_and_round() {
     let mut gas = gas();
     gas.well(640.0, 400.0, 300.0, 500.0, 120.0);
+    gas.lay(0.0);
     assert!(gas.at(700.0, 400.0, 0) < 0.0, "in from the right");
     assert!(
         gas.at(700.0, 400.0, 1) > 0.0,
@@ -96,6 +97,7 @@ fn a_well_draws_in_and_round() {
 fn a_ring_blows_out_and_lights_along_its_line_alone() {
     let mut gas = gas();
     gas.ring(640.0, 400.0, 200.0, 40.0, 800.0, [0.0, 0.5, 0.0]);
+    gas.lay(0.0);
     for (x, y, part, way) in [
         (840.0, 400.0, 0, 1.0),
         (440.0, 400.0, 0, -1.0),
@@ -107,19 +109,26 @@ fn a_ring_blows_out_and_lights_along_its_line_alone() {
             "out at {x}, {y}: {}",
             gas.at(x, y, part)
         );
-        assert!(gas.at(x, y, INK + 1) > 0.4, "lit at {x}, {y}");
     }
-    for (x, y) in [
+    let off = [
         (640.0, 400.0),
         (740.0, 400.0),
         (900.0, 400.0),
         (640.0, 270.0),
+    ];
+    for (x, y) in off {
+        assert_eq!(speed(&gas, x, y), 0.0, "still at {x}, {y}");
+    }
+    for (x, y) in [
+        (840.0, 400.0),
+        (440.0, 400.0),
+        (640.0, 600.0),
+        (640.0, 200.0),
     ] {
-        assert_eq!(
-            (speed(&gas, x, y), gas.at(x, y, INK + 1)),
-            (0.0, 0.0),
-            "still and dark at {x}, {y}"
-        );
+        assert!(gas.at(x, y, INK + 1) > 0.4, "lit at {x}, {y}");
+    }
+    for (x, y) in off {
+        assert_eq!(gas.at(x, y, INK + 1), 0.0, "dark at {x}, {y}");
     }
 }
 
@@ -185,6 +194,7 @@ fn the_longest_light_still_goes_out() {
     let mut gas = gas();
     gas.temper(1e9, 20.0, 0.0, 0.0);
     gas.push(640.0, 400.0, 0.0, 0.0, 300.0, [0.7, 0.51, 0.0]);
+    gas.lay(0.0);
     let before = [INK, INK + 1].map(|part| gas.at(640.0, 400.0, part));
     run(&mut gas, 5.0);
     for (part, before) in [INK, INK + 1].into_iter().zip(before) {
@@ -221,6 +231,44 @@ fn a_thread_of_light_stays_thin_as_it_goes() {
         .map(|x| gas.at(x as f32 * 5.0 + 2.5, 400.0, INK))
         .fold(0.0, f32::max);
     assert!(most > 0.55, "at its brightest it holds {most}");
+}
+
+#[test]
+fn the_fine_light_goes_where_its_colour_does() {
+    let mut gas = gas();
+    gas.temper(20.0, 20.0, 0.0, 0.0);
+    gas.push(640.0, 200.0, 300.0, 0.0, 900.0, DARK);
+    gas.push(400.0, 200.0, 0.0, 0.0, 40.0, [0.3, 0.2, 0.1]);
+    run(&mut gas, 0.5);
+    // The brightest place across the row, by either.
+    let across = |light: &dyn Fn(f32) -> f32| {
+        (0..256)
+            .map(|x| x as f32 * 5.0 + 2.5)
+            .max_by(|&a, &b| light(a).total_cmp(&light(b)))
+            .unwrap()
+    };
+    let color = |x: f32| (0..3).map(|k| gas.at(x, 200.0, INK + k)).sum::<f32>();
+    let (by_color, by_thickness) = (across(&color), across(&|x| gas.thick_at(x, 200.0)));
+    assert!(by_color > 450.0, "it went right, to {by_color}");
+    assert!(
+        (by_color - by_thickness).abs() < 12.0,
+        "{by_color} and {by_thickness}"
+    );
+    let (color, thick) = (color(by_color), gas.thick_at(by_color, 200.0));
+    assert!((color - thick).abs() < 0.08, "{color} and {thick}");
+}
+
+#[test]
+fn light_that_rises_out_of_the_lower_half_is_fine_as_well() {
+    let mut gas = gas();
+    gas.temper(20.0, 20.0, 0.0, 0.0);
+    gas.push(640.0, 400.0, 0.0, -300.0, 900.0, DARK);
+    gas.push(640.0, 470.0, 0.0, 0.0, 30.0, [0.5; 3]);
+    run(&mut gas, 0.6);
+    let most = (300..390)
+        .map(|y| gas.thick_at(640.0, y as f32))
+        .fold(0.0, f32::max);
+    assert!(most > 0.5, "at its thickest it is {most}");
 }
 
 fn sound(gas: &Gas) -> bool {

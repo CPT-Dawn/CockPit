@@ -2,7 +2,7 @@
 name = "cockpit-gas"
 version = "1.0.0"
 edition = "2024"
-description = "The CockPit's sky: a flow of gas and the motes in it, solved on one of the tablet's cores"
+description = "The CockPit's sky: a flow of gas and the motes in it, solved on the cores the tablet's drawing leaves idle"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jni = "0.22"
+libc = "0.2.192"
+rayon = "1.12.0"
 
 [profile.release]
 opt-level = 3

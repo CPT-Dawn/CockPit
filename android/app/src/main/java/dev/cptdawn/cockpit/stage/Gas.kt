@@ -9,16 +9,16 @@ import java.nio.ByteBuffer
  * coloured light, and motes.
  *
  * It is solved in native code (`android/gas`), on a grid of [wide] by [high] square cells for the
- * light and one of [flowWide] by [flowHigh] for the flow, whose cells are [broad] (1 or 2) of the
- * light's across. Positions and speeds come in as design pixels and pixels a second. Not
+ * flow and the light's colour. How thick the light lies is kept on [fineWide] by [fineHigh] far finer ones,
+ * over the upper half of the design. Positions and speeds come in as design pixels and pixels a second. Not
  * thread-safe, and of no more use once it is [close]d: see [GasEngine].
  */
-internal class Gas(wide: Int, high: Int, broad: Int) : AutoCloseable {
-    private var gas = NativeGas.make(wide, high, broad)
+internal class Gas(wide: Int, high: Int) : AutoCloseable {
+    private var gas = NativeGas.make(wide, high)
     val wide = NativeGas.wide(gas)
     val high = NativeGas.high(gas)
-    val flowWide = this.wide / broad
-    val flowHigh = this.high / broad
+    val fineWide = NativeGas.fineWide(gas)
+    val fineHigh = NativeGas.fineHigh(gas)
 
     /** Pushes the gas round ([x], [y]), [reach] wide, by ([vx], [vy]), and lights it by a colour. */
     fun push(x: Float, y: Float, vx: Float, vy: Float, reach: Float, red: Float = 0f, green: Float = 0f, blue: Float = 0f) =
@@ -43,6 +43,9 @@ internal class Gas(wide: Int, high: Int, broad: Int) : AutoCloseable {
      * rises, in pixels a second each second where its three colours come to 1.
      */
     fun temper(ink: Float = INK_LASTS, speed: Float = SPEED_LASTS, swirl: Float = SWIRL, lift: Float = 0f) = NativeGas.temper(gas, ink, speed, swirl, lift)
+
+    /** Sets the star at ([x], [y]), whose light the folds of the gas catch. */
+    fun star(x: Float, y: Float) = NativeGas.star(gas, x, y)
 
     /** Makes round bodies solid, each three floats (x, y, radius), in place of the ones before: the gas parts round them. */
     fun bodies(circles: FloatArray) = NativeGas.bodies(gas, circles)
@@ -69,11 +72,13 @@ internal class Gas(wide: Int, high: Int, broad: Int) : AutoCloseable {
     fun step(seconds: Float) = NativeGas.step(gas, seconds)
 
     /**
-     * Writes the state as the GPU keeps it into direct buffers: the [drift] in pixels as two half floats a
-     * cell of the flow, the [ink]'s square root in ten bits a colour for each cell of the light, and the
-     * [motes] that show, [MOTE_BYTES] each. Returns how many motes there are.
+     * Writes the state as the GPU keeps it into direct buffers: each cell's [drift] in pixels as two half
+     * floats, its [ink]'s square root in ten bits a colour, how fast the gas goes round each corner of [BENT_WIDE] by
+     * [BENT_HIGH] squares as [drift] is told, how bright each fine cell's light looks with its [folds], in a byte
+     * that is the square root of it up to 6, and the [motes] that show, [MOTE_BYTES] each. Returns how many motes there are.
      */
-    fun pack(drift: ByteBuffer, ink: ByteBuffer, motes: ByteBuffer): Int = NativeGas.pack(gas, drift, ink, motes)
+    fun pack(drift: ByteBuffer, speed: ByteBuffer, ink: ByteBuffer, folds: ByteBuffer, motes: ByteBuffer): Int =
+        NativeGas.pack(gas, drift, speed, ink, folds, motes)
 
     /** Gives its memory back. */
     override fun close() {
@@ -99,10 +104,13 @@ private object NativeGas {
         System.loadLibrary("cockpit_gas")
     }
 
-    external fun make(wide: Int, high: Int, broad: Int): Long
+    external fun make(wide: Int, high: Int): Long
     external fun free(gas: Long)
     external fun wide(gas: Long): Int
     external fun high(gas: Long): Int
+    external fun fineWide(gas: Long): Int
+    external fun fineHigh(gas: Long): Int
+    external fun star(gas: Long, x: Float, y: Float)
     external fun push(gas: Long, x: Float, y: Float, vx: Float, vy: Float, reach: Float, red: Float, green: Float, blue: Float)
     external fun burst(gas: Long, x: Float, y: Float, speed: Float, reach: Float)
     external fun well(gas: Long, x: Float, y: Float, pull: Float, spin: Float, reach: Float)
@@ -113,5 +121,5 @@ private object NativeGas {
     external fun wander(gas: Long, motes: Int)
     external fun shade(gas: Long, percent: ByteArray, wide: Int, high: Int, cell: Float, floor: Float)
     external fun step(gas: Long, seconds: Float)
-    external fun pack(gas: Long, drift: ByteBuffer, ink: ByteBuffer, motes: ByteBuffer): Int
+    external fun pack(gas: Long, drift: ByteBuffer, speed: ByteBuffer, ink: ByteBuffer, folds: ByteBuffer, motes: ByteBuffer): Int
 }

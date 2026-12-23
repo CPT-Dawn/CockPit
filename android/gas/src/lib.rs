@@ -3,8 +3,12 @@
 //! [`Gas`] is a real flow on a grid of square cells over the 1280 x 800 of the design. The app
 //! drives it from Kotlin through [`face`]; the tests and the bench drive it as it is.
 
+mod air;
 mod carry;
+mod crew;
+mod dark;
 pub mod face;
+mod fine;
 mod gas;
 mod grid;
 mod lanes;

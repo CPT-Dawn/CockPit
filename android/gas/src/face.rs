@@ -26,9 +26,8 @@ extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_make(
     _: JObject,
     wide: jint,
     high: jint,
-    broad: jint,
 ) -> jlong {
-    Box::into_raw(Box::new(Gas::new(count(wide), count(high), count(broad)))) as jlong
+    Box::into_raw(Box::new(Gas::new(count(wide), count(high)))) as jlong
 }
 
 #[unsafe(no_mangle)]
@@ -47,7 +46,7 @@ extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_wide(
     _: JObject,
     gas: jlong,
 ) -> jint {
-    at(gas).light_size().0 as jint
+    at(gas).size().0 as jint
 }
 
 #[unsafe(no_mangle)]
@@ -56,7 +55,36 @@ extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_high(
     _: JObject,
     gas: jlong,
 ) -> jint {
-    at(gas).light_size().1 as jint
+    at(gas).size().1 as jint
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_fineWide(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+) -> jint {
+    at(gas).fine_size().0 as jint
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_fineHigh(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+) -> jint {
+    at(gas).fine_size().1 as jint
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_star(
+    _: EnvUnowned,
+    _: JObject,
+    gas: jlong,
+    x: jfloat,
+    y: jfloat,
+) {
+    at(gas).star(x, y);
 }
 
 #[unsafe(no_mangle)]
@@ -229,23 +257,32 @@ extern "system" fn Java_dev_cptdawn_cockpit_stage_NativeGas_pack<'a>(
     _: JObject<'a>,
     gas: jlong,
     drift: JByteBuffer<'a>,
+    speed: JByteBuffer<'a>,
     ink: JByteBuffer<'a>,
+    folds: JByteBuffer<'a>,
     motes: JByteBuffer<'a>,
 ) -> jint {
     env.with_env(|env| -> Result<jint> {
-        let (drift, ink, motes) = (words(env, &drift)?, words(env, &ink)?, words(env, &motes)?);
-        Ok(at(gas).pack(drift, ink, motes) as jint)
+        let (drift, ink): (&mut [u32], &mut [u32]) = (words(env, &drift)?, words(env, &ink)?);
+        let speed: &mut [u32] = words(env, &speed)?;
+        let folds: &mut [u8] = words(env, &folds)?;
+        let motes: &mut [u32] = words(env, &motes)?;
+        Ok(at(gas).pack(drift, speed, ink, folds, motes) as jint)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// What a direct buffer may hold: any bits make one.
+trait Word {}
+impl Word for u8 {}
+impl Word for u32 {}
+
 /// A direct buffer's memory, as the whole words in it.
-fn words<'a>(env: &Env, buffer: &JByteBuffer<'a>) -> Result<&'a mut [u32]> {
+fn words<'a, T: Word>(env: &Env, buffer: &JByteBuffer<'a>) -> Result<&'a mut [T]> {
     let start = env.get_direct_buffer_address(buffer)?;
     let bytes = env.get_direct_buffer_capacity(buffer)?;
-    // SAFETY: the buffer lives as long as the call that brought it, and the Kotlin side hands over three that are
+    // SAFETY: the buffer lives as long as the call that brought it, and the Kotlin side hands over five that are
     // its own and that no other thread touches meanwhile. Any bits make a word.
-    let (_, words, _) =
-        unsafe { std::slice::from_raw_parts_mut(start, bytes).align_to_mut::<u32>() };
+    let (_, words, _) = unsafe { std::slice::from_raw_parts_mut(start, bytes).align_to_mut::<T>() };
     Ok(words)
 }

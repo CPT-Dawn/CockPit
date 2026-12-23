@@ -22,12 +22,12 @@ impl Shown {
 }
 
 fn gas() -> Gas {
-    Gas::new(128, 80, 2)
+    Gas::new(64, 40)
 }
 
 fn shown(gas: &Gas) -> Vec<Shown> {
     let mut motes = vec![0; MOST_MOTES * MOTE_WORDS];
-    let count = gas.pack(&mut [], &mut [], &mut motes);
+    let count = gas.pack(&mut [], &mut [], &mut [], &mut [], &mut motes);
     let float = f32::from_bits;
     motes
         .as_chunks::<MOTE_WORDS>()

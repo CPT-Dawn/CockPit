@@ -1,5 +1,6 @@
 //! A grid of square cells over the design, and the shapes that are laid on it.
 
+use crate::crew::Rows;
 use crate::lanes::{fused, inverse_root};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -17,12 +18,24 @@ pub struct Grid {
     pub per_pixel: f32,
     /// 1 where the gas is, 0 in a body.
     pub open: Vec<f32>,
-    /// A shape's curve across the columns, and what share of it each cell of a row has.
+}
+
+/// The room that laying a shape on a grid takes: its curve across the columns, and what share of it each cell of a row has.
+pub struct Room {
     curve: Vec<f32>,
     shares: Vec<f32>,
 }
 
-/// A row's piece of a shape: where its first cell lies among all, how far that one is from the
+impl Room {
+    pub fn new(wide: usize) -> Self {
+        Room {
+            curve: vec![0.0; wide],
+            shares: vec![0.0; wide],
+        }
+    }
+}
+
+/// A row's piece of a shape: where its first cell lies among those of the asked rows, how far that one is from the
 /// shape's middle in cells, and each cell's share.
 pub struct Piece<'a> {
     pub at: usize,
@@ -38,8 +51,6 @@ impl Grid {
             cell: DESIGN_WIDE / wide as f32,
             per_pixel: wide as f32 / DESIGN_WIDE,
             open: vec![1.0; wide * high],
-            curve: vec![0.0; wide],
-            shares: vec![0.0; wide],
         }
     }
 
@@ -64,8 +75,14 @@ impl Grid {
         }
     }
 
-    /// Lays a bell on the grid: a share of 1 at (`x`, `y`), falling off to nothing at `reach` * 1.6. None of it lies in a body or on the edge.
-    pub fn bell(&mut self, x: f32, y: f32, reach: f32, mut lay: impl FnMut(Piece)) {
+    /// Lays a bell on the `rows` of the grid: a share of 1 at (`x`, `y`), falling off to nothing at `reach` * 1.6. None of it lies in a body or on the edge.
+    pub fn bell(
+        &self,
+        rows: Rows,
+        room: &mut Room,
+        [x, y, reach]: [f32; 3],
+        mut lay: impl FnMut(Piece),
+    ) {
         let (cx, cy) = (x / self.cell - 0.5, y / self.cell - 0.5);
         let r = (reach / self.cell).max(0.7);
         if !(cx + cy + r).is_finite() {
@@ -74,13 +91,14 @@ impl Grid {
         let Size { wide, high } = self.size;
         let (left, right) = span(cx, r * 1.6, wide);
         let (top, foot) = span(cy, r * 1.6, high);
-        if left >= right {
+        let (top, foot) = (top.max(rows.top), foot.min(rows.foot));
+        if left >= right || top >= foot {
             return;
         }
         // A bell is one curve across times one down, so each is worked out once.
         let steep = -2.0 / (r * r);
         let count = right - left;
-        for (i, share) in self.curve[..count].iter_mut().enumerate() {
+        for (i, share) in room.curve[..count].iter_mut().enumerate() {
             let dx = (left + i) as f32 - cx;
             *share = (dx * dx * steep).exp();
         }
@@ -88,24 +106,30 @@ impl Grid {
             let dy = iy as f32 - cy;
             let down = (dy * dy * steep).exp();
             let at = iy * wide + left;
-            for ((share, across), open) in self.shares[..count]
+            for ((share, across), open) in room.shares[..count]
                 .iter_mut()
-                .zip(&self.curve)
+                .zip(&room.curve)
                 .zip(&self.open[at..])
             {
                 *share = across * down * open;
             }
             lay(Piece {
-                at,
+                at: at - rows.top * wide,
                 dx: left as f32 - cx,
                 dy,
-                shares: &self.shares[..count],
+                shares: &room.shares[..count],
             });
         }
     }
 
-    /// Lays a ring on the grid: a share of 1 at `radius` from (`x`, `y`), falling off to nothing `width` nearer and further.
-    pub fn ring(&mut self, x: f32, y: f32, radius: f32, width: f32, mut lay: impl FnMut(Piece)) {
+    /// Lays a ring on the `rows` of the grid: a share of 1 at `radius` from (`x`, `y`), falling off to nothing `width` nearer and further.
+    pub fn ring(
+        &self,
+        rows: Rows,
+        room: &mut Room,
+        [x, y, radius, width]: [f32; 4],
+        mut lay: impl FnMut(Piece),
+    ) {
         let (cx, cy) = (x / self.cell - 0.5, y / self.cell - 0.5);
         let r = radius.max(0.0) / self.cell;
         let half = (width / self.cell).max(1.0);
@@ -114,6 +138,7 @@ impl Grid {
         }
         let Size { wide, high } = self.size;
         let (top, foot) = span(cy, r + half, high);
+        let (top, foot) = (top.max(rows.top), foot.min(rows.foot));
         for iy in top..foot {
             let dy = iy as f32 - cy;
             let far = |r: f32| (r * r - dy * dy).max(0.0).sqrt();
@@ -133,7 +158,7 @@ impl Grid {
                 let at = iy * wide + from;
                 let count = to - from;
                 let start = from as f32 - cx;
-                for (i, (share, open)) in self.shares[..count]
+                for (i, (share, open)) in room.shares[..count]
                     .iter_mut()
                     .zip(&self.open[at..])
                     .enumerate()
@@ -145,10 +170,10 @@ impl Grid {
                     *share = hump * hump * open;
                 }
                 lay(Piece {
-                    at,
+                    at: at - rows.top * wide,
                     dx: start,
                     dy,
-                    shares: &self.shares[..count],
+                    shares: &room.shares[..count],
                 });
             }
         }

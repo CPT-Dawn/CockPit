@@ -1,11 +1,16 @@
 //! The flow itself: what pushes it, and how it goes on by itself.
 
-use crate::carry::{Flow, Ink, Stream};
-use crate::grid::{Grid, Piece, Size};
-use crate::lanes::{Four, Half, fused, inverse_root};
+use crate::air::Air;
+use crate::carry::{Light, Limits, Stream};
+use crate::crew::{Rows, crew, hire};
+use crate::dark::Dark;
+use crate::fine::FINER;
+use crate::grid::{Grid, Piece, Room, Size};
+use crate::lanes::{Four, Half, One, fused, inverse_root};
 use crate::motes::{Motes, Spray};
 use crate::pack;
-use crate::pressure::Pressure;
+use rayon::ThreadPool;
+use std::sync::Arc;
 
 /// A real flow over the 1280 x 800 of the design. What moves through it pushes it, and it swirls,
 /// parts round what is solid and settles by itself. It carries how far each place has been dragged
@@ -15,34 +20,62 @@ use crate::pressure::Pressure;
 /// everything along it, which stays calm however hard it is pushed. Positions and speeds come in as
 /// design pixels and pixels a second.
 ///
-/// The light may lie on a finer grid than the flow that carries it. The eye follows the light's
-/// threads, which a coarser flow draws just as thin, and the flow is most of the work.
+/// The light's colour lies on the flow's own cells. How thick it lies is kept apart, on cells
+/// [`FINER`] times as fine, over the upper half of the design alone: the eye follows the threads and
+/// not their hue, a coarser flow draws them just as thin, and below lies the glass, which hides them.
 pub struct Gas {
-    /// The flow's grid, the light's, and how many of the light's cells one of the flow's is across.
+    /// The threads that share its steps.
+    crew: Arc<ThreadPool>,
+    /// The flow's grid, which the light's colour shares.
     grid: Grid,
-    light: Grid,
-    broad: usize,
-    flow: Flow,
-    ink: Ink,
-    curl: Vec<f32>,
-    pressure: Pressure,
-    /// Whether a row of the flow, or one beside it, meets a body: the others are solved the short way.
-    bodied: Vec<bool>,
+    air: Air,
+    /// How fast the light goes this step, across and down, and room for how fast it goes the next. It follows the flow of the step
+    /// before, so it can be carried while the next one is worked out.
+    steady: [Vec<f32>; 2],
+    coming: [Vec<f32>; 2],
+    ink: Light<Half>,
+    thick: Light<One>,
+    dark: Dark,
+    /// How thick the colour's cells are lit, where the thickness has to be made up from them.
+    sums: Vec<f32>,
+    /// Which way the star lies from each of the flow's cells, across and down: 1 far off it, and less near it.
+    star: [Vec<f32>; 2],
+    /// The pushes it was told of since its last step.
+    told: Vec<Told>,
+    /// How much thicker they light each of the flow's cells, as shares of the thickest.
+    laid: Vec<f32>,
     circles: Vec<f32>,
-    /// How the broad currents pull on each column.
-    currents: Vec<f32>,
     temper: Temper,
-    time: f64,
     motes: Motes,
+}
+
+/// A push that waits for the next step: where it is laid, which way it goes and the colour it lights the gas by.
+struct Told {
+    shape: Shape,
+    by: By,
+    color: Option<Four>,
+}
+
+/// Which way a push goes, in cells a second: one way, away from its middle, or in towards it and round it.
+enum By {
+    Way(f32, f32),
+    Outward(f32),
+    Whirl(f32, f32),
+}
+
+/// Where a light is laid: a bell by its middle and its reach, or a ring by its middle, its radius and its width.
+enum Shape {
+    Bell([f32; 3]),
+    Ring([f32; 4]),
 }
 
 /// How the gas goes on by itself: see [`Gas::temper`].
 #[derive(Clone, Copy)]
-struct Temper {
-    ink: f32,
-    speed: f32,
-    swirl: f32,
-    lift: f32,
+pub struct Temper {
+    pub ink: f32,
+    pub speed: f32,
+    pub swirl: f32,
+    pub lift: f32,
 }
 
 /// The parts [`Gas::at`] reads: 0 and 1 are the speed, from here the drift, and from here the ink.
@@ -50,101 +83,81 @@ pub const DRIFT: usize = 2;
 pub const INK: usize = 4;
 
 impl Gas {
-    /// A still, dark gas whose light lies on `wide` by `high` cells, and its flow on cells `broad` (1 or 2) of those
-    /// across. Each side is made up to what the solver can halve: a multiple of 8 across and of 2 down, 32 at least.
-    pub fn new(wide: usize, high: usize, broad: usize) -> Self {
-        let broad = broad.clamp(1, 2);
-        let light = Grid::new(
-            wide.clamp(32, 1280).next_multiple_of(8),
-            high.clamp(32, 800).next_multiple_of(2),
+    /// A still, dark gas on `wide` by `high` cells. Each side is made up to what the solver can halve: a multiple
+    /// of 8 across and of 2 down, 32 at least.
+    pub fn new(wide: usize, high: usize) -> Self {
+        let grid = Grid::new(
+            wide.clamp(32, 640).next_multiple_of(8),
+            high.clamp(32, 400).next_multiple_of(2),
         );
-        let grid = Grid::new(light.size.wide / broad, light.size.high / broad);
+        let fine = Size {
+            wide: grid.size.wide * FINER,
+            high: grid.size.high * FINER / 2,
+        };
         let cells = grid.open.len();
         Gas {
-            broad,
-            flow: Flow::new(grid.size),
-            ink: Ink::new(light.size),
-            curl: vec![0.0; cells],
-            pressure: Pressure::new(grid.size.wide, grid.size.high),
-            bodied: vec![false; grid.size.high],
+            crew: Arc::new(hire()),
+            air: Air::new(grid.size),
+            steady: [vec![0.0; cells], vec![0.0; cells]],
+            coming: [vec![0.0; cells], vec![0.0; cells]],
+            ink: Light::new(grid.size),
+            thick: Light::new(fine),
+            dark: Dark::new(fine),
+            sums: vec![0.0; cells],
+            star: [vec![0.0; cells], vec![0.0; cells]],
+            told: Vec::new(),
+            laid: vec![0.0; cells],
             circles: Vec::new(),
-            currents: vec![0.0; grid.size.wide],
             temper: Temper {
                 ink: INK_LASTS,
                 speed: SPEED_LASTS,
                 swirl: SWIRL,
                 lift: 0.0,
             },
-            time: 0.0,
             motes: Motes::new(),
             grid,
-            light,
         }
     }
 
-    /// How many cells the light lies on, across and down.
-    pub fn light_size(&self) -> (usize, usize) {
-        (self.light.size.wide, self.light.size.high)
+    /// How many cells the light's thickness lies on, across and down.
+    pub fn fine_size(&self) -> (usize, usize) {
+        (self.thick.size.wide, self.thick.size.high)
     }
 
-    /// How many cells the flow and the drift lie on, across and down.
-    pub fn flow_size(&self) -> (usize, usize) {
+    /// How many cells the flow, the drift and the light's colour lie on, across and down.
+    pub fn size(&self) -> (usize, usize) {
         (self.grid.size.wide, self.grid.size.high)
     }
 
     /// Pushes the gas round (`x`, `y`), `reach` wide, by (`vx`, `vy`), and lights it by a colour.
     pub fn push(&mut self, x: f32, y: f32, vx: f32, vy: f32, reach: f32, color: [f32; 3]) {
-        let (vx, vy) = (speed(vx) / self.grid.cell, speed(vy) / self.grid.cell);
-        if vx != 0.0 || vy != 0.0 {
-            let (u, v) = (&mut self.flow.u, &mut self.flow.v);
-            self.grid
-                .bell(x, y, reach, |piece| shove(u, v, &piece, |_, _| (vx, vy)));
-        }
-        if let Some(light) = light(color) {
-            let ink = &mut self.ink.held;
-            self.light
-                .bell(x, y, reach, |piece| shine(ink, &piece, light));
-        }
+        let by = By::Way(speed(vx) / self.grid.cell, speed(vy) / self.grid.cell);
+        self.tell(Shape::Bell([x, y, reach]), by, color);
     }
 
     /// Blows the gas away from (`x`, `y`) on every side, hardest at `reach` / 2 from it.
     pub fn burst(&mut self, x: f32, y: f32, blow: f32, reach: f32) {
-        let blow = speed(blow) / self.grid.cell;
-        let (u, v) = (&mut self.flow.u, &mut self.flow.v);
-        self.grid
-            .bell(x, y, reach, |piece| shove(u, v, &piece, outward(blow)));
+        let by = By::Outward(speed(blow) / self.grid.cell);
+        self.tell(Shape::Bell([x, y, reach]), by, [0.0; 3]);
     }
 
     /// Draws the gas in towards (`x`, `y`) by `pull` and round it by `spin`, both in pixels a second.
     pub fn well(&mut self, x: f32, y: f32, pull: f32, spin: f32, reach: f32) {
-        let (pull, spin) = (speed(pull) / self.grid.cell, speed(spin) / self.grid.cell);
-        let (u, v) = (&mut self.flow.u, &mut self.flow.v);
-        self.grid.bell(x, y, reach, |piece| {
-            shove(u, v, &piece, |dx, dy| {
-                let near = inverse_root(fused(dx, dx, dy * dy).max(1.0));
-                (
-                    (-dx * pull - dy * spin) * near,
-                    (-dy * pull + dx * spin) * near,
-                )
-            });
-        });
+        let by = By::Whirl(speed(pull) / self.grid.cell, speed(spin) / self.grid.cell);
+        self.tell(Shape::Bell([x, y, reach]), by, [0.0; 3]);
     }
 
     /// Pushes the gas outward by `blow` along a ring round (`x`, `y`), and lights it by a colour: a shock's
     /// front. It is hardest `radius` from the middle, and nothing `width` nearer or further.
     pub fn ring(&mut self, x: f32, y: f32, radius: f32, width: f32, blow: f32, color: [f32; 3]) {
-        let blow = speed(blow) / self.grid.cell;
-        if blow != 0.0 {
-            let (u, v) = (&mut self.flow.u, &mut self.flow.v);
-            self.grid.ring(x, y, radius, width, |piece| {
-                shove(u, v, &piece, outward(blow))
-            });
-        }
-        if let Some(light) = light(color) {
-            let ink = &mut self.ink.held;
-            self.light
-                .ring(x, y, radius, width, |piece| shine(ink, &piece, light));
-        }
+        let by = By::Outward(speed(blow) / self.grid.cell);
+        self.tell(Shape::Ring([x, y, radius, width]), by, color);
+    }
+
+    /// Keeps a push for when the next step begins: all of them are laid at once then, since the threads share the rows and not the pushes.
+    fn tell(&mut self, shape: Shape, by: By, color: [f32; 3]) {
+        let color = light(color);
+        self.told.push(Told { shape, by, color });
     }
 
     /// From now on: how long `ink` and `speed` last, in seconds (each falls to a third in that time), how much of
@@ -172,13 +185,19 @@ impl Gas {
         }
         self.circles = circles.to_vec();
         self.grid.bodies(circles);
-        self.light.bodies(circles);
-        let Size { wide, high } = self.grid.size;
-        for y in 0..high {
-            let rows = y.saturating_sub(1) * wide..(y + 2).min(high) * wide;
-            self.bodied[y] = self.grid.open[rows].contains(&0.0);
+        self.air.meet(&self.grid);
+    }
+
+    /// Sets the star at (`x`, `y`), whose light the folds of the gas catch.
+    pub fn star(&mut self, x: f32, y: f32) {
+        let Size { wide, .. } = self.grid.size;
+        let [across, down] = &mut self.star;
+        for (c, (across, down)) in across.iter_mut().zip(down).enumerate() {
+            let dx = ((c % wide) as f32 + 0.5) * self.grid.cell - x;
+            let dy = ((c / wide) as f32 + 0.5) * self.grid.cell - y;
+            let share = 1.0 / (dx.hypot(dy) + STAR_SOFT);
+            (*across, *down) = (dx * share, dy * share);
         }
-        self.pressure.open(&self.grid.open);
     }
 
     /// Throws motes: see [`Spray`].
@@ -200,214 +219,184 @@ impl Gas {
 
     /// Lets `seconds` pass, at most [`LONGEST_STEP`].
     pub fn step(&mut self, seconds: f32) {
+        let crew = Arc::clone(&self.crew);
+        crew.install(|| self.go_on(seconds));
+    }
+
+    fn go_on(&mut self, seconds: f32) {
         let dt = if seconds.is_finite() {
             seconds.clamp(0.0, LONGEST_STEP)
         } else {
             return;
         };
-        self.time += f64::from(dt);
-        self.stir(dt);
-        self.settle();
-        self.motes.step(dt, &self.grid, &self.flow.held);
+        self.lay(dt);
         self.carry(dt);
     }
 
-    /// Slow broad currents, so the gas is never quite still; the small swirls the grid smooths away, given back; and the rise of lit gas.
-    fn stir(&mut self, dt: f32) {
+    /// Lays the pushes it was told of on the flow, and their lights on the colour, and lets lit gas rise. How thick those lie is kept for the carrying to
+    /// lay: it goes over every fine cell anyway, and a light's bell is smooth enough to be told on the flow's.
+    /// A step begins with it; the tests call it to see a push as it was told.
+    pub fn lay(&mut self, dt: f32) {
         let Size { wide, high } = self.grid.size;
-        let inner = wide - 2;
-        let pull = CURRENT / self.grid.cell * dt;
-        let t = (self.time * 0.11) as f32 % TURNS;
-        for (x, down) in self.currents.iter_mut().enumerate() {
-            let x = x as f32 * 9.7 / wide as f32;
-            *down = pull * 0.8 * ((x - t * 1.3).cos() + 0.6 * (x * 1.9 + t).sin());
-        }
-        for y in 1..high - 1 {
-            let row = y * wide + 1;
-            let left = &self.flow.v[row - 1..][..inner];
-            let right = &self.flow.v[row + 1..][..inner];
-            let above = &self.flow.u[row - wide..][..inner];
-            let below = &self.flow.u[row + wide..][..inner];
-            let curl = &mut self.curl[row..][..inner];
-            for i in 0..inner {
-                curl[i] = 0.5 * ((right[i] - left[i]) - (below[i] - above[i]));
-            }
-        }
-        let swirl = self.temper.swirl * dt;
-        let lift = -self.temper.lift / self.grid.cell * dt;
-        for y in 1..high - 1 {
-            let row = y * wide + 1;
-            let across = {
-                let y = y as f32 * 7.1 / high as f32;
-                pull * ((y + t).sin() + 0.6 * (y * 2.3 - t * 1.7).sin())
-            };
-            let curl = &self.curl[row..][..inner];
-            let left = &self.curl[row - 1..][..inner];
-            let right = &self.curl[row + 1..][..inner];
-            let above = &self.curl[row - wide..][..inner];
-            let below = &self.curl[row + wide..][..inner];
-            let currents = &self.currents[1..][..inner];
-            let u = &mut self.flow.u[row..][..inner];
-            let v = &mut self.flow.v[row..][..inner];
-            for i in 0..inner {
-                let gx = 0.5 * (right[i].abs() - left[i].abs());
-                let gy = 0.5 * (below[i].abs() - above[i].abs());
-                let push = swirl * curl[i] * inverse_root(fused(gx, gx, fused(gy, gy, 1e-8)));
-                u[i] += fused(gy, push, across);
-                v[i] += fused(-gx, push, currents[i]);
+        let (grid, told) = (&self.grid, &self.told);
+        let lift = -self.temper.lift / grid.cell * dt;
+        let bands = Rows::shared(high)
+            .zip(Rows::split(high, wide, &mut self.air.flow.u))
+            .zip(Rows::split(high, wide, &mut self.air.flow.v))
+            .zip(Rows::split(high, wide, &mut self.ink.held))
+            .zip(Rows::split(high, wide, &mut self.laid));
+        crew(bands, |((((rows, u), v), ink), laid)| {
+            laid.fill(0.0);
+            let mut room = Room::new(wide);
+            for Told { shape, by, color } in told {
+                let lay = |piece: Piece| {
+                    match *by {
+                        By::Way(across, down) if across == 0.0 && down == 0.0 => {}
+                        By::Way(across, down) => shove(u, v, &piece, |_, _| (across, down)),
+                        By::Outward(blow) => shove(u, v, &piece, |dx, dy| {
+                            let near = inverse_root(fused(dx, dx, dy * dy).max(1e-6)) * blow;
+                            (dx * near, dy * near)
+                        }),
+                        By::Whirl(pull, spin) => shove(u, v, &piece, |dx, dy| {
+                            let near = inverse_root(fused(dx, dx, dy * dy).max(1.0));
+                            (
+                                (-dx * pull - dy * spin) * near,
+                                (-dy * pull + dx * spin) * near,
+                            )
+                        }),
+                    }
+                    if let Some(color) = color {
+                        shine(&mut ink[piece.at..], &mut laid[piece.at..], &piece, *color);
+                    }
+                };
+                match *shape {
+                    Shape::Bell(bell) => grid.bell(rows, &mut room, bell, lay),
+                    Shape::Ring(ring) => grid.ring(rows, &mut room, ring, lay),
+                }
             }
             if lift != 0.0 {
-                for (i, v) in v.iter_mut().enumerate() {
-                    let ink = self.ink.held
-                        [(y * self.broad) * self.light.size.wide + (i + 1) * self.broad];
+                for (v, ink) in v.iter_mut().zip(&*ink) {
                     let [red, green, blue, _] = ink.four().floats();
                     *v = fused(lift, red + green + blue, *v);
                 }
             }
-        }
+        });
+        self.told.clear();
     }
 
-    /// Makes the flow keep its volume: solves for the pressure its crowding makes and takes that push off.
-    fn settle(&mut self) {
-        let Size { wide, high } = self.grid.size;
-        let inner = wide - 2;
-        for y in 0..high {
-            if self.bodied[y] {
-                let row = y * wide..(y + 1) * wide;
-                let open = &self.grid.open[row.clone()];
-                for ((u, v), open) in self.flow.u[row.clone()]
-                    .iter_mut()
-                    .zip(&mut self.flow.v[row])
-                    .zip(open)
-                {
-                    *u *= open;
-                    *v *= open;
-                }
-            }
-        }
-        let crowding = self.pressure.crowding();
-        for y in 1..high - 1 {
-            let row = y * wide + 1;
-            spread(
-                &self.flow.u,
-                &self.flow.v,
-                wide,
-                y,
-                &mut crowding[row..][..inner],
-            );
-            if self.bodied[y] {
-                for (crowding, open) in crowding[row..][..inner]
-                    .iter_mut()
-                    .zip(&self.grid.open[row..])
-                {
-                    *crowding *= open;
-                }
-            }
-        }
-        self.pressure.solve(CYCLES);
-        let p = self.pressure.pressure();
-        for y in 1..high - 1 {
-            let row = y * wide + 1;
-            let here = &p[row..][..inner];
-            let left = &p[row - 1..][..inner];
-            let right = &p[row + 1..][..inner];
-            let above = &p[row - wide..][..inner];
-            let below = &p[row + wide..][..inner];
-            let u = &mut self.flow.u[row..][..inner];
-            let v = &mut self.flow.v[row..][..inner];
-            if self.bodied[y] {
-                let open = &self.grid.open;
-                let (o, ol, or) = (
-                    &open[row..][..inner],
-                    &open[row - 1..][..inner],
-                    &open[row + 1..][..inner],
-                );
-                let (oa, ob) = (&open[row - wide..][..inner], &open[row + wide..][..inner]);
-                for i in 0..inner {
-                    // A solid neighbour pushes back as hard as it is pushed.
-                    u[i] -=
-                        0.5 * o[i] * ((right[i] - here[i]) * or[i] + (here[i] - left[i]) * ol[i]);
-                    v[i] -=
-                        0.5 * o[i] * ((below[i] - here[i]) * ob[i] + (here[i] - above[i]) * oa[i]);
-                }
-            } else {
-                for i in 0..inner {
-                    u[i] = fused(-0.5, right[i] - left[i], u[i]);
-                    v[i] = fused(-0.5, below[i] - above[i], v[i]);
-                }
-            }
-        }
-        for ((flow, u), v) in self
-            .flow
-            .held
-            .iter_mut()
-            .zip(&self.flow.u)
-            .zip(&self.flow.v)
-        {
-            let [_, _, across, down] = flow.floats();
-            *flow = Four::new([*u, *v, across, down]);
-        }
-    }
-
-    /// Carries everything along the flow, and lets it fade.
+    /// Carries the light and lets it fade, and meanwhile works out the next flow, which one thread is as long at as the rest are at the light.
     fn carry(&mut self, dt: f32) {
-        // The ink goes first, on the flow as it is now.
+        let [u, v] = &self.steady;
+        self.dark.reach(u, v, self.grid.size, dt);
         let stream = Stream {
-            u: &self.flow.u,
-            v: &self.flow.v,
+            u,
+            v,
             size: self.grid.size,
-            broad: self.broad,
+            laid: &self.laid,
+            reached: &self.dark.reached,
             dt,
         };
-        self.ink.carry(
-            &stream,
-            Four::all((-dt / self.temper.ink).exp()),
-            Four::all(MOST_INK),
+        let keeps = Four::all((-dt / self.temper.ink).exp());
+        let limits = |most: f32| Limits {
+            keeps,
+            most: Four::all(most),
+        };
+        rayon::join(
+            || {
+                self.air
+                    .go_on(&self.grid, &self.temper, dt, &mut self.coming);
+                self.motes.step(dt, &self.grid, &self.air.flow.held);
+            },
+            || {
+                self.thick.carry(&stream, limits(1.0));
+                self.ink.carry(&stream, limits(MOST_INK));
+            },
         );
-
-        let slows = (-dt / self.temper.speed).exp();
-        let home = (-dt / DRIFT_LASTS).exp();
-        let (most_speed, most_drift) = (MOST_SPEED / self.grid.cell, MOST_DRIFT / self.grid.cell);
-        self.flow.carry(
-            dt,
-            Four::new([slows, slows, home, home]),
-            Four::new([most_speed, most_speed, most_drift, most_drift]),
-        );
+        std::mem::swap(&mut self.steady, &mut self.coming);
+        self.mend_foot();
+        self.dark.look(&self.thick.held);
     }
 
-    /// Writes the state as the GPU keeps it: each of the flow's cells' drift in design pixels as two half floats, each
-    /// of the light's cells' ink as its square root in ten bits a channel, both row by row from the top, and the
-    /// motes that show, [`crate::MOTE_WORDS`] each. Returns how many motes it wrote.
-    pub fn pack(&self, drift: &mut [u32], ink: &mut [u32], motes: &mut [u32]) -> usize {
-        pack::drift(&self.flow.held, self.grid.cell, drift);
-        pack::ink(&self.ink.held, ink);
-        self.motes.pack(&self.light, &self.ink.held, motes)
+    /// Makes up the last rows of the thickness from the colour, which goes on below them: what flows up out of there is lit.
+    fn mend_foot(&mut self) {
+        let Size { wide, .. } = self.grid.size;
+        let high = self.thick.size.high;
+        let from = (high - FOOT) / FINER - 1;
+        for c in from * wide..(high / FINER + 1) * wide {
+            let [red, green, blue, _] = self.ink.held[c].four().floats();
+            self.sums[c] = (red + green + blue) * (1.0 / MOST_THICK);
+        }
+        let mut room = vec![0.0; wide + 2];
+        for y in high - FOOT..high {
+            self.thick.make_up(y, &self.sums, self.grid.size, &mut room);
+        }
+    }
+
+    /// Writes the state as the GPU keeps it, row by row from the top: each cell's `drift` in design pixels as two half
+    /// floats, its `ink` as the square root of its colour in ten bits a channel, for each cell of the thickness its
+    /// `folds` (see [`pack::folds`]), and the `motes` that show, [`crate::MOTE_WORDS`] each. Returns how many motes it wrote.
+    pub fn pack(
+        &self,
+        drift: &mut [u32],
+        speed: &mut [u32],
+        ink: &mut [u32],
+        folds: &mut [u8],
+        motes: &mut [u32],
+    ) -> usize {
+        let Size { wide, high } = self.thick.size;
+        let mut shown = 0;
+        self.crew.install(|| {
+            rayon::scope(|scope| {
+                scope.spawn(|_| {
+                    if folds.len() >= wide * high {
+                        let bands = Rows::shared(high).zip(Rows::split(high, wide, folds));
+                        crew(bands, |(rows, folds)| {
+                            pack::folds(
+                                &self.thick,
+                                &self.dark,
+                                &self.star,
+                                self.grid.size,
+                                rows,
+                                folds,
+                            );
+                        });
+                    }
+                });
+                scope.spawn(|_| pack::ink(&self.ink.held, ink));
+                scope.spawn(|_| {
+                    pack::drift(&self.air.flow.held, self.grid.cell, drift);
+                    pack::speed(&self.air.flow, &self.grid, speed);
+                });
+                scope.spawn(|_| shown = self.motes.pack(&self.grid, &self.ink.held, motes));
+            });
+        });
+        shown
+    }
+
+    /// How thick the light lies at (`x`, `y`), in the upper half of the design. For the tests.
+    pub fn thick_at(&self, x: f32, y: f32) -> f32 {
+        let fine = self.grid.per_pixel * FINER as f32;
+        let (x, y) = (x * fine, y * fine);
+        self.thick.held[y as usize * self.thick.size.wide + x as usize].float() * MOST_THICK
     }
 
     /// What the cell at (`x`, `y`) holds: `part` 0 and 1 its speed in pixels a second, [`DRIFT`] on its drift in pixels, [`INK`] on its light. For the tests.
     pub fn at(&self, x: f32, y: f32, part: usize) -> f32 {
-        let grid = if part < INK { &self.grid } else { &self.light };
+        let grid = &self.grid;
         let Size { wide, high } = grid.size;
         let c = ((y / grid.cell) as usize).min(high - 1) * wide
             + ((x / grid.cell) as usize).min(wide - 1);
         match part {
-            0 => self.flow.u[c] * grid.cell,
-            1 => self.flow.v[c] * grid.cell,
-            2 | 3 => self.flow.held[c].floats()[part] * grid.cell,
+            0 => self.air.flow.u[c] * grid.cell,
+            1 => self.air.flow.v[c] * grid.cell,
+            2 | 3 => self.air.flow.held[c].floats()[part] * grid.cell,
             _ => self.ink.held[c].four().floats()[part - INK],
         }
     }
 
     /// How far the flow is from keeping its volume, the mean over the cells: 0 would be perfect. For the tests.
     pub fn leak(&self) -> f32 {
-        let Size { wide, high } = self.grid.size;
-        let mut row = vec![0.0; wide - 2];
-        let mut sum = 0.0;
-        for y in 2..high - 2 {
-            spread(&self.flow.u, &self.flow.v, wide, y, &mut row);
-            sum += row[1..wide - 3].iter().map(|x| x.abs()).sum::<f32>();
-        }
-        sum / (wide * high) as f32
+        self.air.leak(self.grid.size)
     }
 }
 
@@ -423,33 +412,14 @@ fn shove(u: &mut [f32], v: &mut [f32], piece: &Piece, by: impl Fn(f32, f32) -> (
     }
 }
 
-/// Away from the middle at `blow`, whichever side a cell lies on.
-fn outward(blow: f32) -> impl Fn(f32, f32) -> (f32, f32) {
-    move |dx, dy| {
-        let near = inverse_root(fused(dx, dx, dy * dy).max(1e-6)) * blow;
-        (dx * near, dy * near)
-    }
-}
-
-/// Lights a row's piece of a shape.
+/// Lights the cells of a row's piece of a shape by its `color`, and adds how thick that lies to what is `laid`.
 #[inline(always)]
-fn shine(ink: &mut [Half], piece: &Piece, light: Four) {
-    for (ink, share) in ink[piece.at..].iter_mut().zip(piece.shares) {
-        *ink = ink.four().and(light, Four::all(*share)).into();
-    }
-}
-
-/// How much more flows out of each cell of row `y` than into it, the edge's cells left out.
-fn spread(u: &[f32], v: &[f32], wide: usize, y: usize, to: &mut [f32]) {
-    let inner = wide - 2;
-    let row = y * wide + 1;
-    let left = &u[row - 1..][..inner];
-    let right = &u[row + 1..][..inner];
-    let above = &v[row - wide..][..inner];
-    let below = &v[row + wide..][..inner];
-    let to = &mut to[..inner];
-    for i in 0..inner {
-        to[i] = 0.5 * ((right[i] - left[i]) + (below[i] - above[i]));
+fn shine(ink: &mut [Half], laid: &mut [f32], piece: &Piece, color: Four) {
+    let [red, green, blue, _] = color.floats();
+    let thick = (red + green + blue) * (1.0 / MOST_THICK);
+    for ((ink, laid), share) in ink.iter_mut().zip(laid).zip(piece.shares) {
+        *ink = ink.four().and(color, Four::all(*share)).into();
+        *laid = fused(thick, *share, *laid);
     }
 }
 
@@ -477,34 +447,29 @@ fn light(color: [f32; 3]) -> Option<Four> {
 /// The longest step, in seconds: a stall is let go rather than made up for.
 pub const LONGEST_STEP: f32 = 0.07;
 
-/// Trips of the pressure's solving in a step.
-const CYCLES: usize = 1;
-
-/// How hard the broad currents pull, in pixels a second each second, and how much of the small swirls comes back.
-const CURRENT: f32 = 7.0;
+/// How much of the small swirls comes back.
 const SWIRL: f32 = 5.0;
 const MOST_SWIRL: f32 = 40.0;
-
-/// After this the currents' slow turning starts over, so it stays fine however long the app runs: 20 pi, at which all its waves meet.
-const TURNS: f32 = 62.831_853;
 
 /// The hardest lit gas can be told to rise or sink, in pixels a second each second.
 const MOST_LIFT: f32 = 4_000.0;
 
-/// How long a push, a drag from home and a light last, in seconds: each falls to a third in that time.
+/// How long a push and a light last, in seconds: each falls to a third in that time.
 const SPEED_LASTS: f32 = 3.2;
-const DRIFT_LASTS: f32 = 6.0;
 const INK_LASTS: f32 = 3.4;
 
 /// The longest a light or a push can be told to last, in seconds. The light is kept in half floats, which
 /// would round a slower fade away and never go dark.
 const LONGEST_LASTS: f32 = 20.0;
 
-/// The fastest the gas ever goes, in pixels a second: the whole sky's width in a sixth of a second.
-const MOST_SPEED: f32 = 8_000.0;
-
-/// The furthest a drift is told, in pixels: more than the sky is wide.
-const MOST_DRIFT: f32 = 4_000.0;
-
 /// The most light a cell holds in each colour.
 pub const MOST_INK: f32 = 1.5;
+
+/// The thickest the light lies.
+pub const MOST_THICK: f32 = 3.0;
+
+/// How many of the thickness's last rows are made up from the colour.
+const FOOT: usize = 8;
+
+/// How near the star, in pixels, its light no longer comes from one side.
+const STAR_SOFT: f32 = 40.0;
