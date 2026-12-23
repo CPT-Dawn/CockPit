@@ -1,5 +1,6 @@
 //! Motes: specks that ride the gas a little late, some thrown and some always there.
 
+use crate::drain::Drain;
 use crate::gas::MOST_INK;
 use crate::grid::{Grid, Size};
 use crate::lanes::{Four, Half, fetch};
@@ -181,20 +182,23 @@ impl Motes {
         };
     }
 
-    /// Lets each mote go on for `dt` seconds, drawn along by the `flow` on its `grid`.
-    pub fn step(&mut self, dt: f32, grid: &Grid, flow: &[Four]) {
+    /// Lets each mote go on for `dt` seconds, drawn along by the `flow` on its `grid`, until one of the `drains` has it.
+    pub fn step(&mut self, dt: f32, grid: &Grid, flow: &[Four], drains: &[Drain]) {
+        let goes_on = |mote: &mut Mote, foot: f32| {
+            mote.goes_on(dt, foot, grid, flow)
+                && !drains.iter().any(|drain| drain.takes(mote.x, mote.y))
+        };
         // What sinks past the last of the light is as good as gone.
         let foot = self.shade.floor + FADES;
         for i in 0..self.residents.len() {
             if let Some(next) = self.residents.get(i + AHEAD) {
                 next.fetch(grid, flow);
             }
-            if !self.residents[i].goes_on(dt, foot, grid, flow) {
+            if !goes_on(&mut self.residents[i], foot) {
                 self.residents[i] = self.born();
             }
         }
-        self.thrown
-            .retain_mut(|mote| mote.goes_on(dt, foot, grid, flow));
+        self.thrown.retain_mut(|mote| goes_on(mote, foot));
     }
 
     /// Writes each mote that shows, and returns how many did: its place, its way over the last thirtieth of a

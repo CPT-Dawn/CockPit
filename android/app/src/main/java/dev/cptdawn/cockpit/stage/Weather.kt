@@ -1,11 +1,7 @@
 package dev.cptdawn.cockpit.stage
 
 import androidx.compose.ui.geometry.Rect
-import dev.cptdawn.cockpit.panel.loadColor
-import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -15,6 +11,9 @@ import kotlin.math.sqrt
 internal class Weather(private val frame: Frame, private val stage: Stage, private val gas: GasEngine, private val music: Music, private val worlds: Worlds, private val windshield: Windshield) {
     /** The Memory ocean's surface. */
     val sea = Sea()
+
+    private val vents = Vents(frame, music, worlds) { gas.tell(it) }
+    private val drains = Drains(frame, music, worlds, gas)
 
     /** When the view the sea last filled came up. */
     private var filled = -1.0
@@ -36,10 +35,9 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
         sea.step(seconds)
     }
 
-    /** Tells the gas what moves through it this frame: the star's wind, the bytes, the fingers, the shooting stars, the song's world. */
+    /** Tells the gas what moves through it this frame: what the PC's work gives off, the fans, the fingers, the shooting stars, the song's world. */
     fun stir() {
         val seconds = frame.seconds
-        val cores = worlds.cores
         val beat = music.beat
         val since = frame.since
         val round = frame.set.nodes.filter { it.node is Ocean || it.node is Giant }.map { it.at }
@@ -66,43 +64,13 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
             gas.tell { push(stroke.x1, stroke.y1, vx * .32f, vy * .32f, 46f, light.red * .30f * fast, light.green * .30f * fast, light.blue * .30f * fast) }
         }
         if (frame.full) {
-            // The wind off each core, as hard and as bright as it is busy.
-            val n = worlds.coreCount.toInt()
-            val wind = FloatArray(n * 5)
-            for (i in 0 until n) {
-                val load = max(cores[i], frame.energy * .5f)
-                val color = mix(loadColor(frame.energy), loadColor(load), .4f)
-                val hard = seconds * (70f + 330f * load + 260f * beat)
-                // While music plays its dyes own the sky, and the star's own light stands back.
-                val light = seconds * (.12f + .36f * load) * (1f - .75f * music.playing) * frame.power
-                wind[i * 5] = angleAt((i + .5f) / n)
-                wind[i * 5 + 1] = hard
-                wind[i * 5 + 2] = color.red * light
-                wind[i * 5 + 3] = color.green * light
-                wind[i * 5 + 4] = color.blue * light
-            }
-            val y = frame.starY
-            gas.tell {
-                for (i in 0 until n) {
-                    val dx = cos(wind[i * 5])
-                    val dy = sin(wind[i * 5])
-                    push(STAR_X + dx * WIND_FROM, y + dy * WIND_FROM, dx * wind[i * 5 + 1], dy * wind[i * 5 + 1], 28f, wind[i * 5 + 2], wind[i * 5 + 3], wind[i * 5 + 4])
-                }
-            }
+            vents.breathe()
             // The view's first light blows the whole sky outward.
+            val y = frame.starY
             if (since < .5f) gas.tell { burst(STAR_X, y, 2_600f * seconds, 420f) }
         }
+        drains.draw()
         for (placed in frame.set.nodes) when (val node = placed.node) {
-            is Stream -> {
-                val rate = flow(node.rate.value)
-                if (rate <= 0f) continue
-                val side = node.side
-                val y = frame.starY + node.lane
-                val push = seconds * 150f * rate * if (node.inward) -side else side
-                val light = seconds * .22f * rate
-                val color = node.color
-                gas.tell { for (k in 0..3) push(STAR_X + side * (190f + 90f * k), y, push, 0f, 34f, color.red * light, color.green * light, color.blue * light) }
-            }
             is World -> {
                 // The song's colours rise off its world while it plays, on each drum the more.
                 if (!node.playback.playing || !node.playback.shown) continue
@@ -127,9 +95,6 @@ internal class Weather(private val frame: Frame, private val stage: Stage, priva
     }
 
     private companion object {
-        /** How far from the star's heart its wind sets out: at the dial's rim, so its light leaves the dial clear. */
-        const val WIND_FROM = 142f
-
         /** How hard the sea sways for each share of the memory that comes or goes. */
         const val SLOSHES = 7f
     }

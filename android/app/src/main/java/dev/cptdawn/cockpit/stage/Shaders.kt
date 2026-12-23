@@ -617,11 +617,11 @@ void main() {
 }
 """
 
-/** A fan: five swept blades smeared by their own speed, in its housing; on Max the housing burns amber and air streams off it. */
+/** A fan: five swept blades smeared by their own speed, in its housing, lit by the gas it swallows (u_fed); on Max the housing burns amber and air streams off it. */
 internal const val ROTOR = HEAD + """
 in vec2 p;
 uniform float u_R, u_angle, u_blur, u_max, u_pass;
-uniform vec3 u_tint;
+uniform vec3 u_tint, u_fed;
 out vec4 o;
 void main() {
   float r = length(p), turn = atan(p.x, -p.y) / TAU;
@@ -645,7 +645,9 @@ void main() {
   float air = fract(turn * 3. - u_angle * 1.0);
   float stream = u_max * (1. - smoothstep(.5, 1.6, abs(r - u_R - 3.5))) * smoothstep(0., .34, air) * (1. - smoothstep(.34, .36, air));
   col += amber * stream * .9;
-  o = vec4(col, alpha) * mix(1., .35 + .5 * u_max, u_pass);
+  // The gas goes down its middle: a glow there, and on the blades as they cut through it.
+  col += u_fed * (.75 * blade + .55 * (1. - t) * (1. - t)) * (1. - smoothstep(inner - 1., inner, r));
+  o = vec4(col, alpha) * mix(1., .35 + .5 * max(u_max, max(u_fed.r, max(u_fed.g, u_fed.b))), u_pass);
 }
 """
 

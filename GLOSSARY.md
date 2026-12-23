@@ -41,8 +41,16 @@ What draws the light, the motion and every figure that counts, with OpenGL ES on
 _Avoid_: canvas, renderer (one class in it), background
 
 **Gas**:
-What the full view's sky is made of: a flow solved on the tablet, which the star's wind, the bytes in flight, a finger and the music push, and which carries their light along.
+What the full view's sky is made of: a flow solved on the tablet, which the **Vents**, a finger and the music push and light, and which the **Drains** clear.
 _Avoid_: fluid, smoke, particles
+
+**Vent**:
+A place the PC's work turns to gas at: the star for the CPU, the ringed giant for the GPU, the ocean for memory, and the two streams for the network and the disks. The harder one works, the more of the sky is its gas.
+_Avoid_: emitter, source, spawner
+
+**Drain**:
+A fan as the gas meets it: it draws the gas in from all over the sky, as hard as the real fan turns, and swallows it.
+_Avoid_: sink, exhaust, vacuum
 
 **Mote**:
 A speck that rides the gas a little late. Some always wander the full view's sky, and the music throws more.
