@@ -6,7 +6,7 @@
 
 **A spare tablet, promoted to mission control.**
 
-A desk display for one Linux PC. A small Rust Host measures the machine and the [Factory](https://github.com/CPT-Dawn/Factory),<br>
+A desk display for one Linux PC. A small Rust Host measures the machine and [Gantry](https://github.com/CPT-Dawn/Gantry),<br>
 and an old Android tablet draws all of it on its own GPU.<br>
 The PC sends one line of JSON every two seconds and a short one 30 times a second while music plays, and the tablet does all the drawing.
 
@@ -30,7 +30,7 @@ The PC sends one line of JSON every two seconds and a short one 30 times a secon
 ## What's on the glass
 
 - **The PC.** The top of the screen is a windshield onto deep space. The CPU is a total eclipse whose corona grows with each core's load, memory is a planet filled with as much ocean as you have RAM in use, and the GPU is a ringed giant that storms when it works. Network and disk traffic streams into the star and out of it. The nebula behind them is a real flow, solved on the tablet: the star's wind blows it round the planets, and your finger stirs it. Rest a finger on the open sky and it opens a gravity well. When a reading crosses a threshold, the panel it belongs to glows in the warning colour.
-- **The factory.** The harnesses' quota windows, lab leases, any repo whose CI isn't green, and the Docket. The Docket counts every open issue and PR across my repos as mine to triage, build or review, as agents' work, or as parked. Closing one sends a shooting star across the windshield.
+- **Gantry.** The harnesses' quota windows, lab leases, any repo whose CI isn't green, and the Docket. The Docket counts every open issue and PR across my repos as mine to triage, build or review, as agents' work, or as parked. Closing one sends a shooting star across the windshield.
 - **The desk.** A clock, a sound deck, and Now Playing, where every song gets a planet of its own in its album's colours. The planet's moon goes round once per song, and the whole sky dances to the music. Each drum bends it, the bass stands up in fountains, and each side answers its own speaker. When the bass comes back after a quiet part, a tsunami of the album's colours rolls in from both edges and clashes over the star on the beat.
 - **Controls.** Tap the fan rotors to switch between Auto and Max, drag the volume, flip the mic and camera, skip a track. A Control shows as pending until the PC reports back, so the tablet never shows a switch the PC didn't flip.
 - **Standby.** When the PC goes idle or locks, the CockPit dims to a clock, a few glances and any alerts over a planet's edge, where the sun rises and sets with the time of day. The stars, the constellations and the moon's phase are the real ones for that hour. When the PC sleeps, turns off or is unplugged, the tablet's screen goes off 15 seconds later, and it comes back on with the PC.
@@ -50,7 +50,7 @@ The PC sends one line of JSON every two seconds and a short one 30 times a secon
 flowchart LR
     subgraph pc [PC]
         sys["/proc · /sys · logind<br/>PipeWire · MPRIS"] --> host["Host<br/><sub>Rust · systemd user service</sub>"]
-        factory["Factory daemon<br/><sub>cockpit feed</sub>"] --> host
+        gantry["Gantry daemon<br/><sub>cockpit feed</sub>"] --> host
     end
     subgraph tablet [Tablet]
         app["CockPit app<br/><sub>Kotlin · Compose · OpenGL ES</sub>"]

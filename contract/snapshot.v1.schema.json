@@ -233,7 +233,7 @@
       }
     },
     "bar_feed": {
-      "description": "The factory's bar feed, from `factory cockpit --json`, which the Host runs at most every 30 s. Absent until a run has succeeded.",
+      "description": "Gantry's bar feed, from `gantry cockpit --json`, which the Host runs at most every 30 s. Absent until a run has succeeded.",
       "type": "object",
       "required": [
         "stale",
@@ -245,7 +245,7 @@
           "type": "boolean"
         },
         "feed": {
-          "description": "The document exactly as the factory printed it, less the whitespace between tokens. The factory owns its shape (version, generated, glance, sections); the Host checks only that it is a JSON object.",
+          "description": "The document exactly as Gantry printed it, less the whitespace between tokens. Gantry owns its shape (version, generated, glance, sections); the Host checks only that it is a JSON object.",
           "type": "object"
         }
       }

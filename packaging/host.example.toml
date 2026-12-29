@@ -9,8 +9,8 @@ serial = "YOUR-TABLET-SERIAL"
 # an NVIDIA GPU the Host sends no GPU readings.
 # nvml_library = "libnvidia-ml.so.1"
 
-# How long one `factory cockpit --json` may run before the Host ends it and marks the feed stale.
-# The Host finds factory on its PATH and runs it at most every 30 s while the tablet is present.
+# How long one `gantry cockpit --json` may run before the Host ends it and marks the feed stale.
+# The Host finds gantry on its PATH and runs it at most every 30 s while the tablet is present.
 # feed_timeout_seconds = 30
 
 # How often the Host measures the PC and sends a Snapshot while it is in use, in milliseconds

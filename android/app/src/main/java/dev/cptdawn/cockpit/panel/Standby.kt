@@ -77,8 +77,8 @@ private val glanceGlyph = Type.feedValue.copy(fontSize = 20.sp)
 /**
  * Standby, while the PC is idle or locked: the night side of a world, its horizon lit by a sun that
  * stands where the hour puts it (see [dev.cptdawn.cockpit.stage.sun]), under the stars and the moon as
- * they stand over the PC (see [dev.cptdawn.cockpit.stage.Firmament]). Over it all the clock, large, the
- * factory's glances on glass tiles, and the alerts. It moves at the pace of a sky, at most 30 times
+ * they stand over the PC (see [dev.cptdawn.cockpit.stage.Firmament]). Over it all the clock, large,
+ * Gantry's glances on glass tiles, and the alerts. It moves at the pace of a sky, at most 30 times
  * a second, and the window's brightness drops with it (see View).
  */
 @Composable
@@ -162,7 +162,7 @@ private fun GlancesHeader(stale: Boolean) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             Hairline(Modifier.weight(1f), fadesTo = Alignment.Start)
             Spacer(Modifier.width(16.dp))
-            Txt("FACTORY GLANCES", Type.label.copy(color = Palette.muted))
+            Txt("GANTRY GLANCES", Type.label.copy(color = Palette.muted))
             if (stale) Txt("  ·  STALE", Type.label.copy(color = Palette.amber))
             Spacer(Modifier.width(16.dp))
             Hairline(Modifier.weight(1f), fadesTo = Alignment.End)

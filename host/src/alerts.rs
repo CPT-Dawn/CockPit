@@ -224,7 +224,7 @@ const QUIET_SECTION: &str = "harnesses";
 /// of its section (the one with its id) is critical, since such a row already calls the item
 /// out, and a glance cannot say which of its rows it shows.
 ///
-/// The feed is the factory's to shape, and JSON holds values no Rust type does (a number such
+/// The feed is Gantry's to shape, and JSON holds values no Rust type does (a number such
 /// as 1e400 no f64 holds), so it is walked as raw JSON, one level at a time, and only the
 /// strings an alert needs are read: a value that cannot be read costs only what it stands for,
 /// never the rest of the feed.

@@ -17,7 +17,7 @@ class LightsTest {
 
     private fun feed(sections: List<Section>) = BarFeed(stale = false, chips = emptyList(), sections = sections)
 
-    /** The feed's sections, in the factory's order; the Docket is kept out, as the app keeps it. */
+    /** The feed's sections, in Gantry's order; the Docket is kept out, as the app keeps it. */
     private val sections = listOf(
         section("systems", "docker", "stacks"),
         section("queue", "waiting", "oldest"),
@@ -27,20 +27,20 @@ class LightsTest {
     )
 
     @Test
-    fun theFactoryPanelStacksQueueLabAndSystemsAndTheHarnessesAndCiHaveTheirOwn() {
+    fun theGantryPanelStacksQueueLabAndSystemsAndTheHarnessesAndCiHaveTheirOwn() {
         val places = feedPlaces(sections)
         assertEquals(
-            mapOf(Spot.HARNESSES to listOf("harnesses"), Spot.FACTORY to listOf("queue", "lab", "systems"), Spot.CI to listOf("ci")),
+            mapOf(Spot.HARNESSES to listOf("harnesses"), Spot.GANTRY to listOf("queue", "lab", "systems"), Spot.CI to listOf("ci")),
             places.mapValues { (_, placed) -> placed.map { it.value.id } },
         )
         // Each keeps its place in the feed, which the meters' glides are keyed by.
-        assertEquals(listOf(1, 3, 0), places.getValue(Spot.FACTORY).map { it.index })
+        assertEquals(listOf(1, 3, 0), places.getValue(Spot.GANTRY).map { it.index })
     }
 
     @Test
-    fun aSectionTheAppDoesNotKnowFollowsTheFactorysOwn() {
+    fun aSectionTheAppDoesNotKnowFollowsGantrysOwn() {
         val places = feedPlaces(listOf(section("new", "a row")) + sections)
-        assertEquals(listOf("queue", "lab", "systems", "new"), places.getValue(Spot.FACTORY).map { it.value.id })
+        assertEquals(listOf("queue", "lab", "systems", "new"), places.getValue(Spot.GANTRY).map { it.value.id })
     }
 
     @Test
@@ -63,7 +63,7 @@ class LightsTest {
     @Test
     fun aFeedRowsAlertLightsItsRowItsSectionAndItsPanel() {
         val lights = lights(listOf(Alert(Tone.CRITICAL, "CI OWNER/REPO red", "feed:ci:OWNER/REPO"), Alert(Tone.CRITICAL, "Systems docker down", "feed:systems:docker")), feed(sections))
-        assertEquals(mapOf(Spot.CI to Tone.CRITICAL, Spot.FACTORY to Tone.CRITICAL), lights.panels)
+        assertEquals(mapOf(Spot.CI to Tone.CRITICAL, Spot.GANTRY to Tone.CRITICAL), lights.panels)
         assertEquals(mapOf(4 to Tone.CRITICAL, 0 to Tone.CRITICAL), lights.sections)
         assertEquals(mapOf((4 to 0) to Tone.CRITICAL, (0 to 0) to Tone.CRITICAL), lights.rows)
     }
@@ -93,12 +93,12 @@ class LightsTest {
     @Test
     fun aGlanceLightsItsSectionAndPanelOrItsPanelAloneWhenNoSectionIsItsOwn() {
         val lab = lights(listOf(Alert(Tone.CRITICAL, "lab 4/4", "glance:lab")), feed(sections))
-        assertEquals(mapOf(Spot.FACTORY to Tone.CRITICAL), lab.panels)
+        assertEquals(mapOf(Spot.GANTRY to Tone.CRITICAL), lab.panels)
         assertEquals(mapOf(3 to Tone.CRITICAL), lab.sections)
         assertEquals(emptyMap<Pair<Int, Int>, Tone>(), lab.rows)
         // A glance whose section the feed lacks: its panel still lights.
         val queue = lights(listOf(Alert(Tone.CRITICAL, "queue 40", "glance:queue")), feed(listOf(section("lab", "slots"), section("ci", "OWNER/REPO"))))
-        assertEquals(mapOf(Spot.FACTORY to Tone.CRITICAL), queue.panels)
+        assertEquals(mapOf(Spot.GANTRY to Tone.CRITICAL), queue.panels)
         assertEquals(emptyMap<Int, Tone>(), queue.sections)
     }
 
@@ -108,7 +108,7 @@ class LightsTest {
             listOf(Alert(Tone.CRITICAL, "lab slots 4/4", "feed:lab:slots"), Alert(Tone.WARN, "glance", "glance:lab"), Alert(Tone.WARN, "Mystery", "mystery:thing")),
             feed(sections),
         )
-        assertEquals(mapOf(Spot.FACTORY to Tone.CRITICAL), lights.panels)
+        assertEquals(mapOf(Spot.GANTRY to Tone.CRITICAL), lights.panels)
         assertEquals(mapOf(3 to Tone.CRITICAL), lights.sections)
     }
 

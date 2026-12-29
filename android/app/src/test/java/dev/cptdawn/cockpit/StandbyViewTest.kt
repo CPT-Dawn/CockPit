@@ -52,6 +52,7 @@ class StandbyViewTest {
         val expected = listOf(
             // The clock and date in the PC's zone (+05:30).
             "23:30", "Sunday 6 December 2026",
+            "GANTRY GLANCES",
             // Why the CockPit stands by.
             "STANDBY", "PC LOCKED",
             // Every glance by what it watches, with its text.

@@ -28,7 +28,7 @@
           "rows": [
             {
               "kind": "sparkline",
-              "label": "a row kind from a later factory",
+              "label": "a row kind from a later Gantry",
               "points": [
                 1,
                 2

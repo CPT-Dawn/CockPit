@@ -346,11 +346,11 @@ fn a_flood_heard_while_the_host_measures_waits_64_deep_and_each_of_those_is_answ
 #[test]
 fn over_a_slow_link_answers_wait_their_turn_in_the_host_not_in_its_memory() {
     let rig = rig_with_fans();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     // A bar feed of 1 MB, so each answer goes out in a Snapshot of more than that.
     let padding = "x".repeat(1 << 20);
     std::fs::write(
-        rig.factory_dir().join("feed.json"),
+        rig.gantry_dir().join("feed.json"),
         format!(r#"{{"version":1,"glance":[],"sections":[],"padding":"{padding}"}}"#),
     )
     .unwrap();

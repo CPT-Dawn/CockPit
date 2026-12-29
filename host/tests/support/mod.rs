@@ -305,30 +305,30 @@ impl Rig {
             .count()
     }
 
-    pub fn factory_dir(&self) -> PathBuf {
-        self.dir.path().join("factory")
+    pub fn gantry_dir(&self) -> PathBuf {
+        self.dir.path().join("gantry")
     }
 
-    /// Puts the fake `factory` on PATH, printing the pretty-printed `bar-feed.json` fixture.
-    pub fn use_fake_factory(&self) {
+    /// Puts the fake `gantry` on PATH, printing the pretty-printed `bar-feed.json` fixture.
+    pub fn use_fake_gantry(&self) {
         let support = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support");
-        fs::create_dir_all(self.factory_dir()).unwrap();
-        fs::copy(support.join("fake-factory"), self.bin().join("factory")).unwrap();
+        fs::create_dir_all(self.gantry_dir()).unwrap();
+        fs::copy(support.join("fake-gantry"), self.bin().join("gantry")).unwrap();
         fs::copy(
             support.join("bar-feed.json"),
-            self.factory_dir().join("feed.json"),
+            self.gantry_dir().join("feed.json"),
         )
         .unwrap();
     }
 
-    /// How the fake factory's next runs end: "fail", "garbage", "hang", or "" to print the feed.
-    pub fn set_factory_mode(&self, mode: &str) {
-        fs::write(self.factory_dir().join("mode"), mode).unwrap();
+    /// How the fake gantry's next runs end: "fail", "garbage", "hang", or "" to print the feed.
+    pub fn set_gantry_mode(&self, mode: &str) {
+        fs::write(self.gantry_dir().join("mode"), mode).unwrap();
     }
 
-    /// When each `factory` run started, in seconds since the epoch, with its arguments.
-    pub fn factory_runs(&self) -> Vec<(f64, String)> {
-        fs::read_to_string(self.factory_dir().join("runs"))
+    /// When each `gantry` run started, in seconds since the epoch, with its arguments.
+    pub fn gantry_runs(&self) -> Vec<(f64, String)> {
+        fs::read_to_string(self.gantry_dir().join("runs"))
             .unwrap_or_default()
             .lines()
             .map(|line| {
@@ -338,16 +338,16 @@ impl Rig {
             .collect()
     }
 
-    pub fn wait_factory_runs(&self, count: usize, within: Duration) -> Vec<(f64, String)> {
+    pub fn wait_gantry_runs(&self, count: usize, within: Duration) -> Vec<(f64, String)> {
         let deadline = Instant::now() + within;
         loop {
-            let runs = self.factory_runs();
+            let runs = self.gantry_runs();
             if runs.len() >= count {
                 return runs;
             }
             assert!(
                 Instant::now() < deadline,
-                "expected {count} factory runs within {within:?}, saw {runs:?}"
+                "expected {count} gantry runs within {within:?}, saw {runs:?}"
             );
             thread::sleep(Duration::from_millis(50));
         }
@@ -701,7 +701,7 @@ impl Rig {
             .env("HOME", self.dir.path())
             .env("FAKE_ADB_DIR", self.adb_dir())
             .env("ANDROID_ADB_SERVER_PORT", self.adb_server.port.to_string())
-            .env("FAKE_FACTORY_DIR", self.factory_dir())
+            .env("FAKE_GANTRY_DIR", self.gantry_dir())
             .env("FAKE_SOUND_DIR", self.sound_dir())
             // Never the PC's own system bus: its logind would lock and sleep with the PC.
             .env(

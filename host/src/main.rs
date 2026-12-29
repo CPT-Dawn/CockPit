@@ -139,7 +139,7 @@ impl Presence {
     }
 }
 
-/// The factory's last good bar feed, relayed as it wrote it.
+/// Gantry's last good bar feed, relayed as it wrote it.
 #[derive(Serialize)]
 struct BarFeed<'a> {
     /// True when the runs since that feed failed.
@@ -1175,7 +1175,7 @@ impl Host {
         if let Err(e) = run {
             // A failed run, so the last feed turns stale and the next try comes no sooner
             // than the feed's cadence.
-            self.feed_ended(now, Err(format!("cannot start factory cockpit: {e}")));
+            self.feed_ended(now, Err(format!("cannot start gantry cockpit: {e}")));
         }
     }
 

@@ -99,7 +99,7 @@ class FullViewTest {
         val disks = Area(1060f, 14f, 206f, 340f)
         val docket = Area(14f, 364f, 470f, 284f)
         val harnesses = Area(494f, 364f, 250f, 284f)
-        val factory = Area(754f, 364f, 250f, 284f)
+        val gantry = Area(754f, 364f, 250f, 284f)
         val ci = Area(1014f, 364f, 252f, 284f)
         val clock = Area(14f, 658f, 300f, 128f)
         val deck = Area(324f, 658f, 942f, 128f)
@@ -171,16 +171,16 @@ class FullViewTest {
         assertIn(audit, "DISKS", Layout.disks)
         assertIn(audit, "YOURS", Layout.docket)
         assertIn(audit, "HARNESSES", Layout.harnesses)
-        assertIn(audit, "QUEUE", Layout.factory)
+        assertIn(audit, "QUEUE", Layout.gantry)
         assertIn(audit, "CI", Layout.ci)
         assertIn(audit, "23:30", Layout.clock)
         assertIn(audit, "NOW PLAYING", Layout.deck)
     }
 
     @Test
-    fun theFactoryPanelStacksQueueLabAndSystemsAndTheHarnessesAndCiHaveTheirOwn() {
+    fun theGantryPanelStacksQueueLabAndSystemsAndTheHarnessesAndCiHaveTheirOwn() {
         val audit = laidOut(readings("v1/full.json"))
-        for (title in listOf("QUEUE", "LAB", "SYSTEMS")) assertIn(audit, title, Layout.factory)
+        for (title in listOf("QUEUE", "LAB", "SYSTEMS")) assertIn(audit, title, Layout.gantry)
         assertIn(audit, "HARNESSES", Layout.harnesses)
         assertIn(audit, "CI", Layout.ci)
         val tops = listOf("QUEUE", "LAB", "SYSTEMS").map { audit.bounds(it)!!.top }
@@ -224,7 +224,7 @@ class FullViewTest {
         val until = base.time.plusSeconds(2 * 3_600 + 35 * 60)
         fun meter(label: String, value: Double, text: String, tone: Tone = Tone.OK) = Row.Meter(label, value, text, tone, until)
         fun text(label: String, text: String, tone: Tone = Tone.BUSY) = Row.Text(label, text, tone)
-        // The feed at its busiest: every harness window near its limit, every factory section full, CI all red.
+        // The feed at its busiest: every harness window near its limit, every gantry section full, CI all red.
         val feed = BarFeed(
             stale = true,
             chips = emptyList(),
@@ -397,9 +397,10 @@ class FullViewTest {
     private fun docketTexts(audit: LayoutAudit): List<LayoutAudit.Shown> = audit.shown().filter { shown -> shown.bounds?.let { Layout.docket.holds(it) } == true }
 
     @Test
-    fun withoutAFeedTheDocketWaitsForTheFactory() {
+    fun withoutAFeedTheDocketWaitsForGantry() {
         val audit = laidOut(readings("v1/full.json").copy(feed = null))
-        assertIn(audit, "Waiting for the factory", Layout.docket)
+        assertIn(audit, "Waiting for Gantry", Layout.docket)
+        assertIn(audit, "GANTRY", Layout.gantry)
         assertEquals(emptyList<String>(), audit.texts().filter { it == "YOURS" })
     }
 
@@ -418,7 +419,7 @@ class FullViewTest {
         )
         // CI: only its red and unknown repos, then the green ones as one quiet line.
         assertShownIn(Layout.ci, listOf("CI", "OWNER/REPO", "red", "OWNER/OTHER-REPO", "unknown", "31 others green"))
-        assertEquals(emptyList<String>(), shown.map { it.text }.filter { it == "Waiting for the factory" || it == "green" })
+        assertEquals(emptyList<String>(), shown.map { it.text }.filter { it == "Waiting for Gantry" || it == "green" })
     }
 
     @Test
@@ -594,7 +595,7 @@ class FullViewTest {
     }
 
     @Test
-    fun ciShowsWhateverWordTheFactorySendsInItsTone() {
+    fun ciShowsWhateverWordGantrySendsInItsTone() {
         val shown = ciTexts(laidOut(withFeed("ci-every-word.json")))
         val words = listOf("red" to Tone.CRITICAL, "audit" to Tone.WARN, "running 2h 5m, was green" to Tone.BUSY, "running" to Tone.BUSY)
         assertEquals(words.map { (word, tone) -> word to tone.color() }, words.map { (word, _) -> word to shown.first { it.text == word }.color })
@@ -655,7 +656,7 @@ class FullViewTest {
             sections = listOf(
                 Section("CI", listOf(Row.Text(longest, "unknown", Tone.MUTED), Row.Text("OWNER/REPO", "red", Tone.CRITICAL)) + List(6) { Row.Text("OWNER/REPOSITORY-$it", "red", Tone.CRITICAL) }, id = "ci"),
                 // A long label and a long value.
-                Section("Lab", List(4) { Row.Text("phone slot $it (QPBY) on the far desk", "leased to factory-sweep2-t11$it for the long verify run", Tone.BUSY) }, id = "lab"),
+                Section("Lab", List(4) { Row.Text("phone slot $it (QPBY) on the far desk", "leased to gantry-sweep2-t11$it for the long verify run", Tone.BUSY) }, id = "lab"),
             ),
         )
         val alerts = listOf(Alert(Tone.CRITICAL, "CI $longest unknown", "feed:ci:$longest"))
@@ -668,7 +669,7 @@ class FullViewTest {
 
     @Test
     fun manySmallSectionsFitTheirColumnsWithTheGapsBetweenThem() {
-        // Thirty-two one-row sections, all in the Factory panel: they page, a header, a row and a gap each.
+        // Thirty-two one-row sections, all in the Gantry panel: they page, a header, a row and a gap each.
         val sections = List(32) { Section("S$it", listOf(Row.Text("row $it", "ok", Tone.OK))) }
         val turns = shownOverTurns(readings("v1/full.json").copy(feed = BarFeed(stale = false, chips = emptyList(), sections = sections)), 8)
         assertEquals(emptyList<String>(), List(32) { "row $it" }.filterNot { row -> turns.any { row in it } })
@@ -687,7 +688,7 @@ class FullViewTest {
         val expected = listOf(
             "glow:cpu:warn", "glow:gpu:critical", "glow:memory:warn", "glow:disks:warn", "glow:clock:warn",
             // The feed's critical rows light their rows, their sections and their panels; the Lab's glance its section and panel.
-            "glow:factory:critical", "glow:section:systems:critical", "glow:row:systems/docker:critical", "glow:section:lab:critical",
+            "glow:gantry:critical", "glow:section:systems:critical", "glow:row:systems/docker:critical", "glow:section:lab:critical",
             "glow:ci:critical", "glow:section:ci:critical", "glow:row:ci/OWNER/REPO:critical",
             "edge",
         )

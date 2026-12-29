@@ -1,11 +1,11 @@
 # CockPit
 
-A desk display: a spare Android tablet, always plugged into the PC, that shows the PC's and the factory's state at a glance. It replaces the Zenith status bar on this PC.
+A desk display: a spare Android tablet, always plugged into the PC, that shows the PC's and Gantry's state at a glance. It replaces the Zenith status bar on this PC.
 
 ## Language
 
 **CockPit**:
-The dashboard the tablet shows, and the tablet while it serves as one. It shows the PC's and the factory's state, and on the full view it takes touch for a few Controls.
+The dashboard the tablet shows, and the tablet while it serves as one. It shows the PC's and Gantry's state, and on the full view it takes touch for a few Controls.
 _Avoid_: bar, cockpit popover (Zenith's), dashboard app
 
 **Tablet**:
@@ -13,7 +13,7 @@ The one Android device dedicated to the CockPit, never lent to the lab.
 _Avoid_: phone, device (those are the lab's)
 
 **Host**:
-The one service on the PC that measures the system, relays the factory's bar feed, pushes both to the tablet, and carries out the Commands the tablet sends.
+The one service on the PC that measures the system, relays Gantry's bar feed, pushes both to the tablet, and carries out the Commands the tablet sends.
 _Avoid_: server, agent, daemon, backend
 
 **Snapshot**:
@@ -82,4 +82,4 @@ _Avoid_: fan profile, thermal profile (the platform's power profile is a differe
 
 **Docket**:
 The open issues and pull requests across the owner's repos, counted in three parts: Yours (to triage, to build, to review), Agents' (waiting) and Parked (waiting on someone else's answer).
-_Avoid_: queue (the factory's waiting claims), backlog, inbox, board
+_Avoid_: queue (Gantry's waiting claims), backlog, inbox, board

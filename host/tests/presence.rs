@@ -335,12 +335,12 @@ fn delays_sleep_only_until_the_apps_link_is_closed() {
 #[test]
 fn closes_the_link_and_lets_the_pc_sleep_however_slowly_the_app_reads() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     // Far more than a loopback link holds for an app that stops reading, so each Snapshot to
     // it blocks the Host's writer until the link closes.
     let pad = "x".repeat(8 << 20);
     std::fs::write(
-        rig.factory_dir().join("feed.json"),
+        rig.gantry_dir().join("feed.json"),
         format!(r#"{{"version":1,"glance":[],"sections":[],"pad":"{pad}"}}"#),
     )
     .unwrap();
@@ -422,7 +422,7 @@ fn heeds_lock_and_sleep_signals_only_from_logind() {
 #[test]
 fn in_standby_sends_a_bar_feed_that_changed_and_not_one_that_did_not() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     rig.tablet_present();
     let compositor = rig.compositor();
     let host = rig.start_on_wayland();
@@ -430,11 +430,11 @@ fn in_standby_sends_a_bar_feed_that_changed_and_not_one_that_did_not() {
     app.snapshot_where(SOON, |s| s.get("bar_feed").is_some());
     go_idle(&compositor, &mut app);
     // The next run, 30 s after the first, prints the same feed: nothing to send.
-    rig.wait_factory_runs(2, Duration::from_secs(40));
+    rig.wait_gantry_runs(2, Duration::from_secs(40));
     app.assert_silent(Duration::from_secs(2));
     // The one after fails, which turns the feed stale: that the app must hear.
-    rig.set_factory_mode("fail");
-    rig.wait_factory_runs(3, Duration::from_secs(40));
+    rig.set_gantry_mode("fail");
+    rig.wait_gantry_runs(3, Duration::from_secs(40));
     let line = app
         .next_line(Duration::from_secs(2))
         .expect("no Snapshot for the feed going stale in Standby");
