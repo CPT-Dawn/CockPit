@@ -9,26 +9,26 @@ import kotlin.math.PI
 import kotlin.math.cos
 
 /** The full view's panels an Alert can light. */
-enum class Spot { CLOCK, CPU, GPU, MEMORY, DISKS, HARNESSES, FACTORY, CI }
+enum class Spot { CLOCK, CPU, GPU, MEMORY, DISKS, HARNESSES, GANTRY, CI }
 
-/** The panel the feed's section [id] shows in: CI and the harnesses have their own, the factory's other sections stack in Factory. */
+/** The panel the feed's section [id] shows in: CI and the harnesses have their own, Gantry's other sections stack in Gantry. */
 fun feedSpot(id: String): Spot =
     when (id.lowercase(Locale.ROOT)) {
         "ci" -> Spot.CI
         "harnesses" -> Spot.HARNESSES
-        else -> Spot.FACTORY
+        else -> Spot.GANTRY
     }
 
 /**
- * How the Factory panel stacks its sections; any the app does not know follows in the feed's order.
+ * How the Gantry panel stacks its sections; any the app does not know follows in the feed's order.
  * A section the feed lacks takes no place: the rest close up.
  */
-private val FACTORY_STACK = listOf("queue", "lab", "systems")
+private val GANTRY_STACK = listOf("queue", "lab", "systems")
 
 /** The feed's sections by the panel that shows them, each with its place in the feed; a panel with none is left out. */
 fun feedPlaces(sections: List<Section>): Map<Spot, List<IndexedValue<Section>>> =
     sections.withIndex().groupBy { feedSpot(it.value.id) }.mapValues { (spot, placed) ->
-        if (spot != Spot.FACTORY) placed else placed.sortedBy { FACTORY_STACK.indexOf(it.value.id).takeIf { i -> i >= 0 } ?: FACTORY_STACK.size }
+        if (spot != Spot.GANTRY) placed else placed.sortedBy { GANTRY_STACK.indexOf(it.value.id).takeIf { i -> i >= 0 } ?: GANTRY_STACK.size }
     }
 
 /**

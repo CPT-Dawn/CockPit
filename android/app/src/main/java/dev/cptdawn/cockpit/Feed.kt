@@ -8,14 +8,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 
-/** The version of the feed this app reads (see contract/README.md). CockPit owns the contract; the factory makes the feed. */
+/** The version of the feed this app reads (see contract/README.md). CockPit owns the contract; Gantry makes the feed. */
 private const val FEED_VERSION = 4.0
 
-/** The factory's judgment of a chip or row, in the bar feed's own words. */
+/** Gantry's judgment of a chip or row, in the bar feed's own words. */
 enum class Tone { OK, BUSY, WARN, CRITICAL, MUTED }
 
 /**
- * The factory's bar feed as the Host relayed it. [stale] means the runs since it failed. [sources]
+ * Gantry's bar feed as the Host relayed it. [stale] means the runs since it failed. [sources]
  * holds each row's place (its section's and its own) by the name the Host's Alerts give it; a
  * feed read off the Link is named over every row the Host saw, including any the app skips.
  */
@@ -29,8 +29,8 @@ data class BarFeed(
 )
 
 /**
- * The count of the owner's open issues and PRs across their repos: [counts] null when the
- * factory could not read them (its [error] says why) or the app cannot; with an [error] and counts,
+ * The count of the owner's open issues and PRs across their repos: [counts] null when
+ * Gantry could not read them (its [error] says why) or the app cannot; with an [error] and counts,
  * they are the last known ones, from [staleSince].
  */
 data class Docket(val counts: Counts?, val error: String? = null, val staleSince: Instant? = null) {
@@ -80,7 +80,7 @@ data class Section(
     val error: String? = null,
     /** When the section's numbers went old. */
     val staleSince: Instant? = null,
-    /** What the factory calls the section, which Alert sources name it by. */
+    /** What Gantry calls the section, which Alert sources name it by. */
     val id: String = title.lowercase(Locale.ROOT),
     /** How many repos CI counts green, which it sends no row for; null in any other section, or when CI could not be read. */
     val green: Int? = null,
@@ -104,7 +104,7 @@ sealed interface Row {
     val text: String
     val tone: Tone
 
-    /** A usage window: [value] from 0 to 1, resetting at [until] when the factory knows when. */
+    /** A usage window: [value] from 0 to 1, resetting at [until] when Gantry knows when. */
     data class Meter(override val label: String, val value: Double, override val text: String, override val tone: Tone, val until: Instant?) : Row
 
     data class Text(override val label: String, override val text: String, override val tone: Tone) : Row

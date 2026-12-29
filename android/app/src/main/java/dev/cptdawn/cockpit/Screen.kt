@@ -41,7 +41,7 @@ sealed interface Screen {
         /** The PC's zone, for the clock and date; null when the Host sent none. */
         val utcOffset: ZoneOffset? = null,
         val track: Track? = null,
-        /** The factory's bar feed; null until the Host has one. */
+        /** Gantry's bar feed; null until the Host has one. */
         val feed: BarFeed? = null,
         /** When the Host generated the Snapshot. [time] starts there and runs on with the Host's clock. */
         val generatedAt: Instant = time,

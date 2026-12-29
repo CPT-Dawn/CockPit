@@ -1,4 +1,4 @@
-//! The bar feed: the Host runs `factory cockpit --json` and relays its document in each Snapshot.
+//! The bar feed: the Host runs `gantry cockpit --json` and relays its document in each Snapshot.
 
 mod support;
 
@@ -36,7 +36,7 @@ fn stale(snapshot: &Value) -> bool {
 #[test]
 fn relays_a_feed_of_any_version_unchanged_inside_each_snapshot() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     let host = rig.start();
     let mut app = host.app();
     rig.tablet_present();
@@ -50,16 +50,16 @@ fn relays_a_feed_of_any_version_unchanged_inside_each_snapshot() {
         line.contains(&format!(r#""feed":{RELAYED}"#)),
         "the feed was not relayed as written: {line}"
     );
-    assert_eq!(rig.factory_runs()[0].1, "cockpit --json");
+    assert_eq!(rig.gantry_runs()[0].1, "cockpit --json");
 }
 
-/// Relays the feed example `name`, as `factory cockpit --json` prints it, checks that it came as it
+/// Relays the feed example `name`, as `gantry cockpit --json` prints it, checks that it came as it
 /// was (in a Snapshot the rig checks against v1), and returns the alerts the feed raised.
 fn alerts_of_relayed_example(name: &str) -> Vec<Value> {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     let example = contract_dir().join("examples/cockpit-feed-v4").join(name);
-    std::fs::copy(&example, rig.factory_dir().join("feed.json")).unwrap();
+    std::fs::copy(&example, rig.gantry_dir().join("feed.json")).unwrap();
     let expected: Value =
         serde_json::from_str(&std::fs::read_to_string(&example).unwrap()).unwrap();
     let host = rig.start();
@@ -104,25 +104,25 @@ fn relays_the_longest_docket_unchanged_and_it_raises_no_alert() {
 }
 
 #[test]
-fn runs_no_factory_while_the_tablet_is_absent() {
+fn runs_no_gantry_while_the_tablet_is_absent() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     let _host = rig.start();
 
     std::thread::sleep(Duration::from_millis(2500));
 
-    assert_eq!(rig.factory_runs(), vec![]);
+    assert_eq!(rig.gantry_runs(), vec![]);
 }
 
 #[test]
 fn sends_no_feed_before_a_run_has_succeeded() {
     let rig = Rig::new();
-    rig.use_fake_factory();
-    rig.set_factory_mode("fail");
+    rig.use_fake_gantry();
+    rig.set_gantry_mode("fail");
     let host = rig.start();
     let mut app = host.app();
     rig.tablet_present();
-    rig.wait_factory_runs(1, Duration::from_secs(10));
+    rig.wait_gantry_runs(1, Duration::from_secs(10));
 
     for _ in 0..3 {
         let snapshot = app.next_snapshot();
@@ -131,9 +131,9 @@ fn sends_no_feed_before_a_run_has_succeeded() {
 }
 
 #[test]
-fn does_not_run_factory_again_when_the_tablet_returns_within_30_seconds() {
+fn does_not_run_gantry_again_when_the_tablet_returns_within_30_seconds() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     let host = rig.start();
     let mut app = host.app();
     rig.tablet_present();
@@ -146,49 +146,49 @@ fn does_not_run_factory_again_when_the_tablet_returns_within_30_seconds() {
     std::thread::sleep(Duration::from_secs(5));
 
     assert_eq!(snapshot["bar_feed"]["feed"], fixture());
-    assert_eq!(rig.factory_runs().len(), 1, "{:?}", rig.factory_runs());
+    assert_eq!(rig.gantry_runs().len(), 1, "{:?}", rig.gantry_runs());
 }
 
-/// Runs the feed once, breaks the factory with `mode`, and returns the first stale Snapshot
+/// Runs the feed once, breaks Gantry with `mode`, and returns the first stale Snapshot
 /// with the rig and the Host, which still runs.
 fn stale_after(mode: &str, config: &str) -> (Rig, Host, Value) {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     rig.write_config(&format!("{}{config}", rig.base_config()));
     let host = rig.start();
     let mut app = host.app();
     rig.tablet_present();
     app.snapshot_where(Duration::from_secs(10), |s| s.get("bar_feed").is_some());
 
-    rig.set_factory_mode(mode);
+    rig.set_gantry_mode(mode);
     let snapshot = app.snapshot_where(SECOND_RUN, stale);
     (rig, host, snapshot)
 }
 
 #[test]
-fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_fails() {
+fn keeps_the_last_good_feed_and_marks_it_stale_when_gantry_fails() {
     let (rig, _host, snapshot) = stale_after("fail", "");
 
     assert_eq!(snapshot["bar_feed"]["feed"], fixture());
-    let runs = rig.factory_runs();
+    let runs = rig.gantry_runs();
     assert_eq!(runs.len(), 2, "{runs:?}");
-    // The fake factory stamps each run when its process starts, after the Host has taken its
+    // The fake gantry stamps each run when its process starts, after the Host has taken its
     // own start time, so spawn latency can shave a few milliseconds off the gap it records.
     assert!(
         runs[1].0 - runs[0].0 >= 29.9,
-        "factory ran twice within 30 s: {runs:?}"
+        "gantry ran twice within 30 s: {runs:?}"
     );
 }
 
 #[test]
-fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_prints_no_json() {
+fn keeps_the_last_good_feed_and_marks_it_stale_when_gantry_prints_no_json() {
     let (_rig, _host, snapshot) = stale_after("garbage", "");
 
     assert_eq!(snapshot["bar_feed"]["feed"], fixture());
 }
 
 #[test]
-fn keeps_the_last_good_feed_and_marks_it_stale_when_factory_times_out() {
+fn keeps_the_last_good_feed_and_marks_it_stale_when_gantry_times_out() {
     let (rig, _host, snapshot) = stale_after("hang", "feed_timeout_seconds = 2\n");
 
     assert_eq!(snapshot["bar_feed"]["feed"], fixture());
@@ -211,7 +211,7 @@ fn marks_the_last_good_feed_stale_when_its_run_cannot_start() {
         return;
     }
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     let mut host = rig.start();
     let mut app = host.app();
     rig.tablet_present();
@@ -229,13 +229,13 @@ fn marks_the_last_good_feed_stale_when_its_run_cannot_start() {
     let snapshot = app.snapshot_where(SECOND_RUN, stale);
 
     assert_eq!(snapshot["bar_feed"]["feed"], fixture());
-    assert_eq!(rig.factory_runs().len(), 1, "{:?}", rig.factory_runs());
-    host.wait_log("cannot start factory cockpit");
+    assert_eq!(rig.gantry_runs().len(), 1, "{:?}", rig.gantry_runs());
+    host.wait_log("cannot start gantry cockpit");
 }
 
-/// No `sleep 1000` the fake factory started outlives a timeout.
+/// No `sleep 1000` the fake gantry started outlives a timeout.
 fn assert_no_run_left(rig: &Rig) {
-    let marker = format!("FAKE_FACTORY_DIR={}", rig.factory_dir().display());
+    let marker = format!("FAKE_GANTRY_DIR={}", rig.gantry_dir().display());
     let left: Vec<String> = std::fs::read_dir("/proc")
         .unwrap()
         .flatten()
@@ -254,9 +254,9 @@ fn assert_no_run_left(rig: &Rig) {
 #[test]
 fn relays_a_number_no_double_holds_as_written() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     let feed = r#"{"version":1,"glance":[],"sections":[],"future":1e400,"exact":0.10000000000000000000001}"#;
-    std::fs::write(rig.factory_dir().join("feed.json"), feed).unwrap();
+    std::fs::write(rig.gantry_dir().join("feed.json"), feed).unwrap();
     let host = rig.start();
     let mut app = host.app();
     rig.tablet_present();

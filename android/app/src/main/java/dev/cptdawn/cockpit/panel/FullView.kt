@@ -110,13 +110,13 @@ object Grid {
     val disks = Area(1060f, 14f, 206f, 340f)
     val docket = Area(14f, 364f, 470f, 284f)
     val harnesses = Area(494f, 364f, 250f, 284f)
-    val factory = Area(754f, 364f, 250f, 284f)
+    val gantry = Area(754f, 364f, 250f, 284f)
     val ci = Area(1014f, 364f, 252f, 284f)
     val clock = Area(14f, 658f, 300f, 128f)
     val deck = Area(324f, 658f, 942f, 128f)
 
     /** The panels under glass; the windshield's have none. */
-    val console = listOf(docket, harnesses, factory, ci, clock, deck)
+    val console = listOf(docket, harnesses, gantry, ci, clock, deck)
 
     /** Where [spot] sits. */
     fun of(spot: Spot): Area =
@@ -127,7 +127,7 @@ object Grid {
             Spot.MEMORY -> memory
             Spot.DISKS -> disks
             Spot.HARNESSES -> harnesses
-            Spot.FACTORY -> factory
+            Spot.GANTRY -> gantry
             Spot.CI -> ci
         }
 }
@@ -138,7 +138,7 @@ private const val GIB = 1_073_741_824.0
  * The full view: a windshield over a console. Through the windshield, the CPU stands as a total
  * eclipse, its corona made of the cores' loads; Memory's ocean and the GPU's ringed giant stand in
  * its light, and the network's and the disks' bytes stream into it and out. On the console, the
- * Docket, the harnesses, the factory and CI; at its foot, nearest the hand, the clock and the sound deck.
+ * Docket, the harnesses, Gantry and CI; at its foot, nearest the hand, the clock and the sound deck.
  *
  * No Alerts panel: an Alert lights what it is about (see [lights]), amber for a warning, red with a
  * halo when critical, and while anything is critical a faint red breathes along the screen's edge.
@@ -303,7 +303,7 @@ private fun BatteryIcon(battery: TabletBattery) {
  * parts; the busiest repos as tiles down the rest of the panel, by name ([chipLabels]), each with its
  * share as a bar; Parked muted in the caption. Never amber or red for a
  * count, as a pile of work is no Alert: a stale Docket says why and since when in its note, and its
- * counts fade. Without a feed it waits for the factory.
+ * counts fade. Without a feed it waits for Gantry.
  */
 @Composable
 private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
@@ -311,7 +311,7 @@ private fun DocketPanel(docket: Docket?, feedStale: Boolean, zone: ZoneId) {
     Panel(Grid.docket, title = "Docket", trailing = counts?.let { "${it.parked} parked" }) {
         if (docket == null) {
             Spacer(Modifier.weight(1f))
-            Txt("Waiting for the factory", Type.body.copy(color = Palette.muted), Modifier.align(Alignment.CenterHorizontally))
+            Txt("Waiting for Gantry", Type.body.copy(color = Palette.muted), Modifier.align(Alignment.CenterHorizontally))
             Spacer(Modifier.weight(1f))
             return@Panel
         }
@@ -837,7 +837,7 @@ private fun DisksPanel(disks: List<Disk>?, telemetry: Telemetry) {
 private fun FeedPanels(feed: BarFeed?, lights: Lights, now: State<Instant>, zone: ZoneId, telemetry: Telemetry, turn: Long) {
     val places = remember(feed) { feedPlaces(feed?.sections.orEmpty().map(::withGreenCount)) }
     FeedPanel(Spot.HARNESSES, "Harnesses", feed, places[Spot.HARNESSES].orEmpty(), lights, now, zone, telemetry, turn)
-    FeedPanel(Spot.FACTORY, "Factory", feed, places[Spot.FACTORY].orEmpty(), lights, now, zone, telemetry, turn)
+    FeedPanel(Spot.GANTRY, "Gantry", feed, places[Spot.GANTRY].orEmpty(), lights, now, zone, telemetry, turn)
     FeedPanel(Spot.CI, "CI", feed, places[Spot.CI].orEmpty(), lights, now, zone, telemetry, turn)
 }
 

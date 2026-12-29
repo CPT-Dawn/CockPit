@@ -292,9 +292,9 @@ fn refuses_a_warning_above_its_critical_threshold() {
 #[test]
 fn a_critical_bar_feed_glance_or_row_is_a_critical_alert() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     std::fs::write(
-        rig.factory_dir().join("feed.json"),
+        rig.gantry_dir().join("feed.json"),
         r#"{"version":1,"glance":[
             {"id":"claude","label":"x","text":"32%","tone":"ok"},
             {"id":"agy","label":"y","text":"99%","tone":"critical"}],
@@ -338,9 +338,9 @@ fn feed_sources(snapshot: &Value) -> Vec<String> {
 #[test]
 fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     std::fs::write(
-        rig.factory_dir().join("feed.json"),
+        rig.gantry_dir().join("feed.json"),
         r#"{"version":1,"glance":[
             {"id":"agy","label":"y","text":"99%","tone":"critical"},
             {"id":"ci","label":"z","text":"1 failing","tone":"warn"}],
@@ -382,10 +382,10 @@ fn a_critical_item_that_is_both_a_glance_and_a_row_raises_one_alert() {
 #[test]
 fn harness_usage_never_alerts_while_every_other_section_still_does() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     // Harness usage turns its gauges red but raises no alert: neither its glance nor any row. A critical glance and row of any other section still do.
     std::fs::write(
-        rig.factory_dir().join("feed.json"),
+        rig.gantry_dir().join("feed.json"),
         r#"{"version":1,"glance":[
             {"id":"harnesses","label":"x","text":"99%","tone":"critical"},
             {"id":"lab","label":"y","text":"4/4","tone":"critical"}],
@@ -409,11 +409,11 @@ fn harness_usage_never_alerts_while_every_other_section_still_does() {
 #[test]
 fn every_critical_row_alerts_on_its_own_and_a_critical_glance_only_over_a_calm_section() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     // Two usage windows at the same 99%, whichever one the glance shows; and a glance whose
     // section has no critical row, only a warning.
     std::fs::write(
-        rig.factory_dir().join("feed.json"),
+        rig.gantry_dir().join("feed.json"),
         r#"{"version":1,"glance":[
             {"id":"agy","label":"y","text":"99%","tone":"critical"},
             {"id":"claude","label":"x","text":"97%","tone":"critical"}],
@@ -440,11 +440,11 @@ fn every_critical_row_alerts_on_its_own_and_a_critical_glance_only_over_a_calm_s
 #[test]
 fn an_unreadable_value_in_the_feed_costs_at_most_its_own_item() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     // A number no f64 holds at the top, in a glance and in a critical row; a glance whose text
     // is a number; items that are no objects; rows that are no list.
     std::fs::write(
-        rig.factory_dir().join("feed.json"),
+        rig.gantry_dir().join("feed.json"),
         r#"{"version":1,"from_a_later_factory":1e400,"glance":[
             {"id":"odd","label":"x","text":42,"tone":"critical"},
             "not a glance",
@@ -508,7 +508,7 @@ fn in_standby_sends_an_alert_as_it_arises_and_as_it_clears() {
 #[test]
 fn every_feed_alert_has_a_source_of_its_own_that_stays_while_it_lasts() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     let feed = |first_tone: &str| {
         format!(
             r#"{{"version":1,"sections":[{{"id":"agy","title":"agy","rows":[
@@ -519,7 +519,7 @@ fn every_feed_alert_has_a_source_of_its_own_that_stays_while_it_lasts() {
             {{"kind":"text","label":"2","text":"x","tone":"critical"}}]}}]}}"#
         )
     };
-    std::fs::write(rig.factory_dir().join("feed.json"), feed("critical")).unwrap();
+    std::fs::write(rig.gantry_dir().join("feed.json"), feed("critical")).unwrap();
     let host = rig.start();
     let mut app = host.app();
     rig.tablet_present();
@@ -545,7 +545,7 @@ fn every_feed_alert_has_a_source_of_its_own_that_stays_while_it_lasts() {
     );
 
     // The first row calms down; the second keeps its source.
-    std::fs::write(rig.factory_dir().join("feed.json"), feed("warn")).unwrap();
+    std::fs::write(rig.gantry_dir().join("feed.json"), feed("warn")).unwrap();
     let calmer = app.snapshot_where(Duration::from_secs(60), |s| {
         alert(s, "feed:agy:weekly").is_none() && s.get("bar_feed").is_some()
     });

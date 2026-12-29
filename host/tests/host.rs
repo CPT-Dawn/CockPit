@@ -1160,7 +1160,7 @@ fn sends_at_the_cadence_its_config_names() {
 #[test]
 fn sends_nothing_between_beats_of_a_slow_cadence_without_news() {
     let rig = Rig::new();
-    rig.use_fake_factory();
+    rig.use_fake_gantry();
     rig.write_config(&format!("{}cadence_ms = 45000\n", rig.base_config()));
     let host = rig.start();
     let mut app = host.app();
@@ -1171,7 +1171,7 @@ fn sends_nothing_between_beats_of_a_slow_cadence_without_news() {
     // The feed's second run, 30 s after its first, brings the same feed: no news.
     app.assert_silent(Duration::from_secs(35));
 
-    assert_eq!(rig.factory_runs().len(), 2, "{:?}", rig.factory_runs());
+    assert_eq!(rig.gantry_runs().len(), 2, "{:?}", rig.gantry_runs());
 }
 
 #[test]

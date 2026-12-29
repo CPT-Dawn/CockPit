@@ -51,7 +51,7 @@ object Faces {
     val display = FontFamily(Font(R.font.space_grotesk_light, FontWeight.Light), Font(R.font.space_grotesk_medium, FontWeight.Medium))
     val body = FontFamily(Font(R.font.inter_regular, FontWeight.Normal), Font(R.font.inter_medium, FontWeight.Medium), Font(R.font.inter_semibold, FontWeight.SemiBold))
 
-    /** JetBrains Mono, patched by Nerd Fonts: it also carries the factory's glyphs. */
+    /** JetBrains Mono, patched by Nerd Fonts: it also carries Gantry's glyphs. */
     val mono = FontFamily(Font(R.font.jetbrains_mono_regular, FontWeight.Normal), Font(R.font.jetbrains_mono_medium, FontWeight.Medium))
 }
 

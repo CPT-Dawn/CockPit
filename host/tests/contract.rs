@@ -297,8 +297,8 @@ fn the_schema_takes_a_tracks_position_and_length_only_as_whole_ms_and_a_rate_wit
     }
 }
 
-// The cockpit feed: the factory's document for the owner's glance, which the Host relays inside a
-// Snapshot's `bar_feed.feed`. CockPit owns the contract; the factory makes the feed.
+// The cockpit feed: Gantry's document for the owner's glance, which the Host relays inside a
+// Snapshot's `bar_feed.feed`. CockPit owns the contract; Gantry makes the feed.
 
 const FEED_EXAMPLES: &str = "cockpit-feed-v4";
 const REFUSED_FEED_EXAMPLES: &str = "cockpit-feed-v4-refused";
@@ -612,7 +612,7 @@ fn every_row_label_comes_from_its_sections_own_set() {
         ("lab", "slots", "2/4 active"),
         ("lab", "phones", "1/2 ready"),
         ("lab", "stacks memory", "4.1 GiB"),
-        ("ci", "CPT-Dawn/Factory", "red"),
+        ("ci", "CPT-Dawn/Gantry", "red"),
         ("ci", "OWNER/REPO", "unknown"),
     ] {
         assert_feed(&with(id, label, text), &format!("{id} {label:?} {text:?}"));
@@ -746,7 +746,7 @@ fn a_ci_section_has_rows_only_for_repos_that_are_not_green_and_counts_the_green_
     let ci = section(&full_feed_with(|_| {}), "ci");
     let with_row = |text: &str, tone: &str| {
         full_feed_with(|doc| {
-            doc["sections"][ci]["rows"][0] = serde_json::json!({ "kind": "text", "label": "CPT-Dawn/Factory", "text": text, "tone": tone });
+            doc["sections"][ci]["rows"][0] = serde_json::json!({ "kind": "text", "label": "CPT-Dawn/Gantry", "text": text, "tone": tone });
         })
     };
     for (text, tone) in [
@@ -784,7 +784,7 @@ fn a_ci_section_has_rows_only_for_repos_that_are_not_green_and_counts_the_green_
         );
     }
     let meter = full_feed_with(|doc| {
-        doc["sections"][ci]["rows"][0] = serde_json::json!({ "kind": "meter", "label": "CPT-Dawn/Factory", "value": 1, "text": "red", "tone": "critical" });
+        doc["sections"][ci]["rows"][0] = serde_json::json!({ "kind": "meter", "label": "CPT-Dawn/Gantry", "value": 1, "text": "red", "tone": "critical" });
     });
     assert_no_feed(&meter, "a CI meter");
     for green in [0, 31, 9999] {
