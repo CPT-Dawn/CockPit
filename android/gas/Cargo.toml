@@ -1,6 +1,6 @@
 [package]
 name = "cockpit-gas"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "The CockPit's sky: a flow of gas and the motes in it, solved on the cores the tablet's drawing leaves idle"
 license = "MIT OR Apache-2.0"
