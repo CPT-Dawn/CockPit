@@ -98,8 +98,8 @@ android {
         applicationId = "dev.cptdawn.cockpit"
         minSdk = 27
         targetSdk = 27
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.1.0"
     }
 
     signingConfigs {
