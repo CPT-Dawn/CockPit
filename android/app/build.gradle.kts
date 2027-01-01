@@ -86,13 +86,13 @@ val releaseKeystore: String? = System.getenv("COCKPIT_KEYSTORE")
 
 android {
     namespace = "dev.cptdawn.cockpit"
-    // Compose 1.13 wants the 37.1 minor release of the SDK.
+    // Compose 1.13 wants the 37.1 minor release of the SDK or a later one.
     compileSdk {
-        version = release(37) { minorApiLevel = 1 }
+        version = release(37) { minorApiLevel = 2 }
     }
 
     // Its clang links the gas.
-    ndkVersion = "27.1.12297006"
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "dev.cptdawn.cockpit"
@@ -166,7 +166,7 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation("androidx.activity:activity-compose:1.13.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
     testImplementation("junit:junit:4.13.2")

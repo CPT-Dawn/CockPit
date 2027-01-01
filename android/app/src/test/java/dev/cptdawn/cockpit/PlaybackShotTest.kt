@@ -2,7 +2,7 @@ package dev.cptdawn.cockpit
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import dev.cptdawn.cockpit.panel.FullView
 import dev.cptdawn.cockpit.panel.Grid
 import java.io.File

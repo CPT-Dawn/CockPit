@@ -17,7 +17,7 @@ zbus = "6"
 # The Stream trait, to read a zbus MessageStream, and zbus's own runtime, for a call's time limit:
 # both come with zbus already.
 futures-core = { version = "0.3", default-features = false }
-zruntime = { version = "0.2", default-features = false, features = ["helper"] }
+zruntime = { version = "0.3", default-features = false, features = ["helper"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -25,7 +25,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [dev-dependencies]
-jsonschema = { version = "0.67", default-features = false }
+jsonschema = { version = "0.68", default-features = false }
 tempfile = "3"
 wayland-server = "0.31"
 wayland-protocols = { version = "0.32", features = ["server", "staging"] }
