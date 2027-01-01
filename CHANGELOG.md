@@ -7,6 +7,14 @@ What changes for whoever runs the CockPit, newest first. Versions follow [Semant
 - A release now has the Host as a download for x86_64 Linux, and the app as an unsigned APK, with checksums and GitHub's build attestation. [How to install them](https://github.com/CPT-Dawn/CockPit/blob/main/docs/setup.md#from-a-release).
 - The app is built with the 2027 versions of its libraries and of the NDK.
 
+## [1.1.1] - 2027-01-01
+
+An automatic security release. Nothing to change in your setup.
+
+### Security
+
+- zbus moves to 6.12.0 (RUSTSEC-2026-0752: A deadlock can stop a D-Bus service from answering calls).
+
 ## [1.1.0] - 2026-12-31
 
 The sky moves with the PC and the music, and the zbus security advisory is closed. The feed stays at version 4.
@@ -42,5 +50,6 @@ The first tagged release. The tablet reads one feed from the factory, version 4,
 - The Host relays a feed of another version unchanged and still raises its alerts. The app shows the rest of the Snapshot without it.
 - The gate checks the feed schema against its examples, and Factory pins the same file.
 
+[1.1.1]: https://github.com/CPT-Dawn/CockPit/releases/tag/v1.1.1
 [1.1.0]: https://github.com/CPT-Dawn/CockPit/releases/tag/v1.1.0
 [1.0.0]: https://github.com/CPT-Dawn/CockPit/releases/tag/v1.0.0
