@@ -3,7 +3,7 @@ package dev.cptdawn.cockpit
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import dev.cptdawn.cockpit.panel.FullView
 import dev.cptdawn.cockpit.panel.Grid
 import dev.cptdawn.cockpit.stage.Figure

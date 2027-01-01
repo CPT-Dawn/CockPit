@@ -2,7 +2,7 @@ package dev.cptdawn.cockpit
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import dev.cptdawn.cockpit.panel.FullView
 import dev.cptdawn.cockpit.panel.LayoutAudit
 import dev.cptdawn.cockpit.panel.LocalAudit
