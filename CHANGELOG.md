@@ -4,6 +4,8 @@ What changes for whoever runs the CockPit, newest first. Versions follow [Semant
 
 ## Unreleased
 
+## [1.1.2] - 2027-01-01
+
 - A release now has the Host as a download for x86_64 Linux, and the app as an unsigned APK, with checksums and GitHub's build attestation. [How to install them](https://github.com/CPT-Dawn/CockPit/blob/main/docs/setup.md#from-a-release).
 - The app is built with the 2027 versions of its libraries and of the NDK.
 
@@ -50,6 +52,7 @@ The first tagged release. The tablet reads one feed from the factory, version 4,
 - The Host relays a feed of another version unchanged and still raises its alerts. The app shows the rest of the Snapshot without it.
 - The gate checks the feed schema against its examples, and Factory pins the same file.
 
+[1.1.2]: https://github.com/CPT-Dawn/CockPit/releases/tag/v1.1.2
 [1.1.1]: https://github.com/CPT-Dawn/CockPit/releases/tag/v1.1.1
 [1.1.0]: https://github.com/CPT-Dawn/CockPit/releases/tag/v1.1.0
 [1.0.0]: https://github.com/CPT-Dawn/CockPit/releases/tag/v1.0.0
