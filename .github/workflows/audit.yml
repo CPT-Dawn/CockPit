@@ -70,11 +70,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      # GITHUB_TOKEN's PRs start no CI, and a PR ignores the checks of a run
-      # started by hand. So this job starts CI on the fix, waits for it, and
-      # reports each job that passed as a commit status.
-      actions: write
-      statuses: write
+      actions: write # start the checks on the PR
+      statuses: write # and report them (check_branch.sh)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -94,29 +91,36 @@ jobs:
           git apply --index "$RUNNER_TEMP/audit-fix.patch"
           git commit -m "fix(deps): patch what the daily audit found"
           git push --force origin audit-fix
-          sha=$(git rev-parse HEAD)
-          if [ -z "$(gh pr list --head audit-fix --state open --json number --jq '.[].number')" ]; then
+          if [ -z "$(gh pr list --head audit-fix --state open --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')" ]; then
             gh pr create --head audit-fix --base main \
               --title "fix(deps): patch what the daily audit found" \
               --body "\`bun audit fix\` for the advisories in $RUN_URL. It merges itself once the required checks pass."
           fi
 
-          for workflow in gate.yml deny.yml; do
-            gh workflow run "$workflow" --ref audit-fix
-            id=""
-            for _ in $(seq 30); do
-              id=$(gh run list --workflow "$workflow" --commit "$sha" --event workflow_dispatch --json databaseId --jq '.[0].databaseId // ""')
-              [ -z "$id" ] || break
-              sleep 4
-            done
-            [ -n "$id" ] || { echo "::error::$workflow did not start"; exit 1; }
-            gh run watch "$id" --exit-status --interval 15 > /dev/null
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --paginate \
-              --jq '.jobs[] | select(.conclusion == "success") | [.name, .html_url] | @tsv' |
-              while IFS=$'\t' read -r name url; do
-                gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" --silent \
-                  -f state=success -f context="$name" -f target_url="$url"
-              done
-          done
+          .github/scripts/check_branch.sh audit-fix ci.yml deny.yml
 
           gh pr merge audit-fix --auto --squash
+
+  # bun audit reads npm alone, and GitHub can't work out the Android app's
+  # Gradle dependencies from the files. This reports them, so Dependabot alerts
+  # and security updates cover them.
+  gradle:
+    name: Submit Gradle dependencies
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/dependency-submission@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          build-root-directory: android
