@@ -98,7 +98,7 @@ android {
         applicationId = "dev.cptdawn.cockpit"
         minSdk = 27
         targetSdk = 27
-        versionCode = 3
+        versionCode = 1001000
         versionName = "1.1.0"
     }
 

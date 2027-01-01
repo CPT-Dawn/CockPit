@@ -54,7 +54,7 @@ Only RustSec vulnerabilities in crates that the Host or the app contains count, 
 
 GitHub doesn't have the key that signs the app, so the APK of a release is unsigned and no tablet installs it as it is. The key is in 1Password, and `bun run deploy` builds, signs and installs the app from a checkout ([setup](docs/setup.md)).
 
-A release also sets `versionCode` from the version, so 1.2.3 has 1002003. Android takes an update only with a higher one.
+A release also sets `versionCode` from the version, so 1.2.3 has 1002003. Android takes an update only with a higher one, and a release stops when the built app has another.
 
 ### When it stops
 
