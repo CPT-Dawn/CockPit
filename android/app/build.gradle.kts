@@ -163,6 +163,11 @@ androidComponents {
 }
 
 dependencies {
+    constraints {
+        // Lint runs on its own classpath, apart from the plugin's. gradle/libs.versions.toml says why these are raised.
+        libs.bundles.patched.build.tools.get().forEach { add("androidLintTool", it) }
+    }
+
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
