@@ -1,0 +1,16 @@
+# Patched versions for what the Android Gradle plugin brings in. AGP 9.5.3 still asks for releases with
+# known holes, so build.gradle.kts raises its classpath to these, and app/build.gradle.kts raises lint's.
+# They are build tools: none of them goes into the app. Listing them here also gives Dependabot a
+# version to bump when the next advisory lands. Drop a line once AGP asks for a patched version itself.
+[libraries]
+bcpkix = "org.bouncycastle:bcpkix-jdk18on:1.87"
+bcprov = "org.bouncycastle:bcprov-jdk18on:1.87"
+bcutil = "org.bouncycastle:bcutil-jdk18on:1.87"
+commons-lang3 = "org.apache.commons:commons-lang3:3.22.0"
+guava = "com.google.guava:guava:33.8.0-jre"
+httpclient = "org.apache.httpcomponents:httpclient:4.5.14"
+jdom2 = "org.jdom:jdom2:2.0.6.1"
+jose4j = "org.bitbucket.b_c:jose4j:0.9.7"
+
+[bundles]
+patched-build-tools = ["bcpkix", "bcprov", "bcutil", "commons-lang3", "guava", "httpclient", "jdom2", "jose4j"]
