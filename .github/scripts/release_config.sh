@@ -12,7 +12,7 @@ AUR_PACKAGES=()
 BUILD_WORKFLOW=release.yml
 VERSIONED_DOCS=()
 # Changes to these never reach the Host or the app.
-UNSHIPPED=(.github .op docs assets contract scripts host/tests android/app/src/test '*.md' .oxlintrc.json bun.lock package.json deny.toml)
+UNSHIPPED=(.github .op docs assets contract scripts host/tests android/app/src/test '**/*.md' .oxlintrc.json bun.lock package.json deny.toml)
 KEEP_UNRELEASED=yes
 
 # Android takes an update only with a higher versionCode, so that is made from
