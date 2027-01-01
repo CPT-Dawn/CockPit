@@ -13,6 +13,23 @@ From a factory-fresh tablet to a pinned, always-on desk display. The [README](..
 
 A device owner cannot be removed over adb, and Android refuses to uninstall it: a factory reset (from the recovery menu) is the way back to a plain tablet.
 
+### From a release
+
+Each [release](https://github.com/CPT-Dawn/CockPit/releases) has the Host for x86_64 Linux with glibc 2.39 or newer. It takes the place of step 3, and needs no Rust:
+
+```sh
+gh release download --repo CPT-Dawn/CockPit --pattern 'cockpit-host-*'
+sha256sum -c cockpit-host-*.sha256
+tar -xzf cockpit-host-*-x86_64-linux.tar.gz && cd cockpit-host-*-x86_64-linux/
+install -Dm755 -t ~/.local/bin cockpit-host
+install -Dm644 -t ~/.config/systemd/user cockpit-host.service
+systemctl --user daemon-reload && systemctl --user enable cockpit-host && systemctl --user restart cockpit-host
+sed "s/@GROUP@/$(id -gn)/" 70-cockpit-camera.rules.in | sudo tee /etc/udev/rules.d/70-cockpit-camera.rules > /dev/null
+sudo udevadm control --reload && sudo udevadm trigger --action=add --subsystem-match=usb --attr-match=bInterfaceClass=0e
+```
+
+The app is there as `cockpit-<version>-unsigned.apk`. Android installs only a signed one, so sign it first with `apksigner` from the SDK's build tools and a key of your own. A tablet that already runs the CockPit takes it only with the key it was first installed with, so step 5 is the way to update that one. [SECURITY.md](../SECURITY.md#checking-a-release) says how to check who built a download.
+
 ### Making the release key (owner, once)
 
 Run these from your own terminal, signed in to the 1Password CLI, with `jq` installed. Nothing below prints the key or its password, puts either on the clipboard, or passes either as a command's argument, where other processes could read it: `read -rs` takes the password without echoing it, keytool and jq read it from the environment, the key and its base64 text stay in a fresh `mktemp -d` folder (yours alone) outside every checkout, jq builds the item from them as a JSON template that `op item create -` reads on stdin, and the 1Password CLI's output goes to `/dev/null`.

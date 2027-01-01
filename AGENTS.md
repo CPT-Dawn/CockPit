@@ -8,7 +8,7 @@ A desk display on a spare Android tablet: a Rust **Host** on the PC pushes **Sna
 
 ## Done
 
-Work is done when the gate passes. `bun run gate` runs it, and `.github/workflows/gate.yml` runs the same scripts on every pull request:
+Work is done when the gate passes. `bun run gate` runs it, and `.github/workflows/ci.yml` runs the same scripts on every pull request:
 
 - `gate:host`: in `host/`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and the Host's tests, which drive the built binary with a fake `/proc` and a fake `adb` on PATH.
 - `gate:contract`: the contract checks. Every example in `contract/examples/v1` passes the v1 schema, and every one in `contract/examples/future` fails it; every example in `contract/examples/cockpit-feed-v4` passes the cockpit feed's schema, and every one in `contract/examples/cockpit-feed-v4-refused` fails it, as does every member, label and text that could name a holder, slot owner or waiter. Every example in `contract/examples/command-v1` passes the Command's v1 schema, and every one in `contract/examples/command-refused` fails it. Every example in `contract/examples/pulse-v1` passes the Pulse's v1 schema, and every one in `contract/examples/pulse-refused` fails it.
@@ -17,6 +17,13 @@ Work is done when the gate passes. `bun run gate` runs it, and `.github/workflow
 - `gate:scripts`: `bun lint --no-script --flavor=oxlint --deny-warnings scripts` (the `correctness` and `suspicious` categories, set in `.oxlintrc.json`), then `bun test scripts`: the deploy and provision scripts against a fake Gradle and a fake adb, the Host's install script (its camera udev rule) against a fake cargo, systemctl, `sudo` and `id`, and the release key script.
 
 The gate never touches a device. What only the tablet can show (`bun run deploy`, the live demo) is checked by hand once the tablet is plugged in, inside the rules of ADR 0001.
+
+## Releases
+
+- Nothing to do: `security-release.yml` releases security fixes the same day and everything else weekly, and merging the release PR (`release-pr.yml` keeps it current) releases that day. A major version waits for the owner to merge that PR: never merge it for them.
+- Never bump the version on `main` yourself: an untagged version there is released at once. What a user would notice goes under Unreleased in `CHANGELOG.md` and becomes the release notes.
+- The app's release key never goes to GitHub: a release's APK is unsigned, and `bun run deploy` is what updates the tablet.
+- `CONTRIBUTING.md`, Releases, has the undo, the dry run and the release by hand.
 
 ## Flakes
 

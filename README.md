@@ -10,7 +10,7 @@ A desk display for one Linux PC. A small Rust Host measures the machine and [Gan
 and an old Android tablet draws all of it on its own GPU.<br>
 The PC sends one line of JSON every two seconds and a short one 30 times a second while music plays, and the tablet does all the drawing.
 
-[![Gate](https://img.shields.io/github/actions/workflow/status/CPT-Dawn/CockPit/gate.yml?branch=main&style=flat-square&label=gate)](https://github.com/CPT-Dawn/CockPit/actions/workflows/gate.yml)
+[![Gate](https://img.shields.io/github/actions/workflow/status/CPT-Dawn/CockPit/ci.yml?branch=main&style=flat-square&label=gate)](https://github.com/CPT-Dawn/CockPit/actions/workflows/ci.yml)
 [![Host](https://img.shields.io/badge/host-rust-orange?style=flat-square&logo=rust)](host)
 [![App](https://img.shields.io/badge/app-kotlin%20%C2%B7%20compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](android)
 [![Android](https://img.shields.io/badge/android-8.1-3DDC84?style=flat-square&logo=android&logoColor=white)](android)
@@ -95,6 +95,7 @@ This runs what CI runs on every pull request: the Host's fmt, clippy and tests, 
 | [Contract](contract/README.md) | The wire format, versions, and every reading a Snapshot carries |
 | [Glossary](GLOSSARY.md) | Host, Snapshot, Link, Standby, Control and the rest |
 | [Decisions](docs/adr/) | Why the tablet renders and the PC only sends |
+| [Contributing](CONTRIBUTING.md) | The checks, and how releases go out by themselves |
 
 ## Licence
 
