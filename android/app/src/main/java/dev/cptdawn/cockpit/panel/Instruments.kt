@@ -1,7 +1,6 @@
 package dev.cptdawn.cockpit.panel
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -97,7 +96,7 @@ private const val LIMB = 6f
  */
 @Composable
 fun Reactor(cores: () -> List<Glide>, load: Glide, temperature: Glide, tone: Tone, modifier: Modifier = Modifier, room: Dp = 0.dp, readout: @Composable (free: Dp) -> Unit = {}) {
-    BoxWithConstraints(modifier) {
+    Box(modifier) {
         val disc = max(DISC, room.value + LIMB)
         val heat = if (tone == Tone.OK) Palette.cyan else tone.color()
         Spacer(Modifier.fillMaxSize().staged(remember(cores, load, temperature, heat, disc) { Eclipse(cores, load, temperature, heat, disc) }))
